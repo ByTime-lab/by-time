@@ -10,7 +10,7 @@ def number(value, label, low, high, integer=False):
         raise ValueError(label + "需要填写数字。")
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(label + "需要填写数字。") from None
     if not math.isfinite(v) or not low <= v <= high or integer and not v.is_integer():
         unit = "的整数" if integer else "的数值"
@@ -19,8 +19,23 @@ def number(value, label, low, high, integer=False):
 
 
 def meal_totals(items, foods):
-    return {k: round(sum(foods[i["foodId"]][k] * i["grams"] / 100 for i in items), 2)
+    return {k: round(math.fsum(foods[i["foodId"]][k] * i["grams"] / 100 for i in items), 2)
             for k in NUTRIENTS}
+
+
+def ingredient_ratio_total(ingredients):
+    # Validated proportions use hundredths of a percent.
+    return sum(round(i["ratio"] * 100) for i in ingredients if i["ratio"] is not None)
+
+
+def ingredient_weights(ingredients, portion):
+    """保持未估分量的食材行，并用整份重量乘比例计算每项克数。"""
+    rows = []
+    for ingredient in ingredients:
+        ratio = ingredient["ratio"]
+        grams = round(portion * ratio / 100, 6) if portion is not None and ratio is not None else None
+        rows.append({**ingredient, "grams": grams})
+    return rows
 
 
 def training_stats(weight, sets, reps, done):

@@ -5,6 +5,20 @@ import re
 GOALS = ["减脂", "增肌", "提升力量", "维持体重", "提升爆发力", "提升耐力", "改善运动技术"]
 
 
+def available_equipment(equipment, exercises):
+    available = {"徒手"}
+    for item in {exercise["equipment"] for exercise in exercises}:
+        if item in equipment and not re.search(r"(没有|无|不用|不使用)\s*"+re.escape(item),equipment):
+            available.add(item)
+    if "健身房" in equipment and "无健身房" not in equipment:
+        available.update(("哑铃","杠铃","固定器械","拉力器","固定自行车"))
+    return available
+
+
+def has_experience(experience):
+    return bool(re.search(r"(进阶|中级|高级|有经验|熟练|多年|两年|三年|[2-9]年|[1-9]\d+年)",experience))
+
+
 def suggest(p, exercises, workouts, start):
     goal=next((g for g in p.get("goals",[]) if g in GOALS),None)
     labels={"age":"年龄","sex":"性别","height":"身高","weight":"体重","trainingDays":"每周训练天数"}
@@ -32,14 +46,9 @@ def suggest(p, exercises, workouts, start):
             else:
                 reason="初估值超出本版的常规建议范围，未生成可采用的数值。"
     experience=(p.get("experience") or "").strip()
-    seasoned=bool(re.search(r"(进阶|中级|高级|有经验|熟练|多年|两年|三年|[2-9]年|[1-9]\d+年)",experience))
+    seasoned=has_experience(experience)
     equipment=p.get("equipment","")
-    available={"徒手"}
-    for eq in {e["equipment"] for e in exercises}:
-        if eq in equipment and not re.search(r"(没有|无|不用|不使用)\s*"+re.escape(eq),equipment):
-            available.add(eq)
-    if "健身房" in equipment and "无健身房" not in equipment:
-        available.update(("哑铃","杠铃","固定器械","拉力器","固定自行车"))
+    available=available_equipment(equipment,exercises)
     notes=["能量是起始估算，活动系数是按频率作的粗略假设；实际日常活动、体重趋势和恢复情况可能不同。",
            "这些是可编辑的草案。未勾选的建议不会覆盖现有设置。"]
     if len(p.get("goals",[]))>1:

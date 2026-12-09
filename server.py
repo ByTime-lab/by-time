@@ -14,10 +14,12 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from backend import body_heatmap
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
-from backend.store import Store, Missing, FOODS, day
-from backend import journal, mealmedia, planning
+from backend.store import Store, Missing, FOODS, EXERCISES, day
+from backend import journal, mealmedia, performance, planning, workout_import
+from backend import training_plan_model, training_planner
 
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
@@ -206,8 +208,35 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route=="training-planner/model-preview" and method=="GET":
+                    db.execute("BEGIN")
+                    plan=training_planner.recommend(self.store.state(db,uid,selected),selected)
+                    preview=training_plan_model.preview(db,uid,selected,plan)
+                    self.json_out(200,{key:value for key,value in preview.items() if not key.startswith("_")});return
+                if route=="body-heatmap" and method=="GET":
+                    span=int(q.get("days","7"))
+                    end=min(selected,date.today().isoformat())
+                    start=body_heatmap.period_start(end,span)
+                    rows=self.store.records(db,uid,"workouts",first=start,last=end)
+                    self.json_out(200,body_heatmap.report(rows,end,span));return
+                if route=="performance" and method=="GET":
+                    db.execute("BEGIN")
+                    workouts=self.store.records(db,uid,"workouts",last=selected)
+                    metrics=self.store.records(db,uid,"metrics",last=selected)
+                    self.json_out(200,performance.report(db,uid,selected,workouts,metrics));return
+                benchmark=re.fullmatch(r"performance(?:/([1-9][0-9]{0,14}))?",route)
+                if benchmark:
+                    rec=benchmark.group(1)
+                    if (rec is None and method!="POST") or (rec is not None and method not in ("PUT","DELETE")):
+                        raise Problem(405,"操作方式不受支持。")
+                    data=self.data() if method!="DELETE" else {}
+                    db.execute("BEGIN IMMEDIATE")
+                    result=performance.write(db,uid,method,int(rec) if rec else None,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="GET":
                     db.execute("BEGIN")
+                    if route=="training-planner":
+                        self.json_out(200,training_planner.recommend(self.store.state(db,uid,selected),selected));return
                     if route=="model":
                         self.json_out(200,modelservice.settings(db,uid));return
                     if route=="energy":
@@ -230,19 +259,39 @@ class Handler(BaseHTTPRequestHandler):
                     if route=="review":
                         self.json_out(200,modelservice.bind_review(db,uid,journal.review(state)));return
                     if route=="plan":
-                        self.json_out(200,planning.suggest(state["profile"],state["exercises"],state["workouts"],selected));return
+                        draft = (training_planner.recommend(state,selected)["draft"] if state["profile"].get("trainingPlanner")
+                                 else planning.suggest(state["profile"],state["exercises"],state["workouts"],selected))
+                        self.json_out(200,draft);return
                     models=modelservice.settings(db,uid)
                     state["ai"].update(configured=models["configured"],photo=models.get("visionConfigured",False),
                                        visionConfigured=models.get("visionConfigured",False))
                     if state["ai"]["configured"]:
                         state["ai"]["message"]="已设置文字模型，可在训练复盘中按次授权使用。"
                     if route=="export":
-                        self.json_out(200,{**state,"schemaVersion":1,"exportedDate":date.today().isoformat()},
+                        self.json_out(200,{**state,"performanceBenchmarks":performance.records(db,uid),
+                                          "schemaVersion":1,"exportedDate":date.today().isoformat()},
                                       {"Content-Disposition":'attachment; filename="by-time-'+mode+'.json"'})
                     else:
                         self.json_out(200, state["coach"] if route=="coach" else weekly(state) if route=="weekly" else state)
                     return
                 data=self.data()
+                if method=="PUT" and route=="training-planner":
+                    db.execute("BEGIN IMMEDIATE")
+                    self.store.write(db,uid,"profile","PUT",None,{"trainingPlanner":data})
+                    result=training_planner.recommend(self.store.state(db,uid,selected),selected)
+                    db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="training-planner/model-generate":
+                    db.execute("BEGIN")
+                    plan=training_planner.recommend(self.store.state(db,uid,selected),selected)
+                    model_plan=training_plan_model.preview(db,uid,selected,plan)
+                    db.commit()
+                    self.json_out(200,training_plan_model.generate(model_plan["_connection"],data,model_plan));return
+                if method=="POST" and route=="workout-import/preview":
+                    self.json_out(200,workout_import.parse_preview(data.get("text"),data.get("kind"),EXERCISES));return
+                if method=="POST" and route=="workout-import/apply":
+                    db.execute("BEGIN IMMEDIATE")
+                    output=workout_import.apply_batch(db,uid,data,self.store,day)
+                    db.commit();self.json_out(200,output);return
                 if route=="model" and method in ("PUT","DELETE"):
                     db.execute("BEGIN IMMEDIATE")
                     output=modelservice.update(db,uid,data) if method=="PUT" else modelservice.clear(db,uid)

@@ -379,3 +379,18 @@
     padding-inline: 0;
   }
 }
+
+.bt-dialog .fx-field[hidden],.bt-record-flags label[hidden] { display: none; }
+.bt-record-flags { display: flex; flex-wrap: wrap; gap: 8px 17px; }
+.bt-record-flags label { color: var(--muted); font-size: 13px; }
+.bt-record-flags input { accent-color: var(--lime); }
+.bt-record-note { margin-top: 3px; }
+.bt-status.is-failed { color: var(--excess, #e8ad77); }
+
+@media (max-width: 650px) {
+  .bt-head-actions { flex-wrap: wrap; }
+}
+
+@media (max-width: 390px) {
+  .bt-record-actions { padding-left: 40px; }
+}

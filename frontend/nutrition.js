@@ -127,8 +127,10 @@
         :'<small>营养待补</small>';
       return '<article class="nut-meal"><div><h3>'+html(heading)+'</h3><strong>'+kcal+'</strong></div>'
         +(names.length?'<ul>'+names.map((name,i)=>{
-          const grams=m.dishes?.[i]?.portionGrams;
-          return '<li>'+html(name)+(grams!=null?' <small>'+fmt(grams,2)+' 克</small>':'')+'</li>';
+          const dish=m.dishes?.[i];
+          const grams=dish?.portionGrams;
+          return '<li>'+html(name)+(grams!=null?' <small>'+fmt(grams,2)+' 克</small>':'')+
+            (dish?.totalsKnown===false?' <small>热量待补</small>':'')+'</li>';
         }).join('')+'</ul>':'<p>待补菜名</p>')
         +(m.notes?'<p>'+html(m.notes)+'</p>':'')
         +'<footer>'+btn('edit-meal','编辑',m.id)+btn('delete-meal','删除',m.id)+'</footer></article>';

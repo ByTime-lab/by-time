@@ -1,0 +1,18 @@
+{
+  "repository": "ByTime-lab/nutrition-data",
+  "commit": "6555ac844c063d072c219303852670e953fe5d62",
+  "files": {
+    "data/ingredients.csv": {
+      "sha256": "207a82bb7b107b21bb22bcaa838cf018bd66383a29b15e22de8e98aad2ac8e20",
+      "url": "https://raw.githubusercontent.com/ByTime-lab/nutrition-data/6555ac844c063d072c219303852670e953fe5d62/data/ingredients.csv"
+    },
+    "data/chinese-dishes.json": {
+      "sha256": "e4b46378284865b1fa1644c179626ab2fc41ba84050404457906254a447a0cde",
+      "url": "https://raw.githubusercontent.com/ByTime-lab/nutrition-data/6555ac844c063d072c219303852670e953fe5d62/data/chinese-dishes.json"
+    },
+    "data/research-dishes.json": {
+      "sha256": "70e41a3bc79fd681a5ae0334198cb8a0cb9d8556ca97ef38ac366ba638d18d47",
+      "url": "https://raw.githubusercontent.com/ByTime-lab/nutrition-data/6555ac844c063d072c219303852670e953fe5d62/data/research-dishes.json"
+    }
+  }
+}

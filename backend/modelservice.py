@@ -125,6 +125,10 @@ def vision_connection(db,uid):
     return base,_vision_model(db,uid),cipher
 
 
+def text_connection(db,uid):
+    return _row(db,uid)
+
+
 def _model_name(value,label):
     if not isinstance(value,str) or len(value.strip())>180 or any(ord(c)<32 or ord(c)==127 for c in value.strip()):
         raise ValueError("请填写有效的"+label+"名称。")
@@ -228,6 +232,10 @@ def _completion(row,messages,*,vision=False):
 
 def complete_vision(connection,messages):
     return _completion(connection,messages,vision=True)
+
+
+def complete_text(connection,messages):
+    return _completion(connection,messages)
 
 
 def test(db,uid,data):

@@ -11,7 +11,8 @@ def _performed(workout):
 
 def _workout(workout):
     return {k: workout.get(k) for k in ("exerciseId", "name", "weight", "sets", "reps",
-                                       "minutes", "volume", "e1rm")} | {
+                                       "minutes", "volume", "e1rm", "phase", "measure", "durationSeconds",
+                                       "distanceMeters", "perSide", "failed", "rest")} | {
         "actualSets": _performed(workout),
     }
 
@@ -31,7 +32,8 @@ def _daily_loads(workouts, end):
     # so two entries on the same day don't create an artificial improvement.
     daily = defaultdict(dict)
     for w in workouts:
-        if w["date"] > end or _performed(w) <= 0 or w["weight"] <= 0:
+        if (w["date"] > end or _performed(w) <= 0 or w["weight"] <= 0 or w.get("failed")
+                or w.get("phase", "work") != "work" or w.get("measure", "reps") != "reps"):
             continue
         key = w["exerciseId"]
         d = w["date"]

@@ -7,7 +7,8 @@ Python 标准库进程提供静态页面和同源接口，SQLite 保存用户记
 | `server.py`、`backend/store.py` | 接口、档案隔离、业务校验及数据库写入 |
 | `backend/formulas.py`、`coach.py` | 餐食解析与营养计算、训练统计和本地规则反馈 |
 | `backend/planning.py`、`journal.py` | 目标草案、有效期历史、按日完整性和复盘比较 |
-| `backend/modelservice.py` | 文字服务配置、当前账户保护的密钥、确认后的连接测试与复盘调用 |
+| `backend/modelservice.py` | 模型服务配置、当前账户保护的密钥、经确认的模型调用 |
+| `backend/training_planner.py`、`backend/training_plan_model.py` | 分类目标、分化配置、本地推荐、模型摘要及结果校验 |
 | `frontend/`、`data/` | 页面与交互、运动及食物目录 |
 | `tests/`、`scripts/` | 临时数据库接口回归、浏览器检查及 Windows 启动入口 |
 
@@ -22,6 +23,15 @@ Python 标准库进程提供静态页面和同源接口，SQLite 保存用户记
 | `/api/plan`、`/api/plan/apply` | 生成草案，确认后采纳所选能量或动作 |
 | `/api/review`、`/api/review/generate` | 读取本地复盘与待发送摘要，确认后向配置的文字模型发送 |
 | `/api/model`、`/api/model/test` | 管理当前档案的文字服务配置，按次授权测试 |
+| `/api/training-planner` | 读取训练分化、目标目录和草案，保存当前档案的分化与目标 |
+| `/api/training-planner/model-preview`、`/api/training-planner/model-generate` | 预览接收方及发送摘要，经逐次确认后生成建议草案 |
+| `/api/body-heatmap` | 只读汇总最近 7 天或 28 天按部位记录的正式完成组 |
 | `/api/export` | 导出当前档案的结构化记录，不导出密钥 |
 
 照片和视频只在选择文件的浏览器中预览。服务不会把它们附加到文字复盘请求。
+
+## 单独维护训练规划服务
+
+训练推荐模块可以作为后续独立项目的接口起点。输入结构为目标编号、器材、分化与部位、近期已完成的训练和恢复信号，以及可选择的动作候选。输出结构为可核对的动作编号、日期、组次、负重、解释和可选目标。计划采纳和个人档案写入继续由步时负责。
+
+独立服务可管理模型供应商和版本、提示模板、固定评测样例与结果复核。步时当前的人工智能请求由现有后端使用已配置的文字模型完成，确认范围绑定模型、接收地址和待发送摘要。后端核对模型返回的目标与动作编号，组数不得高于已生成的本地候选。服务密钥存储在后端配置中，客户端使用可见的接收方摘要进行确认。

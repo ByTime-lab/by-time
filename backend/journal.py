@@ -42,6 +42,32 @@ def energy_days(db,uid,meals,end,days):
     return result
 
 
+def _reps(workouts):
+    return sum(w["completedSets"]*w["reps"]*(2 if w.get("perSide") else 1) for w in workouts
+               if w.get("measure", "reps") == "reps" and w.get("phase", "work") == "work")
+
+
+def _review_duration(workouts):
+    return sum(w.get("durationSeconds",0)*w["completedSets"]/60 if w.get("durationSeconds") else w.get("minutes") or 0
+               for w in workouts)
+
+
+def _review_detail(workout):
+    name = {"warmup":"热身 ", "mobility":"活动度 "}.get(workout.get("phase"), "")
+    detail = name + f"{workout['completedSets']} 组"
+    if workout.get("measure", "reps") == "reps":
+        detail += f" × {workout['reps']} 次" + ("／侧" if workout.get("perSide") else "")
+    if workout.get("distanceMeters"):
+        detail += f" × {workout['distanceMeters']:g} 米"
+    if workout.get("durationSeconds"):
+        detail += f" × {workout['durationSeconds']:g} 秒"
+    elif workout.get("minutes"):
+        detail += f"（{workout['minutes']:g} 分钟）"
+    if workout.get("weight"):
+        detail += f" × {workout['weight']:g} 公斤"
+    return detail
+
+
 def review(state):
     day=state["selectedDate"]
     ws=state["workouts"]
@@ -78,18 +104,19 @@ def review(state):
             d=max(w["date"] for w in previous)
             prior=[w for w in previous if w["date"]==d]
             delta=v-sum(w["volume"] for w in prior)
-            reps=sum(w["completedSets"]*w["reps"] for w in group)
-            pd=sum(w["completedSets"]*w["reps"] for w in prior)
-            if group[0].get("minutes") and not v and all(w.get("minutes") is not None for w in group+prior):
-                a=sum(w["minutes"] for w in group);b=sum(w["minutes"] for w in prior)
-                text=f"此次记录 {a:g} 分钟，上次（{d}）{b:g} 分钟。"
+            reps,pd=_reps(group),_reps(prior)
+            if not v and all(w.get("minutes") or w.get("durationSeconds") for w in group+prior):
+                a,b=_review_duration(group),_review_duration(prior)
+                text=f"此次记录 {a:.2f} 分钟，上次（{d}）{b:.2f} 分钟。"
+            elif not any((reps,pd,v)):
+                text=f"此次 {count} 组，上次 {sum(w['completedSets'] for w in prior)} 组。"
             else:
                 comparison=("持平" if abs(delta)<.05 else ("增加 " if delta>0 else "减少 ")+f"{abs(delta):g} 公斤") if v or any(w["volume"] for w in prior) else ("持平" if reps==pd else ("增加 " if reps>pd else "减少 ")+f"{abs(reps-pd)} 次")
                 metric="负重训练量" if v or any(w["volume"] for w in prior) else "实际次数"
                 text=f"此次 {count} 组，共 {reps} 次。与上次（{d}）相比，{metric}{comparison}。"
         else:
             text=f"此次 {count} 组。没有更早的同动作记录，暂不比较。"
-        actual="、".join(f"{w['completedSets']} 组 × {w['reps']} 次"+(f" × {w['weight']:g} 公斤" if w["weight"] else "")+(f"（{w['minutes']:g} 分钟）" if w.get("minutes") else "") for w in group)
+        actual="、".join(_review_detail(w) for w in group)
         text=actual+"。"+text
         comparisons.append({"name":name,"text":text})
         lines.append(name+"："+text)

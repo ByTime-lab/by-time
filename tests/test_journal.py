@@ -52,7 +52,10 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.state()["profile"]["viewMode"],"record")
 
     def test_goals_catalog_and_equipment_filter(self):
-        self.assertEqual(len(planning.GOALS),7);self.assertEqual(len(EXERCISES),60)
+        self.assertEqual(len(planning.GOALS),7)
+        ids = [exercise["id"] for exercise in EXERCISES]
+        self.assertEqual(len(ids),len(set(ids)))
+        self.assertTrue(set(range(1,61)).issubset(ids))
         with self.assertRaises(ValueError):
             self.store.write(self.db,2,"profile","PUT",None,{"goals":["未知目标"]})
         ex={e["id"]:e for e in EXERCISES}

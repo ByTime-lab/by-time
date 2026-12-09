@@ -1,0 +1,2062 @@
+{
+  "boards": [
+    {
+      "id": "ipf-chemnitz-2025-m83-squat-max",
+      "division": "men",
+      "weightClassKg": 83,
+      "weightClassOpen": false,
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 83 公斤级 · 公开组",
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Jurins Kengamu",
+          "value": 310
+        },
+        {
+          "name": "Ade Omisakin",
+          "value": 310
+        },
+        {
+          "name": "Joseph Borenstein",
+          "value": 302.5
+        },
+        {
+          "name": "Timothy Monigatti",
+          "value": 295
+        },
+        {
+          "name": "Enahoro Asein",
+          "value": 292.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m83-bench-max",
+      "division": "men",
+      "weightClassKg": 83,
+      "weightClassOpen": false,
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 83 公斤级 · 公开组",
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Joseph Borenstein",
+          "value": 215
+        },
+        {
+          "name": "Jose Matias Figueroa Contreras",
+          "value": 195
+        },
+        {
+          "name": "Carl Johansson",
+          "value": 195
+        },
+        {
+          "name": "Ade Omisakin",
+          "value": 195
+        },
+        {
+          "name": "Jakub Pelikan",
+          "value": 192.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m83-deadlift-max",
+      "division": "men",
+      "weightClassKg": 83,
+      "weightClassOpen": false,
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 83 公斤级 · 公开组",
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Enahoro Asein",
+          "value": 372.5
+        },
+        {
+          "name": "Joseph Borenstein",
+          "value": 372.5
+        },
+        {
+          "name": "Jurins Kengamu",
+          "value": 357.5
+        },
+        {
+          "name": "Zachariah Ampofo",
+          "value": 352.5
+        },
+        {
+          "name": "Alessandro Messina",
+          "value": 340
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w63-squat-max",
+      "division": "women",
+      "weightClassKg": 63,
+      "weightClassOpen": false,
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 63 公斤级 · 公开组",
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Chiara Bernardi",
+          "value": 200
+        },
+        {
+          "name": "Meghan Scanlon",
+          "value": 200
+        },
+        {
+          "name": "Alba Bostrom",
+          "value": 197.5
+        },
+        {
+          "name": "Kaylee-Sue Danies",
+          "value": 195
+        },
+        {
+          "name": "Sahyuri Lalime",
+          "value": 185
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w63-bench-max",
+      "division": "women",
+      "weightClassKg": 63,
+      "weightClassOpen": false,
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 63 公斤级 · 公开组",
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Alba Bostrom",
+          "value": 140
+        },
+        {
+          "name": "Meghan Scanlon",
+          "value": 137.5
+        },
+        {
+          "name": "Chiara Bernardi",
+          "value": 127.5
+        },
+        {
+          "name": "Erica Bueno",
+          "value": 122.5
+        },
+        {
+          "name": "Clara Isabelle Haeberer",
+          "value": 122.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w63-deadlift-max",
+      "division": "women",
+      "weightClassKg": 63,
+      "weightClassOpen": false,
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 63 公斤级 · 公开组",
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Chiara Bernardi",
+          "value": 232.5
+        },
+        {
+          "name": "Alba Bostrom",
+          "value": 227.5
+        },
+        {
+          "name": "Betty Aborah",
+          "value": 220
+        },
+        {
+          "name": "Inmaculada Soto Ruiz",
+          "value": 220
+        },
+        {
+          "name": "Catherine Kilmartin",
+          "value": 210
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m59-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 59 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 59,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "GARCIA Antoine",
+          "value": 230
+        },
+        {
+          "name": "CAMPANO DIAZ Ivan",
+          "value": 215
+        },
+        {
+          "name": "NYARKO Kwaku",
+          "value": 212.5
+        },
+        {
+          "name": "SIONG Bryann",
+          "value": 200
+        },
+        {
+          "name": "HUANG Wei-Chen",
+          "value": 197.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m59-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 59 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 59,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "CAMPANO DIAZ Ivan",
+          "value": 147.5
+        },
+        {
+          "name": "YOSHIOKA Kyosuke",
+          "value": 145
+        },
+        {
+          "name": "SENUMONG Kasemsand",
+          "value": 140
+        },
+        {
+          "name": "GARCIA Antoine",
+          "value": 135
+        },
+        {
+          "name": "DICKSON Giang",
+          "value": 130
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m59-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 59 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 59,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "CAMPANO DIAZ Ivan",
+          "value": 275
+        },
+        {
+          "name": "SIONG Bryann",
+          "value": 250
+        },
+        {
+          "name": "NYARKO Kwaku",
+          "value": 247.5
+        },
+        {
+          "name": "GARCIA Antoine",
+          "value": 245
+        },
+        {
+          "name": "LOUIE Dion",
+          "value": 242.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m66-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 66 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 66,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "JACKSON Avery",
+          "value": 257.5
+        },
+        {
+          "name": "BAKKELUND Kjell Egil",
+          "value": 247.5
+        },
+        {
+          "name": "KOH Xin Miao",
+          "value": 245
+        },
+        {
+          "name": "SATAKE Yusuke",
+          "value": 245
+        },
+        {
+          "name": "CATENA Joel Christopher",
+          "value": 240
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m66-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 66 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 66,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "BAKKELUND Kjell Egil",
+          "value": 185
+        },
+        {
+          "name": "JIMENEZ Santos",
+          "value": 170
+        },
+        {
+          "name": "VIGOUROUX Brandon",
+          "value": 165
+        },
+        {
+          "name": "CATENA Joel Christopher",
+          "value": 162.5
+        },
+        {
+          "name": "SATAKE Yusuke",
+          "value": 162.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m66-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 66 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 66,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "BAKKELUND Kjell Egil",
+          "value": 310
+        },
+        {
+          "name": "YIP Chris",
+          "value": 302.5
+        },
+        {
+          "name": "JACKSON Avery",
+          "value": 287.5
+        },
+        {
+          "name": "JIMENEZ Santos",
+          "value": 287.5
+        },
+        {
+          "name": "LIATSIS Marios",
+          "value": 282.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m74-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 74 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 74,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "PERKINS Austin",
+          "value": 317.5
+        },
+        {
+          "name": "KONSTANTINOU Christos",
+          "value": 272.5
+        },
+        {
+          "name": "ADEOYE Olanrewaju",
+          "value": 272.5
+        },
+        {
+          "name": "SUCITRA Leonardo",
+          "value": 270
+        },
+        {
+          "name": "LEE Clinton",
+          "value": 262.5
+        },
+        {
+          "name": "BABAEI-SOMAGHI Keyan",
+          "value": 262.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m74-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 74 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 74,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "FAN Chun-Chia",
+          "value": 215.5
+        },
+        {
+          "name": "PERKINS Austin",
+          "value": 200
+        },
+        {
+          "name": "KAWASHIMA Tatsuya",
+          "value": 192.5
+        },
+        {
+          "name": "WRIGHT Joshua",
+          "value": 185
+        },
+        {
+          "name": "AL LANQAWI Adel",
+          "value": 177.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m74-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 74 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 74,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "PERKINS Austin",
+          "value": 325
+        },
+        {
+          "name": "WRIGHT Joshua",
+          "value": 310
+        },
+        {
+          "name": "AL LANQAWI Adel",
+          "value": 305
+        },
+        {
+          "name": "LEE Clinton",
+          "value": 302.5
+        },
+        {
+          "name": "FAN Chun-Chia",
+          "value": 302.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m93-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 93 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 93,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "BENTALHA Ilyes",
+          "value": 325
+        },
+        {
+          "name": "HEDLUND Gustav",
+          "value": 325
+        },
+        {
+          "name": "KRASTEV Emil",
+          "value": 315
+        },
+        {
+          "name": "AYANDOKUN Christian",
+          "value": 312.5
+        },
+        {
+          "name": "BALANGWE Bakinien Julien",
+          "value": 312.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m93-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 93 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 93,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "CAYCO Jonathan",
+          "value": 246
+        },
+        {
+          "name": "KRASTEV Emil",
+          "value": 240
+        },
+        {
+          "name": "HEDLUND Gustav",
+          "value": 222.5
+        },
+        {
+          "name": "AYGUEN Semih",
+          "value": 212.5
+        },
+        {
+          "name": "ANTWI Kwaku",
+          "value": 210
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m93-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 93 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 93,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "NOUARI Aimene Ibrahim El Khalil",
+          "value": 367.5
+        },
+        {
+          "name": "JEAN MARIE FLORE Guillaume",
+          "value": 360
+        },
+        {
+          "name": "ANTWI Kwaku",
+          "value": 360
+        },
+        {
+          "name": "ANG Alexander Wei Rui",
+          "value": 360
+        },
+        {
+          "name": "KRASTEV Emil",
+          "value": 355
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m105-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 105 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 105,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "MCNAUGHTON Anthony",
+          "value": 360
+        },
+        {
+          "name": "LEE Keenan",
+          "value": 357.5
+        },
+        {
+          "name": "NORLING Emil",
+          "value": 347.5
+        },
+        {
+          "name": "JAKOBI Timo",
+          "value": 340
+        },
+        {
+          "name": "SBOUI Fares",
+          "value": 330
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m105-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 105 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 105,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "MCNAUGHTON Anthony",
+          "value": 250.5
+        },
+        {
+          "name": "MBASSI Vladimir",
+          "value": 235
+        },
+        {
+          "name": "STERGAKIS Regin",
+          "value": 227.5
+        },
+        {
+          "name": "LEE Keenan",
+          "value": 225
+        },
+        {
+          "name": "SBOUI Fares",
+          "value": 222.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m105-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 105 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 105,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "DILLON Sanchez",
+          "value": 392.5
+        },
+        {
+          "name": "NORLING Emil",
+          "value": 370
+        },
+        {
+          "name": "LEE Keenan",
+          "value": 367.5
+        },
+        {
+          "name": "MCNAUGHTON Anthony",
+          "value": 365
+        },
+        {
+          "name": "STERGAKIS Regin",
+          "value": 360
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m120-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 120 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 120,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "SAHAD Mohamed",
+          "value": 372.5
+        },
+        {
+          "name": "SULAYMAN Abdul Majeed",
+          "value": 357.5
+        },
+        {
+          "name": "SEKENOFSKY Baruch",
+          "value": 350
+        },
+        {
+          "name": "MCDONALD Joseph",
+          "value": 345
+        },
+        {
+          "name": "CHINYE Nonso",
+          "value": 345
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m120-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 120 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 120,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "WILLIAMS Devin",
+          "value": 265.5
+        },
+        {
+          "name": "MCDONALD Joseph",
+          "value": 247.5
+        },
+        {
+          "name": "EL CHAER Etienne",
+          "value": 232.5
+        },
+        {
+          "name": "MELNYCHUK Taras",
+          "value": 230
+        },
+        {
+          "name": "LANIVIA Joshua",
+          "value": 225
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m120-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 120 公斤级 · 公开组",
+      "division": "men",
+      "weightClassKg": 120,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "CHINYE Nonso",
+          "value": 390
+        },
+        {
+          "name": "EL CHAER Etienne",
+          "value": 390
+        },
+        {
+          "name": "KRAWCZYK Bryce",
+          "value": 365
+        },
+        {
+          "name": "SULAYMAN Abdul Majeed",
+          "value": 362.5
+        },
+        {
+          "name": "WILLIAMS Devin",
+          "value": 360
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m120-plus-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 120 公斤以上级 · 公开组",
+      "division": "men",
+      "weightClassKg": 120,
+      "weightClassOpen": true,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "OLIVARES Jesus",
+          "value": 430
+        },
+        {
+          "name": "SHARMA Ajay",
+          "value": 405
+        },
+        {
+          "name": "SUTTERUD WESTBYE Bjorn Andre",
+          "value": 390
+        },
+        {
+          "name": "KIRKBRIDE-RICHARDS Paul",
+          "value": 390
+        },
+        {
+          "name": "SAMKHARADZE Temur",
+          "value": 380
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m120-plus-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 120 公斤以上级 · 公开组",
+      "division": "men",
+      "weightClassKg": 120,
+      "weightClassOpen": true,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "OLIVARES Jesus",
+          "value": 270
+        },
+        {
+          "name": "PATSCHKE Markus",
+          "value": 260
+        },
+        {
+          "name": "SIMONSEN Martin",
+          "value": 255
+        },
+        {
+          "name": "WILLIS Erik",
+          "value": 250
+        },
+        {
+          "name": "KOCAK Cenk",
+          "value": 250
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-m120-plus-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "男子 120 公斤以上级 · 公开组",
+      "division": "men",
+      "weightClassKg": 120,
+      "weightClassOpen": true,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1046&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "KOCAK Cenk",
+          "value": 372.5
+        },
+        {
+          "name": "SAMKHARADZE Temur",
+          "value": 370
+        },
+        {
+          "name": "OLIVARES Jesus",
+          "value": 370
+        },
+        {
+          "name": "SHARMA Ajay",
+          "value": 357.5
+        },
+        {
+          "name": "JAHNKE Tyler",
+          "value": 347.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w47-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 47 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 47,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Chapon Tiffany",
+          "value": 162.5
+        },
+        {
+          "name": "Connor Heather",
+          "value": 147.5
+        },
+        {
+          "name": "Mikova Anezka",
+          "value": 147.5
+        },
+        {
+          "name": "Kijumnuayporn Vicky",
+          "value": 145
+        },
+        {
+          "name": "Motta Annalisa",
+          "value": 140
+        },
+        {
+          "name": "Lai Simone",
+          "value": 140
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w47-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 47 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 47,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Chapon Tiffany",
+          "value": 102
+        },
+        {
+          "name": "Kijumnuayporn Vicky",
+          "value": 92.5
+        },
+        {
+          "name": "Motta Annalisa",
+          "value": 87.5
+        },
+        {
+          "name": "Mikova Anezka",
+          "value": 80
+        },
+        {
+          "name": "Altamimi Alhanouf",
+          "value": 77.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w47-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 47 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 47,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Connor Heather",
+          "value": 212.5
+        },
+        {
+          "name": "Kijumnuayporn Vicky",
+          "value": 175
+        },
+        {
+          "name": "Motta Annalisa",
+          "value": 172.5
+        },
+        {
+          "name": "Chapon Tiffany",
+          "value": 170
+        },
+        {
+          "name": "Altamimi Alhanouf",
+          "value": 162.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w52-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 52 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 52,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Dekkers Pleun",
+          "value": 178
+        },
+        {
+          "name": "Gagne Catherine",
+          "value": 172.5
+        },
+        {
+          "name": "Smith Megan-Li",
+          "value": 172.5
+        },
+        {
+          "name": "Corrigan Evie",
+          "value": 167.5
+        },
+        {
+          "name": "Gerlach Eliza",
+          "value": 162.5
+        },
+        {
+          "name": "Allabert Noemie",
+          "value": 162.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w52-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 52 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 52,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Smith Megan-Li",
+          "value": 107.5
+        },
+        {
+          "name": "Corrigan Evie",
+          "value": 107.5
+        },
+        {
+          "name": "Aranitovic Aleksandra",
+          "value": 100
+        },
+        {
+          "name": "Harmoni Gaynor-Metzinger Sarean",
+          "value": 97.5
+        },
+        {
+          "name": "Bijelic Jelena",
+          "value": 95
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w52-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 52 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 52,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Farid Farhanna",
+          "value": 209.5
+        },
+        {
+          "name": "Corrigan Evie",
+          "value": 205
+        },
+        {
+          "name": "Smith Megan-Li",
+          "value": 197.5
+        },
+        {
+          "name": "Allabert Noemie",
+          "value": 190
+        },
+        {
+          "name": "Dekkers Pleun",
+          "value": 182.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w57-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 57 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 57,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Naldi Sara",
+          "value": 197.5
+        },
+        {
+          "name": "Butters Bobbie",
+          "value": 187.5
+        },
+        {
+          "name": "Jacob Jade",
+          "value": 182.5
+        },
+        {
+          "name": "Pal Sovannphaktra",
+          "value": 182.5
+        },
+        {
+          "name": "Nnamani Joy",
+          "value": 180
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w57-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 57 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 57,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Otigbah Evita",
+          "value": 112.5
+        },
+        {
+          "name": "Richards Natalie",
+          "value": 110
+        },
+        {
+          "name": "Butters Bobbie",
+          "value": 110
+        },
+        {
+          "name": "Naldi Sara",
+          "value": 107.5
+        },
+        {
+          "name": "Zuccaro Elena",
+          "value": 107.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w57-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 57 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 57,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Nnamani Joy",
+          "value": 225
+        },
+        {
+          "name": "Jacob Jade",
+          "value": 222.5
+        },
+        {
+          "name": "Naldi Sara",
+          "value": 215
+        },
+        {
+          "name": "Richards Natalie",
+          "value": 207.5
+        },
+        {
+          "name": "Pal Sovannphaktra",
+          "value": 205
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w69-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 69 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 69,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Garra Carola",
+          "value": 226
+        },
+        {
+          "name": "Crum Celine",
+          "value": 210
+        },
+        {
+          "name": "Sitko Agata",
+          "value": 207.5
+        },
+        {
+          "name": "Nelson Annie",
+          "value": 200
+        },
+        {
+          "name": "Kjenner Marte",
+          "value": 200
+        },
+        {
+          "name": "Babb Chandler",
+          "value": 200
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w69-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 69 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 69,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Sitko Agata",
+          "value": 150
+        },
+        {
+          "name": "Garra Carola",
+          "value": 150
+        },
+        {
+          "name": "Kjenner Marte",
+          "value": 130
+        },
+        {
+          "name": "Crum Celine",
+          "value": 125
+        },
+        {
+          "name": "Babb Chandler",
+          "value": 122.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w69-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 69 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 69,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Sitko Agata",
+          "value": 255
+        },
+        {
+          "name": "Babb Chandler",
+          "value": 247.5
+        },
+        {
+          "name": "Horna Ivana",
+          "value": 232.5
+        },
+        {
+          "name": "Nelson Annie",
+          "value": 230
+        },
+        {
+          "name": "van Daal Marie-Jose",
+          "value": 227.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w76-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 76 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 76,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Tongotea Karlina",
+          "value": 225
+        },
+        {
+          "name": "Worford Cranon",
+          "value": 222.5
+        },
+        {
+          "name": "Hames Mara",
+          "value": 212.5
+        },
+        {
+          "name": "Gronlund Ellen",
+          "value": 205
+        },
+        {
+          "name": "Mautalen Laura",
+          "value": 197.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w76-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 76 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 76,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Mautalen Laura",
+          "value": 150
+        },
+        {
+          "name": "Tongotea Karlina",
+          "value": 132.5
+        },
+        {
+          "name": "Worford Cranon",
+          "value": 127.5
+        },
+        {
+          "name": "Ellis Sophia",
+          "value": 127.5
+        },
+        {
+          "name": "Eckardt Helene Marie",
+          "value": 125
+        },
+        {
+          "name": "Hames Mara",
+          "value": 125
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w76-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 76 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 76,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Tongotea Karlina",
+          "value": 255
+        },
+        {
+          "name": "Worford Cranon",
+          "value": 245
+        },
+        {
+          "name": "Mautalen Laura",
+          "value": 242.5
+        },
+        {
+          "name": "Bisol Bruna",
+          "value": 230
+        },
+        {
+          "name": "Ellis Sophia",
+          "value": 230
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w84-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 84 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 84,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Lawrence Amanda",
+          "value": 237.5
+        },
+        {
+          "name": "Stefanikova Lucie",
+          "value": 220
+        },
+        {
+          "name": "Azariah Ziana",
+          "value": 220
+        },
+        {
+          "name": "Buettner Jessica",
+          "value": 212.5
+        },
+        {
+          "name": "Rudin Agnes",
+          "value": 210
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w84-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 84 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 84,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Lawrence Amanda",
+          "value": 135
+        },
+        {
+          "name": "Irawo Melina",
+          "value": 132.5
+        },
+        {
+          "name": "o'Reilly Alison",
+          "value": 127.5
+        },
+        {
+          "name": "Zhao Yan-Fei",
+          "value": 125
+        },
+        {
+          "name": "Stefanikova Lucie",
+          "value": 117.5
+        },
+        {
+          "name": "Azariah Ziana",
+          "value": 117.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w84-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 84 公斤级 · 公开组",
+      "division": "women",
+      "weightClassKg": 84,
+      "weightClassOpen": false,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Azariah Ziana",
+          "value": 269.5
+        },
+        {
+          "name": "Lawrence Amanda",
+          "value": 255
+        },
+        {
+          "name": "Buettner Jessica",
+          "value": 245
+        },
+        {
+          "name": "Almeida Marina",
+          "value": 242.5
+        },
+        {
+          "name": "Tchrikishvili Nino",
+          "value": 230
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w84-plus-squat-max",
+      "metric": "squat-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 深蹲",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 84 公斤以上级 · 公开组",
+      "division": "women",
+      "weightClassKg": 84,
+      "weightClassOpen": true,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Muluh Sonita Kyen",
+          "value": 315
+        },
+        {
+          "name": "Schlater Brittany",
+          "value": 295
+        },
+        {
+          "name": "Lafaele Luseane",
+          "value": 270
+        },
+        {
+          "name": "Soli'ai Laalaai Natalie",
+          "value": 267.5
+        },
+        {
+          "name": "Brown Bonica",
+          "value": 267.5
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w84-plus-bench-max",
+      "metric": "bench-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 卧推",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 84 公斤以上级 · 公开组",
+      "division": "women",
+      "weightClassKg": 84,
+      "weightClassOpen": true,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Schlater Brittany",
+          "value": 162.5
+        },
+        {
+          "name": "Muluh Sonita Kyen",
+          "value": 157.5
+        },
+        {
+          "name": "Lai Mackenzie",
+          "value": 152.5
+        },
+        {
+          "name": "Brown Bonica",
+          "value": 152.5
+        },
+        {
+          "name": "Lafaele Luseane",
+          "value": 150
+        }
+      ]
+    },
+    {
+      "id": "ipf-chemnitz-2025-w84-plus-deadlift-max",
+      "metric": "deadlift-max",
+      "title": "2025 开姆尼茨经典力量举世锦赛 · 硬拉",
+      "protocol": "经典组 · 正式比赛单次有效最高负重",
+      "cohort": "女子 84 公斤以上级 · 公开组",
+      "division": "women",
+      "weightClassKg": 84,
+      "weightClassOpen": true,
+      "loadKg": null,
+      "source": {
+        "name": "国际力量举联合会官方成绩",
+        "url": "https://goodlift.info/onecompetition.php?cid=1045&lid=0",
+        "date": "2025-06-15"
+      },
+      "entries": [
+        {
+          "name": "Soli'ai Laalaai Natalie",
+          "value": 285.5
+        },
+        {
+          "name": "Schlater Brittany",
+          "value": 280
+        },
+        {
+          "name": "Lafaele Luseane",
+          "value": 257.5
+        },
+        {
+          "name": "Muluh Sonita Kyen",
+          "value": 245
+        },
+        {
+          "name": "Lai Mackenzie",
+          "value": 235
+        }
+      ]
+    },
+    {
+      "id": "world-athletics-outdoor-1000-m",
+      "metric": "hyrox-1k-run",
+      "title": "世界田联室外一千米",
+      "protocol": "单项室外跑道 · 每人最好电子计时",
+      "cohort": "男子成年组",
+      "loadKg": null,
+      "source": {
+        "name": "世界田联历史成绩榜",
+        "url": "https://worldathletics.org/records/all-time-toplists/middlelong/1000-metres/outdoor/men/senior",
+        "date": "2026-12-09"
+      },
+      "entries": [
+        {
+          "name": "Emmanuel Wanyonyi",
+          "value": 131.83
+        },
+        {
+          "name": "Noah Ngeny",
+          "value": 131.96
+        },
+        {
+          "name": "Sebastian Coe",
+          "value": 132.18
+        },
+        {
+          "name": "Mohamed Attaoui",
+          "value": 132.25
+        },
+        {
+          "name": "Jake Wightman",
+          "value": 132.77
+        }
+      ]
+    },
+    {
+      "id": "world-athletics-outdoor-1000-w",
+      "metric": "hyrox-1k-run",
+      "title": "世界田联室外一千米",
+      "protocol": "单项室外跑道 · 每人最好电子计时",
+      "cohort": "女子成年组",
+      "loadKg": null,
+      "source": {
+        "name": "世界田联历史成绩榜",
+        "url": "https://worldathletics.org/records/all-time-toplists/middlelong/1000-metres/outdoor/women/senior",
+        "date": "2026-12-09"
+      },
+      "entries": [
+        {
+          "name": "Svetlana Masterkova",
+          "value": 148.98
+        },
+        {
+          "name": "Faith Kipyegon",
+          "value": 149.15
+        },
+        {
+          "name": "Maria de Lurdes Mutola",
+          "value": 149.34
+        },
+        {
+          "name": "Nelly Chepchirchir",
+          "value": 149.77
+        },
+        {
+          "name": "Christine Wachtel",
+          "value": 150.67
+        }
+      ]
+    },
+    {
+      "id": "concept2-2026-rower-m",
+      "metric": "hyrox-row",
+      "title": "概念二 2026 赛季 · 一千米划船机",
+      "protocol": "单次固定距离 · 固定式划船机 · 设备核验或比赛",
+      "cohort": "男子 · 成年 · 非适应性组",
+      "loadKg": null,
+      "source": {
+        "name": "概念二公开核验成绩榜",
+        "url": "https://log.concept2.com/rankings/2026/rower/1000?gender=M",
+        "date": "2026-04-30"
+      },
+      "entries": [
+        {
+          "name": "Logan Ullrich",
+          "value": 158.1
+        },
+        {
+          "name": "Andrea Panizza",
+          "value": 158.9
+        },
+        {
+          "name": "Thomas Vinther",
+          "value": 161.5
+        },
+        {
+          "name": "Seyed mohammadhossein Salehi",
+          "value": 164.6
+        },
+        {
+          "name": "Lukas Rücken",
+          "value": 165.5
+        }
+      ]
+    },
+    {
+      "id": "concept2-2026-rower-f",
+      "metric": "hyrox-row",
+      "title": "概念二 2026 赛季 · 一千米划船机",
+      "protocol": "单次固定距离 · 固定式划船机 · 设备核验或比赛",
+      "cohort": "女子 · 成年 · 非适应性组",
+      "loadKg": null,
+      "source": {
+        "name": "概念二公开核验成绩榜",
+        "url": "https://log.concept2.com/rankings/2026/rower/1000?gender=F",
+        "date": "2026-04-30"
+      },
+      "entries": [
+        {
+          "name": "Adelle Ader",
+          "value": 189.4
+        },
+        {
+          "name": "Sophie Souwer",
+          "value": 191.5
+        },
+        {
+          "name": "Elizabeth Gilmore",
+          "value": 192.8
+        },
+        {
+          "name": "Vár Guriardóttir Hansen",
+          "value": 194.6
+        },
+        {
+          "name": "Ashley Drayton",
+          "value": 196.2
+        }
+      ]
+    },
+    {
+      "id": "concept2-2026-skierg-m",
+      "metric": "hyrox-ski",
+      "title": "概念二 2026 赛季 · 一千米滑雪机",
+      "protocol": "单次固定距离 · 站姿滑雪机 · 设备核验或比赛",
+      "cohort": "男子 · 成年 · 非适应性组",
+      "loadKg": null,
+      "source": {
+        "name": "概念二公开核验成绩榜",
+        "url": "https://log.concept2.com/rankings/2026/skierg/1000?gender=M",
+        "date": "2026-04-30"
+      },
+      "entries": [
+        {
+          "name": "Joonas Kuivalainen",
+          "value": 173
+        },
+        {
+          "name": "Adam Harris",
+          "value": 174.5
+        },
+        {
+          "name": "Dan Lake",
+          "value": 175.7
+        },
+        {
+          "name": "Jonas Harmer",
+          "value": 176.2
+        },
+        {
+          "name": "Mikki Wills",
+          "value": 177.2
+        }
+      ]
+    },
+    {
+      "id": "concept2-2026-skierg-f",
+      "metric": "hyrox-ski",
+      "title": "概念二 2026 赛季 · 一千米滑雪机",
+      "protocol": "单次固定距离 · 站姿滑雪机 · 设备核验或比赛",
+      "cohort": "女子 · 成年 · 非适应性组",
+      "loadKg": null,
+      "source": {
+        "name": "概念二公开核验成绩榜",
+        "url": "https://log.concept2.com/rankings/2026/skierg/1000?gender=F",
+        "date": "2026-04-30"
+      },
+      "entries": [
+        {
+          "name": "Morgan McGrath",
+          "value": 207.3
+        },
+        {
+          "name": "Jane Grisley",
+          "value": 216
+        },
+        {
+          "name": "Benita Clausen",
+          "value": 218.4
+        },
+        {
+          "name": "Anna Rix",
+          "value": 219.1
+        },
+        {
+          "name": "Eli Wood",
+          "value": 220.4
+        }
+      ]
+    }
+  ]
+}

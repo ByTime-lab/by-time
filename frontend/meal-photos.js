@@ -58,7 +58,7 @@
       invalidate();images=list;chosen=0;host.hidden=!images.length;
       tools.innerHTML=(images.length>1?'<label class="fx-field"><span>选择要识别的照片</span><select data-vision-image>'+
         images.map((_,i)=>'<option value="'+i+'">第 '+(i+1)+' 张</option>').join('')+'</select></label>':'')+
-        '<button type="button" class="fx-btn fx-secondary" data-vision-start>'+window.btIcon('spark',17)+'估算菜品与分量</button>';
+        '<button type="button" class="fx-btn fx-secondary" data-vision-start>'+window.btIcon('spark',17)+'识别菜品和食材比例</button>';
       const picker=find(tools,'select');
       if(picker)picker.onchange=()=>{invalidate();chosen=Number(picker.value)};
       find(tools,'[data-vision-start]').onclick=preview;
@@ -86,7 +86,7 @@
     async function recognize(provider,photo,version){
       if(version!==revision||request)return;
       const abort=new AbortController();
-      request=abort;permission.replaceChildren();status.textContent='正在识别菜品与估算分量…';
+      request=abort;permission.replaceChildren();status.textContent='正在识别菜品、分量和食材比例…';
       try{
         const response=await fetch('/api/food-vision?'+new URLSearchParams({mode:ctx.mode}),{
           method:'POST',body:photo,signal:abort.signal,
@@ -97,7 +97,7 @@
         if(!response.ok)throw Error(result.error||'识别暂时失败，请重试。');
         if(result.dishes?.length)consume(result.dishes);
         status.textContent=result.dishes?.length
-          ? '已加入草稿。请核对菜名和克数，再保存餐食。'
+          ? '已加入草稿。请核对分量、食材比例和营养参考值，再保存餐食。'
           : (result.message||'没有识别出可确认的菜品，可以手动填写。');
       }catch(error){
         if(host.isConnected&&version===revision&&error.name!=='AbortError'){

@@ -63,8 +63,12 @@
   const load = (ctx, start, end, period) => ctx.api('report?'+new URLSearchParams({from:start,to:end,bucket:period}));
   const operations = (w, planned=false) => {
     const count=planned?w.sets:w.actualSets;
-    return count+' 组 × '+w.reps+' 次'+(w.weight?'，'+kg(w.weight):'')+
+    const phase={warmup:'热身 ',mobility:'活动度 '}[w.phase]||'';
+    const reps=w.measure==='seconds'||w.measure==='activity'?'':' × '+w.reps+' 次'+(w.perSide?'／侧':'');
+    const duration=w.durationSeconds?(w.measure==='seconds'?' × ':'，每组 ')+fmt(w.durationSeconds)+' 秒':
       (w.minutes&&(planned||w.actualSets===w.sets)?'，'+fmt(w.minutes)+' 分钟':'');
+    return phase+count+' 组'+reps+duration+(w.distanceMeters?'，每组 '+fmt(w.distanceMeters)+' 米':'')+
+      (w.weight?'，'+kg(w.weight):'')+(w.rest!=null?'，组间休息 '+fmt(w.rest)+' 秒':'');
   };
   const mealEnergy = m => m.kcal==null?'能量未填':kcal(m.kcal)+(m.known?'':'（部分已算）');
 
@@ -307,8 +311,10 @@
     const blocks=reports.flatMap(r=>r.days).flatMap(d=>{
       const section=[];
       if(selection.includes('training')&&d.workouts.length){
-        const actual=d.workouts.filter(w=>w.actualSets), pending=d.workouts.filter(w=>w.actualSets<w.sets);
+        const actual=d.workouts.filter(w=>w.actualSets), failed=d.workouts.filter(w=>w.failed);
+        const pending=d.workouts.filter(w=>w.actualSets<w.sets&&!w.failed);
         if(actual.length) section.push('训练记录',...actual.map(w=>w.name+'  '+operations(w)));
+        if(failed.length) section.push('未完成的尝试',...failed.map(w=>w.name+'  '+operations(w,true)));
         if(pending.length) section.push('未完成的计划',...pending.map(w=>w.name+'  计划 '+operations(w,true)+'，已做 '+w.actualSets+' 组'));
       }
       if(selection.includes('nutrition')&&d.meals.length){

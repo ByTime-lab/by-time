@@ -1,0 +1,83 @@
+.bt-motion-icon {
+  --exercise-motion-size: 36px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--exercise-motion-size);
+  height: var(--exercise-motion-size);
+  border: 1px solid color-mix(in srgb, var(--lime) 14%, var(--line));
+  border-radius: 8px;
+  background: var(--olive);
+  color: var(--lime);
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.bt-motion-icon svg {
+  width: 100%;
+  height: 100%;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bt-motion-floor { color: var(--muted); opacity: .42; stroke-width: 1.3; }
+.bt-motion-support { color: var(--muted); stroke-width: 2.1; }
+.bt-motion-rear { opacity: .47; stroke-width: 2.2; }
+.bt-motion-equipment { color: var(--text); stroke-width: 2.2; }
+
+.bt-motion-player {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  border-radius: 8px;
+  padding: 0;
+}
+
+.bt-motion-player .bt-motion-icon { --exercise-motion-size: 56px; }
+.bt-motion-player[aria-pressed="true"] .bt-motion-icon { border-color: var(--lime); }
+
+.bt-motion-player::after {
+  content: "";
+  right: 4px;
+  bottom: 3px;
+  position: absolute;
+  border: solid transparent;
+  border-width: 4px 0 4px 5px;
+  border-left-color: var(--lime);
+}
+
+.bt-motion-player[aria-pressed="true"]::after {
+  width: 5px;
+  height: 7px;
+  border-width: 0 2px;
+  border-color: var(--lime);
+}
+
+.bt-record .bt-motion-icon { --exercise-motion-size: 34px; }
+.bt-plan-row .bt-motion-icon { --exercise-motion-size: 32px; }
+.work-row .bt-motion-icon { --exercise-motion-size: 30px; }
+
+@keyframes bt-exercise-cycle {
+  0%, 100% { d: var(--bt-motion-peak); }
+  50% { d: var(--bt-motion-from); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.bt-ex, .bt-record, .work-row, .bt-plan-row):is(:hover, :focus-visible, :focus-within) .bt-motion-icon path[style],
+  .bt-motion-player[aria-pressed="true"] .bt-motion-icon path[style] {
+    animation: bt-exercise-cycle var(--bt-motion-time) cubic-bezier(.43, .05, .45, 1) 2;
+  }
+  .bt-motion-player[aria-pressed="true"] .bt-motion-icon path[style] { animation-iteration-count: infinite; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bt-motion-player[aria-pressed="true"] .bt-motion-icon path[style] { d: var(--bt-motion-from); }
+}
+
+@media (max-width: 550px) {
+  .bt-ex .bt-motion-icon { --exercise-motion-size: 32px; }
+  .work-row .bt-motion-icon { --exercise-motion-size: 22px; }
+}

@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {runBrowser} from './browser.mjs';
+
+let message;
+let called=0;
+const model=createServer((request,response)=>{
+  const chunks=[];
+  request.on('data',chunk=>chunks.push(chunk));
+  request.on('end',()=>{
+    called++;
+    message=JSON.parse(Buffer.concat(chunks).toString()).messages.at(-1).content;
+    response.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content:JSON.stringify({
+      goalId:'max-strength',goalReason:'优先当前训练基础',choices:[{candidate:1,sets:1,reason:'先完成较轻的组数'}],
+    })}}]}));
+  });
+});
+model.listen(0,'127.0.0.1');
+await once(model,'listening');
+try{
+  await runBrowser(async ({js,send,url,click,wait,fill,language,view,shot})=>{
+    const api=(path,method='GET',body)=>js(`fetch(${JSON.stringify('/api/'+path+'?mode=personal')},${JSON.stringify({
+      method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})
+    })}).then(async response=>{const result=await response.json();if(!response.ok)throw Error(result.error);return result})`);
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:"localStorage.setItem('bytime-mode','personal')"});
+    await view(390,844);
+    await send('Page.navigate',{url:url+'/#profile'});
+    await wait(()=>js('!!document.querySelector(".tp-goal-catalog [data-planner-goal=movement-specialty]")'),'未找到专项目标');
+    await api('model','PUT',{baseUrl:`http://127.0.0.1:${model.address().port}/v1`,model:'planner-fixture'});
+    await api('profile','PUT',{trainingDays:3});
+    assert.equal(await js('document.querySelectorAll(".tp-goal-catalog [data-planner-goal]").length'),24);
+    await click('[data-planner-goal=movement-specialty]');
+    await fill('dialog [data-tp-setting=specialtyExerciseId]','27');
+    await fill('dialog [data-tp-setting=split]','push-pull-legs');
+    const template=await js(`[...document.querySelectorAll('dialog [data-tp=preset]')].find(button=>button.textContent.includes('胸／肩／背'))?.dataset.tpIndex`);
+    assert.ok(template!=null,'三分化应提供胸肩背模板');
+    await click('dialog [data-tp=preset][data-tp-index="'+template+'"]');
+    assert.deepEqual(await js('[...document.querySelectorAll("dialog [data-tp-primary]")].map(select=>select.value)'),['chest','shoulders','back']);
+    await fill('dialog [data-tp-primary="2"]','glutes');
+    await click('dialog [data-tp=save]');
+    await wait(async()=>{
+      const plan=await api('training-planner');
+      return plan.settings.splitDays?.['push-pull-legs']?.[2]?.[0]==='glutes';
+    },'预设分化的部位修改未保存');
+    await wait(()=>js('!document.querySelector("dialog [data-tp=save]").disabled'),'等待分化保存完成');
+    await fill('dialog [data-tp-setting=split]','custom');
+    await click('dialog [data-tp-part=quadriceps]');
+    await click('dialog [data-tp=add-day]');
+    await click('dialog [data-tp-part=core][data-tp-day="1"]');
+    await click('dialog [data-tp=save]');
+    await wait(async()=>{
+      const plan=await api('training-planner');
+      return plan.settings.split==='custom'&&await js('!!document.querySelector("[data-tp-workout]")&&!document.querySelector("dialog [data-tp=save]").disabled');
+    },'未生成自定义分化草案');
+    const local=await api('training-planner');
+    assert.deepEqual(local.settings.customDays,[['quadriceps'],['core']]);
+    assert.equal(local.settings.splitDays['push-pull-legs'][2][0],'glutes');
+    assert.equal(local.settings.specialtyExerciseId,27);
+    assert.equal(local.draft.days.length,2);
+    assert.equal((await api('state')).workouts.length,0);
+    await language('个性化训练草案手机布局');
+    await shot('training-personalization');
+    await click('dialog [data-tp=model-preview]');
+    await wait(()=>js('!!document.querySelector("[data-tp=model-generate]")'),'缺少调用模型的确认');
+    assert.equal(called,0,'查看摘要不得给模型发请求');
+    const disclosed=await js('document.querySelector(".tp-consent pre").textContent');
+    await click('[data-tp=model-generate]');
+    await wait(()=>js('document.querySelector(".tp-draft h3")?.textContent==="模型建议草案"'),'未生成模型草案');
+    assert.equal(called,1);
+    assert.equal(message,disclosed);
+    assert.equal((await api('state')).workouts.length,0,'模型建议不得自动采纳');
+    await click('[data-tp-workout="0"]');
+    await click('[data-tp=apply]');
+    await wait(()=>js('location.hash==="#training"&&!document.querySelector("dialog[open]")'),'采纳后未回到训练');
+    const {workouts}=await api('state');
+    assert.equal(workouts.length,1);
+    assert.equal(workouts[0].sets,1);
+    assert.equal(workouts[0].completedSets,0);
+    console.log('通过 24 项训练目标、分化部位编辑与自定义、先预览后授权、模型草案与单项采纳');
+  });
+} finally {model.close()}

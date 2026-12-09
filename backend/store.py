@@ -4,26 +4,38 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import json
 import sqlite3
+from unicodedata import category
 
-from .formulas import NUTRIENTS, meal_totals, number, training_stats
+from .catalog_reference import MAX_FOOD_ID, load_reference_foods
+from .dish_reference import dish_name_key, load_dish_references
+from .formulas import NUTRIENTS, ingredient_ratio_total, ingredient_weights, meal_totals, number, training_stats
 from .planning import GOALS
 from . import journal
 from . import mealmedia
+from . import performance
 
 ROOT = Path(__file__).resolve().parent.parent
-FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
-         for row in json.loads((ROOT/"data/foods.json").read_text(encoding="utf-8"))]
+LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
+                for row in json.loads((ROOT/"data/foods.json").read_text(encoding="utf-8"))]
+REFERENCE_FOODS = load_reference_foods(ROOT/"data/nutrition_reference.csv")
+FOODS = [*LEGACY_FOODS, *REFERENCE_FOODS]
 EXERCISES = [dict(zip(("id","name","kind","equipment","bodyPart","goals"), row))
              for row in json.loads((ROOT/"data/exercises.json").read_text(encoding="utf-8"))]
-FOOD_MAP = {f["id"]:f for f in FOODS}
+INGREDIENT_MAP = {f["id"]:f for f in FOODS}
+DISH_REFERENCES = {**load_dish_references(ROOT/"data/chinese_dishes_reference.json"),
+                   **load_dish_references(ROOT/"data/research_dishes_reference.json", research=True)}
+if INGREDIENT_MAP.keys() & DISH_REFERENCES.keys():
+    raise ValueError("食材和菜品编号重复。")
+FOOD_MAP = {**INGREDIENT_MAP, **DISH_REFERENCES}
 EX_MAP = {e["id"]:e for e in EXERCISES}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, mode TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS user_profiles (user_id INTEGER PRIMARY KEY REFERENCES users(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meals (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meal_items (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, food_id INTEGER NOT NULL, grams REAL NOT NULL CHECK(grams>0));
-CREATE TABLE IF NOT EXISTS meal_dishes (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, name TEXT NOT NULL, portion_grams REAL);
+CREATE TABLE IF NOT EXISTS meal_dishes (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, name TEXT NOT NULL, portion_grams REAL, ingredients_json TEXT);
 CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workout_imports (user_id INTEGER NOT NULL REFERENCES users(id), request_key TEXT NOT NULL, signature TEXT NOT NULL, record_ids TEXT NOT NULL, PRIMARY KEY(user_id,request_key));
 CREATE TABLE IF NOT EXISTS body_metrics (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(user_id,date));
 CREATE TABLE IF NOT EXISTS edits (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL, object_id INTEGER NOT NULL, action TEXT NOT NULL, recorded_at TEXT NOT NULL, fields TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_meals_day ON meals(user_id,date);
@@ -73,6 +85,10 @@ def label(x, limit=120):
 
 def profile_update(old, data):
     p = dict(old)
+    if "trainingPlanner" in data:
+        from .training_planner import update_settings
+
+        p["trainingPlanner"] = update_settings(old,data["trainingPlanner"],EX_MAP)
     if "viewMode" in data:
         if data["viewMode"] not in ("record","goal"):
             raise ValueError("请选择记录模式或目标模式。")
@@ -119,6 +135,23 @@ def prepare_workout(data, old=None):
             result[k] = None
         else:
             result[k] = number(val,*args)
+    for key, allowed in (("phase", ("work","warmup","mobility")), ("measure", ("reps","seconds","activity"))):
+        if key in w:
+            if w[key] not in allowed:
+                raise ValueError("请选择有效的训练阶段和计量方式。")
+            result[key] = w[key]
+    for key, title, bound in (("durationSeconds","训练计时",86400), ("distanceMeters","训练距离",200000)):
+        if key in w:
+            result[key] = None if w[key] is None else number(w[key],title,.01,bound)
+    if result.get("measure") == "seconds" and not result.get("durationSeconds"):
+        raise ValueError("计时动作需要填写每组秒数。")
+    for key in ("failed", "perSide"):
+        if key in w:
+            if type(w[key]) is not bool:
+                raise ValueError("训练尝试或单侧标记无效。")
+            result[key] = w[key]
+    if "notes" in w:
+        result["notes"] = label(w["notes"],500)
     total=result["sets"]
     if "completedSets" in data:
         completed=number(data["completedSets"],"已完成组数",0,total,True)
@@ -126,6 +159,8 @@ def prepare_workout(data, old=None):
         completed=total if result["done"] else 0
     else:
         completed=min(total,old["completedSets"])
+    if result.get("failed") and completed:
+        raise ValueError("失败尝试的已完成组数应为零。")
     result.update(completedSets=completed,done=completed==total)
     return result
 
@@ -149,11 +184,37 @@ def clean_items(items):
     for item in items:
         if not isinstance(item,dict):
             raise ValueError("食材格式无效。")
-        fid=number(item.get("foodId"),"食物编号",1,1_000_000,True)
-        if fid not in FOOD_MAP:
+        fid=number(item.get("foodId"),"食物编号",1,MAX_FOOD_ID,True)
+        if fid not in INGREDIENT_MAP:
             raise ValueError("所选食材不在食物库中。")
         result.append((fid,number(item.get("grams"),"食物重量",0.1,10000)))
     return result
+
+
+def clean_ingredients(raw, portion):
+    if not isinstance(raw, list) or len(raw) > 30:
+        raise ValueError("每道菜最多记录三十项食材比例。")
+    ingredients = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError("食材比例格式无效。")
+        name = label(entry.get("name", ""), 60)
+        if not name or any(category(char).startswith("C") for char in name):
+            raise ValueError("请填写每项食材的名称，不要包含控制字符。")
+        ratio = entry.get("ratio")
+        if ratio is not None:
+            ratio = number(ratio, "食材占比", 0.01, 100)
+        food_id = entry.get("foodId")
+        if food_id is not None:
+            food_id = number(food_id, "食物编号", 1, MAX_FOOD_ID, True)
+            if food_id not in INGREDIENT_MAP:
+                raise ValueError("所选食材不在食物库中。")
+        ingredients.append(dict(name=name, ratio=ratio, foodId=food_id))
+    if ingredient_ratio_total(ingredients) > 10000:
+        raise ValueError("同一道菜的食材占比合计不能超过百分之一百。")
+    rows = ingredient_weights(ingredients, portion)
+    items = [(i["foodId"], i["grams"]) for i in rows if i["foodId"] is not None and i["grams"]]
+    return ingredients, items
 
 
 def clean_meal(data):
@@ -174,14 +235,31 @@ def clean_meal(data):
             portion=dish.get("portionGrams")
             if portion is not None:
                 portion=number(portion,"菜品分量",0.1,10000)
-            prepared.append((dish_name,clean_items(dish.get("items",[])),portion))
-        if sum(len(items) for _,items,_ in prepared)>100:
+            raw_ingredients = dish.get("ingredients")
+            reference = dish.get("referenceDishId")
+            if reference is not None:
+                reference = number(reference, "菜品参考编号", 1, MAX_FOOD_ID, True)
+                match = DISH_REFERENCES.get(reference)
+                if portion is None or not match or not any(
+                    dish_name_key(dish_name)==dish_name_key(name) for name in [match["name"], *match["aliases"]]
+                ):
+                    raise ValueError("菜名与参考菜品不匹配，或缺少有效分量。")
+                if raw_ingredients is not None or dish.get("items", []) != []:
+                    raise ValueError("请为这道菜选择参考配方或食材明细。")
+                ingredients, items = None, [(reference, portion)]
+            elif raw_ingredients is not None:
+                ingredients, items = clean_ingredients(raw_ingredients, portion)
+            else:
+                ingredients = None
+                items = clean_items(dish.get("items", []))
+            prepared.append((dish_name, items, portion, ingredients))
+        if sum(len(items) if ingredients is None else len(ingredients) for _,items,_,ingredients in prepared)>100:
             raise ValueError("每餐最多添加一百项食材。")
     else:
         items=clean_items(data.get("items"))
         if not items:
             raise ValueError("请填写菜品或添加食材。")
-        prepared=[(None,items,None)]
+        prepared=[(None,items,None,None)]
     return day(data.get("date",date.today().isoformat())),name,prepared
 
 
@@ -211,12 +289,15 @@ class Store:
         self.path.parent.mkdir(parents=True,exist_ok=True)
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA)
+            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+performance.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
-            if "portion_grams" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_dishes)")}:
+            dish_columns = {r["name"] for r in con.execute("PRAGMA table_info(meal_dishes)")}
+            if "portion_grams" not in dish_columns:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN portion_grams REAL")
+            if "ingredients_json" not in dish_columns:
+                con.execute("ALTER TABLE meal_dishes ADD COLUMN ingredients_json TEXT")
             for uid,mode in [(1,"demo"),(2,"personal")]:
                 fresh=not con.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone()
                 if fresh:
@@ -291,8 +372,20 @@ class Store:
             dishes_by_meal={}
             for r in db.execute("SELECT d.* FROM meal_dishes d INNER JOIN (SELECT id FROM meals"+where+") m ON m.id=d.meal_id ORDER BY d.id",params):
                 dish=dish_items.get(r["id"],[])
-                dishes_by_meal.setdefault(r["meal_id"],[]).append(dict(name=r["name"],portionGrams=r["portion_grams"],items=dish,
-                                                                      totals=meal_totals(dish,FOOD_MAP) if dish else None))
+                portion = r["portion_grams"]
+                parts = json.loads(r["ingredients_json"]) if r["ingredients_json"] is not None else None
+                known = bool(dish)
+                if parts is not None:
+                    known = known and ingredient_ratio_total(parts) == 10000 and all(
+                        i["foodId"] is not None and i["ratio"] is not None for i in parts
+                    )
+                ingredients = ingredient_weights(parts, portion) if parts is not None else None
+                reference = dish[0]["foodId"] if len(dish)==1 and dish[0]["foodId"] in DISH_REFERENCES else None
+                dishes_by_meal.setdefault(r["meal_id"],[]).append(dict(
+                    name=r["name"], portionGrams=portion, items=dish, ingredients=ingredients,
+                    totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None,
+                    **({"referenceDishId":reference} if reference is not None else {})
+                ))
             for r in rows:
                 items = grouped.get(r["id"],[])
                 dishes=dishes_by_meal.get(r["id"],[])
@@ -300,13 +393,19 @@ class Store:
                 if not dishes and r["name"] not in GENERIC_MEAL_NAMES:
                     names=[r["name"]]
                 out.append(dict(id=r["id"],date=r["date"],name=r["name"],items=items,totals=meal_totals(items,FOOD_MAP),
-                                dishes=dishes,dishNames=names,totalsKnown=bool(items) and all(d["items"] for d in dishes)))
+                                dishes=dishes,dishNames=names,totalsKnown=bool(items) and all(d["totalsKnown"] for d in dishes)))
         else:
             for r in rows:
                 v = {**json.loads(r["data"]), "id":r["id"],"date":r["date"]}
                 if kind=="workouts":
                     v.setdefault("completedSets",v["sets"] if v["done"] else 0)
-                    v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],v["completedSets"]>0)
+                    working = (v["completedSets"] > 0 and not v.get("failed")
+                               and v.get("phase", "work") == "work" and v.get("measure", "reps") == "reps")
+                    v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],working)
+                    if v.get("perSide"):
+                        v["volume"] *= 2
+                    if EX_MAP[v["exerciseId"]]["kind"] != "力量":
+                        v["e1rm"] = None
                 out.append(v)
         return out
 
@@ -328,7 +427,7 @@ class Store:
                        volume=round(sum(w["volume"] for w in today_work),2),
                        weightChange=round(weights[-1]-weights[0],2) if len(weights)>1 else None)
         return dict(mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
-                    profile=profile,foods=FOODS,exercises=EXERCISES,meals=meals,workouts=workouts,metrics=metrics,
+                    profile=profile,foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=EXERCISES,meals=meals,workouts=workouts,metrics=metrics,
                     goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],
                     mealPhotos=mealmedia.list_images(db,uid),mealPhotoConsent=mealmedia.consent(db,uid),
                     summary=summary,coach=evaluate(profile,summary,metrics,today_work,selected),
@@ -368,8 +467,14 @@ class Store:
                 db.execute("DELETE FROM meal_dishes WHERE meal_id=?",(rec,))
             else:
                 rec=db.execute("INSERT INTO meals(user_id,date,name) VALUES(?,?,?)",(uid,d,name)).lastrowid
-            for dish,items,portion in dishes:
-                dish_id=db.execute("INSERT INTO meal_dishes(meal_id,name,portion_grams) VALUES(?,?,?)",(rec,dish,portion)).lastrowid if dish else None
+            for dish,items,portion,ingredients in dishes:
+                dish_id = None
+                if dish:
+                    stored_ingredients = pack(ingredients) if ingredients is not None else None
+                    dish_id = db.execute(
+                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json) VALUES(?,?,?,?)",
+                        (rec,dish,portion,stored_ingredients),
+                    ).lastrowid
                 db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
         else:
             if kind=="metrics" and not old:
