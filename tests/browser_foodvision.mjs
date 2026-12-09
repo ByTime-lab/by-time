@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {runBrowser} from './browser.mjs';
+
+const calls=[];
+const provider=createServer(async (request,response)=>{
+  const data=[];
+  for await(const part of request)data.push(part);
+  calls.push({path:request.url,body:JSON.parse(Buffer.concat(data).toString('utf8'))});
+  const content=JSON.stringify({dishes:[
+    {name:'红烧牛肉面',grams:280,minGrams:200,maxGrams:350},
+    {name:'清炒油麦菜',grams:null,minGrams:null,maxGrams:null}
+  ]});
+  response.setHeader('content-type','application/json');
+  response.end(JSON.stringify({choices:[{message:{content}}]}));
+});
+provider.listen(0,'127.0.0.1');
+await once(provider,'listening');
+try {
+  await runBrowser(async ({js,send,view,click,wait,fill,submit,shot,url})=>{
+    await view(390,844);
+    await send('Page.navigate',{url});
+    await wait(()=>js('!!document.querySelector(".quick-grid")'),'首页未打开');
+    const current=()=>js('fetch("/api/state").then(r=>r.json())');
+    const initial=await current();
+    const config={baseUrl:'http://127.0.0.1:'+provider.address().port+'/v1',model:'',visionModel:'样例图像模型'};
+    await click('#mobile-nav a[href="#profile"]');
+    await click('[data-fx=service-settings]');
+    await fill('dialog [name=baseUrl]',config.baseUrl);
+    await fill('dialog [name=visionModel]',config.visionModel);
+    await click('dialog button[type=submit]');
+    await wait(()=>js('!!document.querySelector("dialog [data-test-config]")?.textContent.includes("已配置图像模型")'),'仅设置图像模型时未保存');
+    assert.equal(calls.length,0);
+    await click('dialog [data-close]');
+    await click('#mobile-nav a[href="#home"]');
+    await click('[data-action=photo]');
+    await js(`(async()=>{
+      const canvas=document.createElement('canvas');
+      canvas.width=16;canvas.height=16;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#d09a43';ctx.fillRect(0,0,16,16);
+      const blob=await new Promise(done=>canvas.toBlob(done,'image/png'));
+      const list=new DataTransfer();
+      list.items.add(new File([blob],'识别测试.png',{type:'image/png'}));
+      const input=document.querySelector('dialog [data-photo]');
+      input.files=list.files;
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await click('dialog [data-photo-preview-only]');
+    await wait(async()=> (await current()).mealPhotoConsent===false,'仅预览选项尚未保存');
+    await click('dialog [data-vision-start]');
+    await wait(()=>js('!!document.querySelector("[data-vision-confirm]")'),'识别前未请求发送确认');
+    assert.equal(calls.length,0);
+    await click('dialog [data-vision-cancel]');
+    assert.equal(calls.length,0);
+    await click('dialog [data-vision-start]');
+    await click('dialog [data-vision-confirm]');
+    const dishName='[data-dish-name="0"]', quantity='[data-dish-portion="0"]', secondQuantity='[data-dish-portion="1"]';
+    const fieldValue=selector=>js('document.querySelector('+JSON.stringify(selector)+')?.value');
+    await wait(async()=>(await fieldValue(dishName))==='红烧牛肉面','识别结果未进入草稿');
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].path,'/v1/chat/completions');
+    assert.equal(calls[0].body.model,config.visionModel);
+    assert.ok(calls[0].body.messages.at(-1).content[1].image_url.url.startsWith('data:image/jpeg;base64,'));
+    assert.equal((await current()).meals.length,initial.meals.length);
+    assert.equal(await fieldValue(quantity),'280');
+    assert.equal(await fieldValue(secondQuantity),'');
+    assert.ok(await js('document.body.innerText.includes("200 至 350 克")'));
+    await shot('food-vision-draft');
+    await fill('dialog '+dishName,'小碗红烧牛肉面');
+    await fill('dialog '+quantity,'230');
+    await submit();
+    await wait(async()=> (await current()).meals.some(m=>m.dishNames.includes('小碗红烧牛肉面')),'已确认菜品未保存');
+    const saved=await current();
+    const meal=saved.meals.find(m=>m.dishNames.includes('小碗红烧牛肉面'));
+    assert.equal(meal.date,saved.today);
+    assert.equal(meal.dishes[0].portionGrams,230);
+    assert.equal(meal.totalsKnown,false);
+    assert.equal(saved.mealPhotos.length,0);
+    await click('#mobile-nav a[href="#nutrition"]');
+    await wait(()=>js('document.querySelector(".nut-details")?.innerText.includes("小碗红烧牛肉面")&&document.querySelector(".nut-details")?.innerText.includes("230 克")'),'保存后的菜品和克数未显示');
+    console.log('通过 问询发送权限、取消、模型返回草稿、编辑分量和确认后记入当天');
+  });
+} finally{
+  provider.close();
+  provider.closeAllConnections();
+  await once(provider,'close');
+}

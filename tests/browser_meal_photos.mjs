@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {runBrowser} from './browser.mjs';
+
+await runBrowser(async ({js,send,view,click,wait,fill,submit,shot,language,url})=>{
+  await view(390,844);
+  await send('Page.navigate',{url});
+  await wait(()=>js('!!document.querySelector(".quick-grid")'),'首页未打开');
+  const date=await js('fetch("/api/state").then(r=>r.json()).then(s=>s.today)');
+  const meals=()=>js('fetch("/api/state").then(r=>r.json())');
+  const choose=()=>js(`(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=24;canvas.height=16;
+    const context=canvas.getContext('2d');context.fillStyle='#df8d2c';context.fillRect(0,0,24,16);
+    const blob=await new Promise(done=>canvas.toBlob(done,'image/png'));
+    const list=new DataTransfer();
+    list.items.add(new File([blob],'样例.png',{type:'image/png'}));
+    const input=document.querySelector('dialog [data-photo]');
+    input.files=list.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  await click('[data-action=photo]');
+  await choose();
+  await wait(()=>js('!!document.querySelector("dialog [data-photo-allow]")'),'首次选择未询问权限');
+  await language('照片保存授权');await shot('meal-photo-permission');
+  await click('dialog [data-photo-preview-only]');
+  await wait(async()=>(await meals()).mealPhotoConsent===false,'未保存仅预览选择');
+  await fill('dialog [data-dish-name="0"]','清炒油麦菜');
+  await submit();
+  await wait(async()=>(await meals()).meals.some(m=>m.dishNames.includes('清炒油麦菜')),'仅预览时，菜名应保存');
+  assert.equal((await meals()).mealPhotos.length,0);
+  await click('#mobile-nav a[href="#nutrition"]');
+  await click('[data-photo-day="'+date+'"]');
+  await choose();
+  await wait(()=>js('document.querySelector("dialog [data-photo-status]").textContent.includes("已选择")'),'照片未完成预览');
+  await click('dialog [data-photo-allow]');
+  await wait(async()=>(await meals()).mealPhotoConsent===true,'未记录保存许可');
+  await click('dialog [data-save-photos]');
+  await wait(()=>js('!!document.querySelector(".nut-thumbs img")'),'保存后日历无缩略图');
+  const photos=(await meals()).mealPhotos;
+  assert.equal(photos[0].date,date);
+  assert.equal(await js('fetch("/api/meal-photos/'+photos[0].id+'").then(r=>r.headers.get("Content-Type"))'),'image/jpeg');
+  await click('[data-photo-day="'+date+'"]');
+  await wait(()=>js('!!document.querySelector(".meal-photo-gallery figure img")'),'日期相册缺少照片');
+  await language('日期相册');
+  await click('[data-remove-photo]');
+  await click('[data-confirm-photo]');
+  await wait(async()=>(await meals()).mealPhotos.length===0,'删除相册照片失败');
+  console.log('通过 饮食照片首次授权、仅预览、日历归档和删除');
+});

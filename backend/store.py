@@ -1,0 +1,389 @@
+"""本机单人数据存储。演示和个人档案通过独立用户编号隔离。"""
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from pathlib import Path
+import json
+import sqlite3
+
+from .formulas import NUTRIENTS, meal_totals, number, training_stats
+from .planning import GOALS
+from . import journal
+from . import mealmedia
+
+ROOT = Path(__file__).resolve().parent.parent
+FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
+         for row in json.loads((ROOT/"data/foods.json").read_text(encoding="utf-8"))]
+EXERCISES = [dict(zip(("id","name","kind","equipment","bodyPart","goals"), row))
+             for row in json.loads((ROOT/"data/exercises.json").read_text(encoding="utf-8"))]
+FOOD_MAP = {f["id"]:f for f in FOODS}
+EX_MAP = {e["id"]:e for e in EXERCISES}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, mode TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS user_profiles (user_id INTEGER PRIMARY KEY REFERENCES users(id), data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meals (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meal_items (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, food_id INTEGER NOT NULL, grams REAL NOT NULL CHECK(grams>0));
+CREATE TABLE IF NOT EXISTS meal_dishes (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, name TEXT NOT NULL, portion_grams REAL);
+CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS body_metrics (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(user_id,date));
+CREATE TABLE IF NOT EXISTS edits (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL, object_id INTEGER NOT NULL, action TEXT NOT NULL, recorded_at TEXT NOT NULL, fields TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_meals_day ON meals(user_id,date);
+CREATE INDEX IF NOT EXISTS ix_workouts_day ON workouts(user_id,date);
+"""
+DEFAULT_PROFILE = dict(name="", age=None, sex="未填写", height=None, weight=None, targetWeight=None,
+    goal="", goals=[], viewMode="record", energyTarget=2000, proteinTarget=100, carbsTarget=250, fatTarget=65,
+    experience="",equipment="",diet="",deadline="",performanceGoal="",trainingDays=None)
+PROFILE_NUMS = {"age":("年龄",18,110,True), "height":("身高",70,260,False), "weight":("体重",20,450,False),
+    "targetWeight":("目标体重",20,450,False), "energyTarget":("能量目标",1200,8000,True),
+    "proteinTarget":("蛋白质目标",10,400,False),"carbsTarget":("碳水目标",10,1000,False),
+    "fatTarget":("脂肪目标",10,350,False),"trainingDays":("每周训练天数",0,7,True)}
+TRAIN_NUMS = {"sets":("组数",1,100,True),"reps":("次数",1,500,True),"weight":("训练重量",0,1200,False),
+    "effort":("主观强度",1,10,False),"reserve":("剩余次数",0,10,True),"rest":("组间休息",0,3600,True),
+    "minutes":("训练时长",0,1440,False),"fatigue":("主观疲劳",1,10,True)}
+METRIC_NUMS = {"weight":("体重",20,450,False),"sleep":("睡眠时长",0,24,False),
+    "fatigue":("主观疲劳",1,10,True),"bodyFat":("体脂率",1,75,False),"waist":("腰围",30,300,False),
+    "soreness":("肌肉酸痛",1,10,True),"motivation":("训练意愿",1,10,True),"pulse":("静息心率",20,240,True),
+    "sleepQuality":("睡眠质量",1,10,True)}
+
+
+class Missing(ValueError):
+    pass
+
+
+def pack(x):
+    return json.dumps(x, ensure_ascii=False, separators=(",",":"),allow_nan=False)
+
+
+def day(x):
+    if not isinstance(x, str):
+        raise ValueError("日期格式有误，请重新选择。")
+    try:
+        out = date.fromisoformat(x)
+        if out.isoformat() != x or out.year < 1900:
+            raise ValueError
+    except ValueError:
+        raise ValueError("日期格式有误，请重新选择。") from None
+    return x
+
+
+def label(x, limit=120):
+    if not isinstance(x,str) or len(x.strip()) > limit:
+        raise ValueError(f"文字内容应在 {limit} 字以内。")
+    return x.strip()
+
+
+def profile_update(old, data):
+    p = dict(old)
+    if "viewMode" in data:
+        if data["viewMode"] not in ("record","goal"):
+            raise ValueError("请选择记录模式或目标模式。")
+        p["viewMode"]=data["viewMode"]
+    for k in ("name","experience","equipment","diet","performanceGoal"):
+        if k in data:
+            p[k] = label(data[k],40 if k == "name" else 240)
+    for k,args in PROFILE_NUMS.items():
+        if k in data:
+            if data[k] in (None, "") and k in ("age","height","weight","targetWeight","trainingDays"):
+                p[k] = None
+            else:
+                p[k] = number(data[k], *args)
+    if "deadline" in data:
+        p["deadline"] = day(data["deadline"]) if data["deadline"] else ""
+    if "sex" in data:
+        if data["sex"] not in ("男","女","未填写"):
+            raise ValueError("请选择有效的性别选项。")
+        p["sex"] = data["sex"]
+    if "goals" in data or "goal" in data:
+        goals = data.get("goals", [data.get("goal","")])
+        if not isinstance(goals,list) or len(goals)>8:
+            raise ValueError("目标最多可设置八项。")
+        p["goals"] = list(dict.fromkeys(s for g in goals if (s:=label(g,40))))
+        if any(g not in GOALS for g in p["goals"]):
+            raise ValueError("请从提供的七种运动目标中选择。")
+        p["goal"] = p["goals"][0] if p["goals"] else ""
+    return p
+
+
+def prepare_workout(data, old=None):
+    old = old or {}
+    w = {**old, **data}
+    eid = number(w.get("exerciseId"), "动作编号", 1, 1_000_000, True)
+    if eid not in EX_MAP:
+        raise ValueError("所选动作不在动作库中。")
+    result = {"exerciseId":eid,"name":EX_MAP[eid]["name"],"date":day(w.get("date",date.today().isoformat())),
+              "pain":label(w.get("pain") or "",240),"done":w.get("done",False)}
+    if type(result["done"]) is not bool:
+        raise ValueError("完成状态无效。")
+    for k,args in TRAIN_NUMS.items():
+        val = w.get(k, {"sets":1,"reps":1,"weight":0}.get(k))
+        if val in (None,"") and k not in ("sets","reps","weight"):
+            result[k] = None
+        else:
+            result[k] = number(val,*args)
+    total=result["sets"]
+    if "completedSets" in data:
+        completed=number(data["completedSets"],"已完成组数",0,total,True)
+    elif "done" in data or "completedSets" not in old:
+        completed=total if result["done"] else 0
+    else:
+        completed=min(total,old["completedSets"])
+    result.update(completedSets=completed,done=completed==total)
+    return result
+
+
+def prepare_metric(data, old=None):
+    values = {**(old or {}), **data}
+    result = {k:(None if values.get(k) in (None,"") else number(values[k],*args)) for k,args in METRIC_NUMS.items()}
+    if not any(v is not None for v in result.values()):
+        raise ValueError("请至少填写一项身体或恢复记录。")
+    result["date"] = day(values.get("date", date.today().isoformat()))
+    return result
+
+
+GENERIC_MEAL_NAMES = {"早餐", "午餐", "晚餐", "加餐", "餐食", "早饭", "午饭", "晚饭", "早午餐", "中餐", "夜宵", "未命名", "其他"}
+
+
+def clean_items(items):
+    if not isinstance(items,list) or len(items)>100:
+        raise ValueError("食材列表格式无效，最多一百项。")
+    result=[]
+    for item in items:
+        if not isinstance(item,dict):
+            raise ValueError("食材格式无效。")
+        fid=number(item.get("foodId"),"食物编号",1,1_000_000,True)
+        if fid not in FOOD_MAP:
+            raise ValueError("所选食材不在食物库中。")
+        result.append((fid,number(item.get("grams"),"食物重量",0.1,10000)))
+    return result
+
+
+def clean_meal(data):
+    name = label(data.get("name","餐食"),60)
+    if not name:
+        raise ValueError("请填写餐食名称。")
+    dishes=data.get("dishes")
+    if "dishes" in data:
+        if not isinstance(dishes,list) or not 1<=len(dishes)<=30:
+            raise ValueError("每餐需要填写一至三十道菜。")
+        prepared=[]
+        for dish in dishes:
+            if not isinstance(dish,dict):
+                raise ValueError("菜品格式无效。")
+            dish_name=label(dish.get("name",""),60)
+            if not dish_name:
+                raise ValueError("请填写每道菜的名称。")
+            portion=dish.get("portionGrams")
+            if portion is not None:
+                portion=number(portion,"菜品分量",0.1,10000)
+            prepared.append((dish_name,clean_items(dish.get("items",[])),portion))
+        if sum(len(items) for _,items,_ in prepared)>100:
+            raise ValueError("每餐最多添加一百项食材。")
+    else:
+        items=clean_items(data.get("items"))
+        if not items:
+            raise ValueError("请填写菜品或添加食材。")
+        prepared=[(None,items,None)]
+    return day(data.get("date",date.today().isoformat())),name,prepared
+
+
+def name_demo_dishes(db):
+    # Only recognize the known, unedited seed recipes. Personal records are untouched.
+    examples={
+        "早餐":{5:"香蕉牛奶燕麦粥",4:"香蕉牛奶燕麦粥",7:"香蕉牛奶燕麦粥",3:"水煮蛋"},
+        "午餐":{1:"鸡胸肉西兰花盖饭",2:"鸡胸肉西兰花盖饭",6:"鸡胸肉西兰花盖饭",8:"鸡胸肉西兰花盖饭"},
+        "晚餐":{1:"鸡肉蔬菜饭",2:"鸡肉蔬菜饭",6:"鸡肉蔬菜饭",8:"鸡肉蔬菜饭"},
+    }
+    candidates=db.execute("""SELECT id,name FROM meals m WHERE user_id=1
+        AND NOT EXISTS (SELECT 1 FROM meal_dishes d WHERE d.meal_id=m.id)
+        AND NOT EXISTS (SELECT 1 FROM edits e WHERE e.user_id=1 AND e.kind='meals' AND e.object_id=m.id)""").fetchall()
+    for meal_id,name in candidates:
+        recipe=examples.get(name,{})
+        items=db.execute("SELECT id,food_id FROM meal_items WHERE meal_id=? ORDER BY id",(meal_id,)).fetchall()
+        if set(recipe)!={food for _,food in items}:
+            continue
+        for dish in dict.fromkeys(recipe.values()):
+            dish_id=db.execute("INSERT INTO meal_dishes(meal_id,name) VALUES(?,?)",(meal_id,dish)).lastrowid
+            db.executemany("UPDATE meal_items SET dish_id=? WHERE id=?",[(dish_id,i) for i,food in items if recipe[food]==dish])
+
+
+class Store:
+    def __init__(self,path):
+        self.path = Path(path).resolve()
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        with closing(self.connect()) as con,con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA)
+            con.execute("BEGIN IMMEDIATE")
+            if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
+                con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
+            if "portion_grams" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_dishes)")}:
+                con.execute("ALTER TABLE meal_dishes ADD COLUMN portion_grams REAL")
+            for uid,mode in [(1,"demo"),(2,"personal")]:
+                fresh=not con.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone()
+                if fresh:
+                    con.execute("INSERT INTO users VALUES (?,?)",(uid,mode))
+                    p = dict(DEFAULT_PROFILE)
+                    if mode=="demo":
+                        p.update(name="林舟",age=29,sex="男",height=181,weight=86.4,targetWeight=84,
+                                 goal="提升力量",goals=["提升力量","减脂"],energyTarget=2800,proteinTarget=180,
+                                 carbsTarget=320,fatTarget=80,trainingDays=4,experience="两年",equipment="杠铃、哑铃")
+                    con.execute("INSERT INTO user_profiles VALUES (?,?)",(uid,pack(p)))
+                    if mode=="demo":
+                        self.seed(con)
+                if not con.execute("SELECT 1 FROM energy_targets WHERE user_id=?",(uid,)).fetchone():
+                    p=self.read_profile(con,uid)
+                    today=date.today().isoformat()
+                    # Seed dates are recoverable only for an untouched demonstration profile.
+                    seed_demo=mode=="demo" and not con.execute("SELECT 1 FROM edits WHERE user_id=? AND kind IN ('profile','meals') LIMIT 1",(uid,)).fetchone()
+                    first=con.execute("SELECT MIN(date) FROM meals WHERE user_id=?",(uid,)).fetchone()[0] if seed_demo else None
+                    journal.write_target(con,uid,first or today,p["energyTarget"],"演示目标" if seed_demo else ("初始参考" if fresh else "升级时的目标"))
+                    if first:
+                        con.execute("INSERT OR IGNORE INTO meal_days SELECT DISTINCT user_id,date FROM meals WHERE user_id=? AND date<?",(uid,today))
+            name_demo_dishes(con)
+
+    def connect(self):
+        c = sqlite3.connect(self.path,timeout=10)
+        c.row_factory=sqlite3.Row
+        c.execute("PRAGMA foreign_keys=ON")
+        return c
+
+    @staticmethod
+    def seed(db):
+        today = date.today()
+        days = [87.6,87.48,87.44,87.51,87.53,87.40,87.32,87.37,87.33,87.26,87.19,87.22,87.30,87.19,87.10,87.07,87.04,87.10,87.14,87.01,86.90,86.95,87.00,86.88,86.79,86.82,86.87,86.72,86.55,86.40]
+        for pos,v in enumerate(days):
+            d = (today-timedelta(days=len(days)-1-pos)).isoformat()
+            m = prepare_metric(dict(date=d,weight=v,sleep=round(7.4+(pos%4-2)*.2,1),fatigue=3+pos%3,soreness=2,motivation=7))
+            db.execute("INSERT INTO body_metrics(user_id,date,data) VALUES (1,?,?)",(d,pack(m)))
+        meals = [("早餐",[(5,65),(4,250),(7,100),(3,100)]),("午餐",[(1,250),(2,160),(6,100),(8,10)]),
+                 ("晚餐",[(1,257),(2,162),(6,100),(8,13)])]
+        for offset in range(7):
+            d = (today-timedelta(days=offset)).isoformat()
+            for name,items in meals:
+                mid = db.execute("INSERT INTO meals(user_id,date,name) VALUES(1,?,?)",(d,name)).lastrowid
+                db.executemany("INSERT INTO meal_items(meal_id,food_id,grams) VALUES(?,?,?)",
+                               [(mid,i,round(g*[1,1.34,1.6,1.18,1.35,1.32,1.10][offset],1)) for i,g in items])
+        for offset in [0,3,6]:
+            d = (today-timedelta(days=offset)).isoformat()
+            for i,sets,reps,weight,done in [(1,4,5,80,True),(2,3,8,60,True),(3,3,10,16,False),(11,3,12,0,False)]:
+                w = prepare_workout(dict(exerciseId=i,sets=sets,reps=reps,weight=weight,date=d,done=done or offset>0))
+                db.execute("INSERT INTO workouts(user_id,date,data) VALUES(1,?,?)",(d,pack(w)))
+
+    @staticmethod
+    def records(db,uid,kind,first=None,last=None):
+        table = {"meals":"meals","workouts":"workouts","metrics":"body_metrics"}[kind]
+        bounds = [(sym,v) for sym,v in ((">=",first),("<=",last)) if v]
+        where = " WHERE user_id=?"+"".join(f" AND date{sym}?" for sym,_ in bounds)
+        params = (uid, *(day(v) for _,v in bounds))
+        if bounds and first and last and first>last:
+            raise ValueError("开始日期不能晚于结束日期。")
+        rows = db.execute(f"SELECT * FROM {table}"+where+" ORDER BY date,id",params).fetchall()
+        out=[]
+        if kind=="meals":
+            # One joined read also handles a history larger than SQLite's bind limit.
+            detail = db.execute("SELECT i.* FROM meal_items i INNER JOIN (SELECT id FROM meals"+where+") m ON m.id=i.meal_id ORDER BY i.id", params)
+            grouped = {}
+            dish_items={}
+            for r in detail:
+                item={"foodId":r["food_id"],"name":FOOD_MAP[r["food_id"]]["name"],"grams":r["grams"]}
+                grouped.setdefault(r["meal_id"],[]).append(item)
+                if r["dish_id"] is not None:
+                    dish_items.setdefault(r["dish_id"],[]).append(item)
+            dishes_by_meal={}
+            for r in db.execute("SELECT d.* FROM meal_dishes d INNER JOIN (SELECT id FROM meals"+where+") m ON m.id=d.meal_id ORDER BY d.id",params):
+                dish=dish_items.get(r["id"],[])
+                dishes_by_meal.setdefault(r["meal_id"],[]).append(dict(name=r["name"],portionGrams=r["portion_grams"],items=dish,
+                                                                      totals=meal_totals(dish,FOOD_MAP) if dish else None))
+            for r in rows:
+                items = grouped.get(r["id"],[])
+                dishes=dishes_by_meal.get(r["id"],[])
+                names=[d["name"] for d in dishes]
+                if not dishes and r["name"] not in GENERIC_MEAL_NAMES:
+                    names=[r["name"]]
+                out.append(dict(id=r["id"],date=r["date"],name=r["name"],items=items,totals=meal_totals(items,FOOD_MAP),
+                                dishes=dishes,dishNames=names,totalsKnown=bool(items) and all(d["items"] for d in dishes)))
+        else:
+            for r in rows:
+                v = {**json.loads(r["data"]), "id":r["id"],"date":r["date"]}
+                if kind=="workouts":
+                    v.setdefault("completedSets",v["sets"] if v["done"] else 0)
+                    v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],v["completedSets"]>0)
+                out.append(v)
+        return out
+
+    @staticmethod
+    def read_profile(db,uid):
+        return {**DEFAULT_PROFILE,**json.loads(db.execute("SELECT data FROM user_profiles WHERE user_id=?",(uid,)).fetchone()[0])}
+
+    def state(self,db,uid,selected):
+        from .coach import evaluate
+        profile=self.read_profile(db,uid)
+        meals,workouts,metrics=[self.records(db,uid,k) for k in ("meals","workouts","metrics")]
+        today_work=[w for w in workouts if w["date"]==selected]
+        summary={k:round(sum(m["totals"][k] for m in meals if m["date"]==selected),2) for k in NUTRIENTS}
+        summary["mealCount"]=sum(m["date"]==selected for m in meals)
+        summary["nutritionIncomplete"]=any(m["date"]==selected and not m["totalsKnown"] for m in meals)
+        start=(date.fromisoformat(selected)-timedelta(days=29)).isoformat()
+        weights=[m["weight"] for m in metrics if start<=m["date"]<=selected and m["weight"] is not None]
+        summary.update(done=sum(w["done"] for w in today_work),total=len(today_work),
+                       volume=round(sum(w["volume"] for w in today_work),2),
+                       weightChange=round(weights[-1]-weights[0],2) if len(weights)>1 else None)
+        return dict(mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
+                    profile=profile,foods=FOODS,exercises=EXERCISES,meals=meals,workouts=workouts,metrics=metrics,
+                    goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],
+                    mealPhotos=mealmedia.list_images(db,uid),mealPhotoConsent=mealmedia.consent(db,uid),
+                    summary=summary,coach=evaluate(profile,summary,metrics,today_work,selected),
+                    ai={"configured":False,"photo":False,"message":"未连接外部模型，当前使用本地规则。"})
+
+    def write(self,db,uid,kind,method,rec,data):
+        def mark(rid,action):
+            # Track changed fields only. User data is removed on deletion.
+            db.execute("INSERT INTO edits(user_id,kind,object_id,action,recorded_at,fields) VALUES(?,?,?,?,?,?)",
+                       (uid,kind,rid,action,datetime.now().astimezone().isoformat(),pack(sorted(data.keys()))))
+        if kind=="profile":
+            previous=self.read_profile(db,uid)
+            p = profile_update(previous,data)
+            if "energyTarget" in data and p["energyTarget"]!=previous["energyTarget"]:
+                journal.write_target(db,uid,date.today().isoformat(),p["energyTarget"],"手动设置")
+            db.execute("UPDATE user_profiles SET data=? WHERE user_id=?",(pack(p),uid))
+            mark(uid,"update")
+            return {"ok":True}
+        table={"meals":"meals","workouts":"workouts","metrics":"body_metrics"}[kind]
+        old=None
+        if rec is not None:
+            old=db.execute(f"SELECT * FROM {table} WHERE user_id=? AND id=?",(uid,rec)).fetchone()
+            if old is None:
+                raise Missing("未找到这条记录。")
+            if method=="DELETE":
+                if kind=="meals":
+                    db.execute("DELETE FROM meal_days WHERE user_id=? AND date=?",(uid,old["date"]))
+                db.execute(f"DELETE FROM {table} WHERE user_id=? AND id=?",(uid,rec))
+                mark(rec,"delete")
+                return {"ok":True,"id":rec}
+        if kind=="meals":
+            d,name,dishes=clean_meal(data)
+            db.execute("DELETE FROM meal_days WHERE user_id=? AND date IN (?,?)",(uid,d,old["date"] if old else d))
+            if old:
+                db.execute("UPDATE meals SET date=?,name=? WHERE id=?",(d,name,rec))
+                db.execute("DELETE FROM meal_items WHERE meal_id=?",(rec,))
+                db.execute("DELETE FROM meal_dishes WHERE meal_id=?",(rec,))
+            else:
+                rec=db.execute("INSERT INTO meals(user_id,date,name) VALUES(?,?,?)",(uid,d,name)).lastrowid
+            for dish,items,portion in dishes:
+                dish_id=db.execute("INSERT INTO meal_dishes(meal_id,name,portion_grams) VALUES(?,?,?)",(rec,dish,portion)).lastrowid if dish else None
+                db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
+        else:
+            if kind=="metrics" and not old:
+                d=day(data.get("date",date.today().isoformat()))
+                old=db.execute("SELECT * FROM body_metrics WHERE user_id=? AND date=?",(uid,d)).fetchone()
+                if old:
+                    rec=old["id"]
+            v=(prepare_metric if kind=="metrics" else prepare_workout)(data,json.loads(old["data"]) if old else {})
+            try:
+                if old:
+                    db.execute(f"UPDATE {table} SET date=?,data=? WHERE id=?",(v["date"],pack(v),rec))
+                else:
+                    rec=db.execute(f"INSERT INTO {table}(user_id,date,data) VALUES(?,?,?)",(uid,v["date"],pack(v))).lastrowid
+            except sqlite3.IntegrityError:
+                raise ValueError("当天已有身体记录，请修改已有记录。") from None
+        mark(rec,"update" if old else "create")
+        return {"ok":True,"id":rec}

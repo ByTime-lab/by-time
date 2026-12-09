@@ -1,0 +1,246 @@
+.intro-dialog {
+  width: min(545px, calc(100vw - 28px));
+}
+
+.intro-dialog h2 {
+  font-size: clamp(20px, 5vw, 25px);
+  outline: none;
+}
+
+.intro-description,
+.intro-points dd {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.intro-choices {
+  display: grid;
+  gap: 10px;
+}
+
+.intro-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 13px;
+  align-items: center;
+  width: 100%;
+  min-height: 72px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  text-align: left;
+}
+
+.intro-choice:hover {
+  border-color: var(--lime);
+  background: var(--olive);
+}
+
+.intro-choice svg,
+.intro-preview svg {
+  color: var(--lime);
+}
+
+.intro-choice b,
+.intro-choice small {
+  display: block;
+  line-height: 1.5;
+}
+
+.intro-choice small,
+.intro-choice-end,
+.intro-hint {
+  color: var(--muted);
+}
+
+.intro-choice small {
+  margin-top: 4px;
+}
+
+.intro-choice-end {
+  font-size: 22px;
+}
+
+.intro-preview,
+.intro-progress {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.intro-preview span,
+.intro-progress button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.intro-progress button {
+  color: var(--muted);
+  background: var(--inset);
+}
+
+.intro-progress button span {
+  font-variant-numeric: tabular-nums;
+}
+
+.intro-progress button[aria-current="step"] {
+  color: var(--lime);
+  border-color: var(--lime);
+  background: var(--olive);
+}
+
+.intro-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.intro-controls small {
+  margin-right: auto;
+  color: var(--muted);
+}
+
+.intro-example {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--inset);
+}
+
+.intro-example-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--lime);
+  background: var(--olive);
+  border-radius: 6px;
+}
+
+.intro-sets,
+.intro-flow,
+.intro-example-modes,
+.intro-tempo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.intro-sets span,
+.intro-example-modes span,
+.intro-flow span {
+  flex: 1;
+  padding: 6px 5px;
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--olive);
+  text-align: center;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.intro-sets .intro-rest {
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+  font-weight: normal;
+}
+
+.intro-flow i {
+  color: var(--muted);
+  font-style: normal;
+}
+
+.intro-sets small,
+.intro-example-modes small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.intro-tempo span {
+  flex: 2;
+  padding: 6px 0;
+  border-bottom: 3px solid var(--lime);
+  font-size: 13px;
+  text-align: center;
+}
+
+.intro-tempo span + span {
+  flex: 1;
+  border-color: var(--muted);
+}
+
+.intro-points {
+  display: grid;
+  gap: 11px;
+  margin: 0;
+}
+
+.intro-points div + div {
+  padding-top: 10px;
+  border-top: 1px solid var(--softline);
+}
+
+.intro-points dt {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.intro-points dd {
+  margin: 4px 0 0;
+}
+
+.intro-source {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 390px) {
+  .intro-progress button {
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px;
+  }
+
+  .intro-preview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .intro-example {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .intro-sets,
+  .intro-flow {
+    gap: 5px;
+  }
+
+  .intro-flow span,
+  .intro-sets span,
+  .intro-controls small {
+    font-size: 12px;
+  }
+}

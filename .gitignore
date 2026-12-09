@@ -1,0 +1,25 @@
+# 私人本地数据、媒体、密钥
+.env
+.env.*
+!.env.example
+database/
+storage/
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.sqlite3-*
+*.sqlite-*
+
+# 本机开发文件和验证产物
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+test-results/
+.cache/
+.pytest_cache/
+*.log
+Thumbs.db
+.DS_Store

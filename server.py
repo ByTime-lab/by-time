@@ -1,0 +1,341 @@
+"""运行：python server.py [--port 8765] [--db database/bytime.sqlite3]"""
+from argparse import ArgumentParser
+from contextlib import closing
+from datetime import date
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import sys
+from shutil import copyfileobj
+from tempfile import SpooledTemporaryFile
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+from backend.coach import reply, weekly
+from backend.formulas import parse_meal
+from backend.store import Store, Missing, FOODS, day
+from backend import journal, mealmedia, planning
+
+ROOT=Path(__file__).resolve().parent
+WEB=(ROOT/"frontend").resolve()
+
+
+class Problem(Exception):
+    def __init__(self,status,message):
+        self.status,self.message=status,message
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version="ByTime/1.0"
+    sys_version=""
+
+    def __init__(self,*args,store=None,**kwargs):
+        self.store=store
+        super().__init__(*args,**kwargs)
+
+    def bytes_out(self,status,body,kind,extra=None):
+        self.headers_out(status,len(body),kind,extra)
+        if self.command!="HEAD":
+            self.wfile.write(body)
+
+    def headers_out(self,status,length,kind,extra=None):
+        self.send_response(status)
+        self.send_header("Content-Type",kind)
+        self.send_header("Content-Length",str(length))
+        self.send_header("Cache-Control","no-store" if "json" in kind or kind.startswith("image/") or kind=="application/zip" else "no-cache")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy","same-origin")
+        self.send_header("X-Frame-Options","DENY")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        for key,val in (extra or {}).items():
+            self.send_header(key,val)
+        self.end_headers()
+
+    def photo_request(self,db,uid,method,route,q,selected):
+        if route=="meal-photos/consent" and method=="PUT":
+            allowed=self.data().get("allowed")
+            if type(allowed) is not bool:
+                raise Problem(400,"请选择是否允许在本机保存照片。")
+            db.execute("BEGIN IMMEDIATE")
+            mealmedia.set_consent(db,uid,allowed)
+            db.commit()
+            self.json_out(200,{"allowed":allowed})
+            return
+        if route=="meal-photos" and method=="POST":
+            mime=self.headers.get_content_type()
+            try:length=int(self.headers.get("Content-Length","0"))
+            except ValueError:raise Problem(400,"图片大小无效。") from None
+            if length<=0 or length>mealmedia.MAX_FILE:
+                raise Problem(413,"请选择五兆字节以内的图片。")
+            if mime not in mealmedia.EXTENSIONS:
+                raise Problem(415,"图片格式不受支持。")
+            if mealmedia.consent(db,uid) is not True:
+                raise Problem(403,"请先允许把饮食照片保存在本机。")
+            data=self.rfile.read(length)
+            if len(data)!=length:
+                raise Problem(400,"图片未完整传输，请重试。")
+            db.execute("BEGIN IMMEDIATE")
+            if mealmedia.consent(db,uid) is not True:
+                raise Problem(403,"本机保存权限已关闭。")
+            photo=mealmedia.save(db,uid,selected,mime,data)
+            db.commit()
+            self.json_out(200,{"id":photo,"date":selected})
+            return
+        if route=="meal-photos/archive" and method=="GET":
+            first=day(q["from"]) if "from" in q else None
+            last=day(q["to"]) if "to" in q else None
+            with SpooledTemporaryFile(max_size=4*1024*1024,mode="w+b") as zipped:
+                db.execute("BEGIN")
+                meals=self.store.records(db,uid,"meals",first,last)
+                mealmedia.archive(db,uid,meals,zipped,first,last)
+                db.commit()
+                size=zipped.tell()
+                zipped.seek(0)
+                self.headers_out(200,size,"application/zip",{"Content-Disposition":"attachment; filename=meal-journal.zip; filename*=UTF-8''"+quote("步时饮食日记.zip")})
+                if self.command!="HEAD":
+                    copyfileobj(zipped,self.wfile,length=128*1024)
+            return
+        match=re.fullmatch(r"meal-photos/([1-9][0-9]{0,14})",route)
+        if not match:
+            raise Problem(404,"未找到这项照片操作。")
+        ident=int(match[1])
+        if method=="GET":
+            row=db.execute("SELECT mime,content FROM meal_photos WHERE user_id=? AND id=?",(uid,ident)).fetchone()
+            if row is None:raise Missing("未找到这张照片。")
+            self.bytes_out(200,row["content"],row["mime"])
+        elif method=="DELETE":
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("DELETE FROM meal_photos WHERE user_id=? AND id=?",(uid,ident)).rowcount:
+                raise Missing("未找到这张照片。")
+            db.commit()
+            self.json_out(200,{"ok":True})
+        else:
+            raise Problem(405,"操作方式不受支持。")
+
+    def json_out(self,status,obj,extra=None):
+        self.bytes_out(status,json.dumps(obj,ensure_ascii=False,allow_nan=False).encode("utf-8"),"application/json; charset=utf-8",extra)
+
+    def recognize_photo(self,db,uid,method):
+        from backend import foodvision
+        if method=="GET":
+            self.json_out(200,foodvision.settings(db,uid))
+            return
+        if method!="POST":
+            raise Problem(405,"操作方式不受支持。")
+        approved=self.headers.get("X-Photo-Consent")=="yes"
+        if not approved:
+            raise Problem(403,"请先确认是否向识别服务发送这张照片。")
+        try:
+            length=int(self.headers.get("Content-Length","0"))
+        except ValueError:
+            raise Problem(400,"图片大小无效。") from None
+        if not 0<length<=mealmedia.MAX_FILE:
+            raise Problem(413,"请选择五兆字节以内的图片。")
+        mime=self.headers.get_content_type()
+        if mime not in mealmedia.EXTENSIONS:
+            raise Problem(415,"不支持这种图片格式。")
+        photo=self.rfile.read(length)
+        if len(photo)!=length:
+            raise Problem(400,"图片未完整传输。请重新选择照片。")
+        token=self.headers.get("X-Photo-Token","")
+        self.json_out(200,foodvision.recognize(db,uid,mime,photo,approved,token))
+
+    def data(self):
+        if self.command == "DELETE" and not self.headers.get("Content-Length"):
+            return {}
+        if self.headers.get_content_type()!="application/json":
+            raise Problem(415,"请使用受支持的记录格式。")
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+        except ValueError:
+            raise Problem(400,"请求大小无效。")
+        if n<0 or n>160_000:
+            raise Problem(413,"提交内容过大。")
+        try:
+            val=json.loads(self.rfile.read(n)) if n else {}
+        except (ValueError,UnicodeError,RecursionError):
+            raise Problem(400,"无法读取提交内容。") from None
+        if not isinstance(val,dict):
+            raise Problem(400,"记录格式无效。")
+        return val
+
+    def run(self):
+        method="GET" if self.command=="HEAD" else self.command
+        try:
+            raw_host=self.headers.get("Host","")
+            host=urlsplit("//"+raw_host).hostname
+            if host not in ("127.0.0.1","localhost","::1"):
+                raise Problem(403,"仅可从本机访问。")
+            if method!="GET":
+                origin=self.headers.get("Origin")
+                if (origin and origin!="http://"+raw_host) or self.headers.get("Sec-Fetch-Site")=="cross-site":
+                    raise Problem(403,"不接受跨站提交。")
+            url=urlsplit(self.path)
+            path=unquote(url.path)
+            if not path.startswith("/api/"):
+                if method!="GET":
+                    raise Problem(405,"操作方式不受支持。")
+                file=(WEB/(path.lstrip("/") or "index.html")).resolve()
+                if not file.is_relative_to(WEB) or not file.is_file():
+                    raise Problem(404,"页面不存在。")
+                mime={".js":"text/javascript",".mjs":"text/javascript",".wasm":"application/wasm",".css":"text/css",".svg":"image/svg+xml",".html":"text/html"}.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+                self.bytes_out(200,file.read_bytes(),mime+("; charset=utf-8" if mime.startswith("text/") else ""))
+                return
+            q={k:v[-1] for k,v in parse_qs(url.query,keep_blank_values=True).items()}
+            mode=q.get("mode","demo")
+            if mode not in ("demo","personal"):
+                raise Problem(400,"请选择个人或演示档案。")
+            uid=1 if mode=="demo" else 2
+            selected=day(q.get("date",date.today().isoformat()))
+            route=path[len("/api/"):].rstrip("/")
+            if route=="photo":
+                if method=="GET":
+                    self.json_out(200,{"configured":False,"photo":False,"message":"图片留在本机，尚未配置图像识别服务。"})
+                elif method=="POST":
+                    self.json_out(503,{"error":"尚未配置图像识别服务，可使用手动记录。"})
+                else:
+                    raise Problem(405,"操作方式不受支持。")
+                return
+            with closing(self.store.connect()) as db,db:
+                from backend import modelservice
+                if route=="food-vision":
+                    self.recognize_photo(db,uid,method);return
+                if route=="meal-photos" or route.startswith("meal-photos/"):
+                    self.photo_request(db,uid,method,route,q,selected);return
+                if method=="GET":
+                    db.execute("BEGIN")
+                    if route=="model":
+                        self.json_out(200,modelservice.settings(db,uid));return
+                    if route=="energy":
+                        span=int(q.get("days","7"))
+                        if not 1<=span<=90:raise Problem(400,"趋势范围应为一至九十天。")
+                        rows=self.store.records(db,uid,"meals",last=selected)
+                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span)});return
+                    if route in ("meals","workouts","metrics"):
+                        self.json_out(200,{"items":self.store.records(db,uid,route,q.get("date",q.get("from")),q.get("date",q.get("to")))})
+                        return
+                    if route=="profile":
+                        self.json_out(200,self.store.read_profile(db,uid))
+                        return
+                    if route not in ("state","export","coach","weekly","review","plan","report"):
+                        raise Problem(404,"未找到这项内容。")
+                    state=self.store.state(db,uid,selected)
+                    if route=="report":
+                        from backend.reports import build_report
+                        self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return
+                    if route=="review":
+                        self.json_out(200,modelservice.bind_review(db,uid,journal.review(state)));return
+                    if route=="plan":
+                        self.json_out(200,planning.suggest(state["profile"],state["exercises"],state["workouts"],selected));return
+                    models=modelservice.settings(db,uid)
+                    state["ai"].update(configured=models["configured"],photo=models.get("visionConfigured",False),
+                                       visionConfigured=models.get("visionConfigured",False))
+                    if state["ai"]["configured"]:
+                        state["ai"]["message"]="已设置文字模型，可在训练复盘中按次授权使用。"
+                    if route=="export":
+                        self.json_out(200,{**state,"schemaVersion":1,"exportedDate":date.today().isoformat()},
+                                      {"Content-Disposition":'attachment; filename="by-time-'+mode+'.json"'})
+                    else:
+                        self.json_out(200, state["coach"] if route=="coach" else weekly(state) if route=="weekly" else state)
+                    return
+                data=self.data()
+                if route=="model" and method in ("PUT","DELETE"):
+                    db.execute("BEGIN IMMEDIATE")
+                    output=modelservice.update(db,uid,data) if method=="PUT" else modelservice.clear(db,uid)
+                    db.commit();self.json_out(200,output);return
+                if route=="model/test" and method=="POST":
+                    self.json_out(200,modelservice.test(db,uid,data));return
+                if route=="review/generate" and method=="POST":
+                    db.execute("BEGIN")
+                    review=modelservice.bind_review(db,uid,journal.review(self.store.state(db,uid,selected)))
+                    if not review["logged"]:raise Problem(400,"请先记录实际完成的训练。")
+                    self.json_out(200,modelservice.generate(db,uid,data,review));return
+                if route=="nutrition-day" and method=="PUT":
+                    d=day(data.get("date"))
+                    if type(data.get("completed")) is not bool:raise Problem(400,"请确认这天的餐食是否记完。")
+                    db.execute("BEGIN IMMEDIATE")
+                    if data["completed"]:
+                        if d>date.today().isoformat():raise Problem(400,"未来日期不能标记为已记完。")
+                        if not db.execute("SELECT 1 FROM meals WHERE user_id=? AND date=?",(uid,d)).fetchone():raise Problem(400,"请先记录当天的餐食。")
+                        db.execute("INSERT OR IGNORE INTO meal_days VALUES (?,?)",(uid,d))
+                    else:
+                        db.execute("DELETE FROM meal_days WHERE user_id=? AND date=?",(uid,d))
+                    db.commit();self.json_out(200,{"ok":True});return
+                if route=="plan/apply" and method=="POST":
+                    if data.get("confirm") is not True:raise Problem(400,"请确认需要采用的建议。")
+                    workouts=data.get("workouts",[])
+                    if not isinstance(workouts,list) or len(workouts)>50:raise Problem(400,"单次最多采用五十项动作安排。")
+                    if not workouts and data.get("energyTarget") is None:raise Problem(400,"请先选择一项要采用的建议。")
+                    db.execute("BEGIN IMMEDIATE")
+                    applied=0
+                    if data.get("energyTarget") is not None:
+                        self.store.write(db,uid,"profile","PUT",None,{"energyTarget":data["energyTarget"]})
+                        journal.write_target(db,uid,date.today().isoformat(),self.store.read_profile(db,uid)["energyTarget"],"已采纳建议")
+                    existing={(w["date"],w["exerciseId"]) for w in self.store.records(db,uid,"workouts")}
+                    for w in workouts:
+                        if not isinstance(w,dict):raise Problem(400,"动作草案格式无效。")
+                        k=(day(w.get("date")),w.get("exerciseId"))
+                        if type(k[1]) is not int:raise Problem(400,"请从动作库选择动作。")
+                        if k in existing:continue
+                        self.store.write(db,uid,"workouts","POST",None,{**w,"done":False,"completedSets":0})
+                        existing.add(k);applied+=1
+                    db.commit();self.json_out(200,{"ok":True,"created":applied,"skipped":len(workouts)-applied});return
+                if method=="POST" and route in ("parse","coach"):
+                    t=data.get("text")
+                    if not isinstance(t,str) or not 1<=len(t.strip())<=2000:
+                        raise Problem(400,"请填写一至两千字的内容。")
+                    if route=="parse":
+                        self.json_out(200,parse_meal(t.strip(),FOODS))
+                    else:
+                        db.execute("BEGIN")
+                        self.json_out(200,{"reply":reply(t,self.store.state(db,uid,selected)),"source":"本地规则"})
+                    return
+                matched=re.fullmatch(r"(meals|workouts|metrics|profile)(?:/([1-9][0-9]{0,14}))?",route)
+                if not matched:
+                    raise Problem(404,"未找到这项内容。")
+                kind,rec=matched.groups()
+                if ((kind=="profile" and (method!="PUT" or rec is not None))
+                    or (kind!="profile" and (method=="POST")!=(rec is None))):
+                    raise Problem(405,"操作方式不受支持。")
+                db.execute("BEGIN IMMEDIATE")
+                result=self.store.write(db,uid,kind,method,int(rec) if rec else None,data)
+                db.commit()
+                self.json_out(200,result)
+        except Problem as exc:
+            self.json_out(exc.status,{"error":exc.message})
+        except Missing as exc:
+            self.json_out(404,{"error":str(exc)})
+        except (ValueError,OverflowError) as exc:
+            msg=str(exc)
+            self.json_out(400,{"error":msg if any("\u4e00"<=c<="\u9fff" for c in msg) else "提交内容无效。"})
+        except (ConnectionResetError,BrokenPipeError):
+            pass
+        except Exception:
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+            self.json_out(500,{"error":"本地服务暂时无法完成此操作。"})
+
+    do_GET=do_POST=do_PUT=do_DELETE=do_HEAD=run
+
+
+def main():
+    parser=ArgumentParser(description="启动运动与营养管理本地服务。")
+    parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--db",default=os.getenv("BYTIME_DB") or str(ROOT/"database/bytime.sqlite3"))
+    args=parser.parse_args()
+    server=ThreadingHTTPServer(("127.0.0.1",args.port),partial(Handler,store=Store(args.db)))
+    print(f"本地访问地址 http://127.0.0.1:{server.server_port}",flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__=="__main__":
+    main()
