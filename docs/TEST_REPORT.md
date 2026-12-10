@@ -55,6 +55,7 @@
 - `node tests/browser_foodvision.mjs` 验证发送确认、资料库优先匹配、未知食材手动选择、可编辑食材比例、每百克参考值、后端计算和首页刷新，使用本机协议模拟服务。
 - `node tests/browser_home_widgets.mjs` 验证动作与体征、菜品未匹配、首页直达补填、红烧牛肉按克数计算、同名来源选择、食材覆盖配方和窄屏布局。
 - `node tests/browser_training_import.mjs` 验证文字预览、待匹配动作、失败组、每侧和计时、实际记录与训练计划分开保存。
+- `node tests/browser_workout_sets.mjs` 验证逐组表单、历史与计划预填、阶段修正、正式训练量及训练日历回读。
 - `node tests/browser_performance.mjs` 验证六个能力维度、项目归属、同条件训练联动、力量举性别和体重量级切换、公开榜单与本人记录隔离、手动实测增改删和窄屏布局。
 - `node tests/browser_exercise_motion.mjs` 验证动作库示意、播放控制和减少动态效果设置。
 - `node tests/browser_body_heatmap.mjs` 验证冷热区间、零值、部位键盘交互和手机布局。

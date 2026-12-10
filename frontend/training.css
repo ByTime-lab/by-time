@@ -153,6 +153,59 @@
   font-size: 13px;
   margin: 0 0 3px;
 }
+.bt-record.bt-set-group {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 7px 12px;
+}
+.bt-set-group > .bt-record-actions {
+  justify-content: flex-end;
+  width: auto;
+  padding: 0;
+}
+.bt-set-details {
+  grid-column: 2 / -1;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bt-set-details summary {
+  cursor: pointer;
+}
+.bt-set-details ol {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
+}
+.bt-set-details li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--softline);
+}
+.bt-set-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+}
+.bt-set-details small,.bt-set-details .bt-timing-record {
+  width: 100%;
+}
+@media(max-width:460px){
+  .bt-record.bt-set-group {
+    gap: 5px 7px;
+  }
+  .bt-set-details {
+    grid-column: 1 / -1;
+  }
+  .bt-set-details .bt-record-actions {
+    width: auto;
+    padding: 0;
+  }
+}
 .bt-linked-meals {
   display: flex;
   justify-content: space-between;

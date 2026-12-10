@@ -152,8 +152,23 @@ async function regression({js,send,view,click,wait,fill,submit,shot,language,url
   await click('[data-fx="edit-meal"]');await fill('dialog [data-grams]','100');await submit();
   await wait(()=>js('document.body.innerText.includes("116")'),'编辑餐食未保存');
   await click('#mobile-nav a[href="#training"]');await click('[data-bt=plan-library]');await click('[data-bt-exercise="1"]');
-  await fill('dialog [name=sets]','3');await fill('dialog [name=reps]','5');await fill('dialog [name=weight]','60');await submit();
-  await click('[data-bt-tab=plans]');await click('[data-bt=complete]');await wait(()=>js('document.body.innerText.includes("900")'),'训练完成量未更新');await click('[data-bt-tab=records]');await wait(()=>js('document.body.innerText.includes("900")&&document.body.innerText.includes("70")'),'训练完成量或估计重量有误');
+  const rows='dialog [data-workout-set]';
+  await wait(()=>js(`!!document.querySelector(${JSON.stringify(rows)})`),'没有逐组计划表单');
+  const rowCount=()=>js(`document.querySelectorAll(${JSON.stringify(rows)}).length`);
+  for(let count=await rowCount();count<3;count++)await click('dialog [data-set-add]');
+  assert.equal(await rowCount(),3);
+  for(let i=1;i<=3;i++){
+    const row=rows+`:nth-child(${i})`;
+    await fill(row+' [data-set-field=reps]','5');
+    await fill(row+' [data-set-field=weight]','60');
+  }
+  await submit();
+  await click('[data-bt-tab=plans]');
+  for(let i=0;i<3;i++){
+    await click('[data-bt=complete]');
+    await wait(()=>js(`document.body.innerText.includes("${(i+1)*300}")`),'逐组完成量未更新');
+  }
+  await click('[data-bt-tab=records]');await wait(()=>js('document.body.innerText.includes("900")&&document.body.innerText.includes("70")'),'训练完成量或估计重量有误');
   await click('#mobile-nav a[href="#insights"]');await click('[data-fx="metrics"]');
   await fill('dialog [name=weight]','76.5');await fill('dialog [name=sleep]','7.5');await submit();
   await wait(()=>js('document.body.innerText.includes("76.5")'),'体重记录未保存');

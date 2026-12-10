@@ -199,6 +199,20 @@ try {
       mime: bundle.headers.get('content-type'), galleryScript: typeof window.ByTimePhotoGallery?.open};
   })()`);
   assert.deepEqual(photos, {count: 1, date: day, mime: 'application/zip', galleryScript: 'function'});
+  const session = await evaluate(`(async () => {
+    const date = ${JSON.stringify(day)}, exerciseId = 1;
+    const query = new URLSearchParams({mode:'personal', date, exerciseId});
+    const preview = await (await fetch('/api/workout-sets?' + query)).json();
+    const result = await fetch('/api/workout-sets?mode=personal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({date, exerciseId, revision: preview.revision,
+        rows: [20, 60, 60].map(weight => ({weight, reps: 5, done: true}))}),
+    });
+    if (!result.ok) throw new Error(await result.text());
+    const records = await (await fetch('/api/workouts?' + query)).json();
+    return records.items.map(row => [row.weight, row.phase, row.volume, row.setIndex]);
+  })()`);
+  assert.deepEqual(session, [[20, 'warmup', 0, 1], [60, 'work', 300, 2], [60, 'work', 300, 3]]);
   await hideWindow('minimize', nativeWindow.handle);
   await restoreWindow(nativeWindow.handle);
   await hideWindow('close', nativeWindow.handle);
@@ -214,7 +228,7 @@ try {
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
   await quitWindow();
-  console.log('桌面图标、托盘、本机健身相册、饮食资料库、姿态模型及重开后的数据均验证成功。');
+  console.log('桌面图标、托盘、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
 } catch (error) {
   const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
   if (log) console.error(log);

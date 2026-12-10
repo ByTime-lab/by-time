@@ -47,18 +47,24 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   const status=()=>js(`document.querySelector(${JSON.stringify(toggle)})?.getAttribute('aria-pressed')`);
   assert.equal(await status(),'false');
   await click(edit);
-  await wait(()=>js('document.querySelector("dialog[open] input[name=weight]")?.value==="40"'),'单击动作没有打开对应记录');
-  await fill('dialog[open] [name=weight]','42.5');
+  const weightFields='dialog[open] [data-workout-set] [data-set-field=weight]';
+  await wait(()=>js(`document.querySelector(${JSON.stringify(weightFields)})?.value==="40"`),'单击动作没有打开对应记录');
+  assert.equal(await js(`document.querySelectorAll(${JSON.stringify(weightFields)}).length`),3);
+  await fill(weightFields,'42.5');
   await submit();
   await wait(()=>js(`document.querySelector(${JSON.stringify(edit)})?.textContent.includes('42.5 公斤')`),'保存后未更新负重');
-  assert.equal(await status(),'false');
-  await click(toggle);
-  await wait(async()=>await status()==='true','圆形按钮未标记完成');
+  const groupToggle='.work-entry:has('+edit+') [data-work]';
+  const groupSetCount=async()=> (await api('state')).workouts.filter(row=>row.date===today&&row.exerciseId===weightExercise.id)
+    .reduce((sum,row)=>sum+row.completedSets,0);
+  assert.equal(await groupSetCount(),0,'编辑动作不应改变完成状态');
+  for(let count=1;count<=3;count++){
+    await click(groupToggle);
+    await wait(async()=>await groupSetCount()===count,'圆形按钮应每次完成一组');
+    await wait(()=>js(`!document.querySelector(${JSON.stringify(groupToggle)})?.disabled`),'训练卡片未重新加载');
+  }
   assert.equal(await js('!!document.querySelector("dialog[open]")'),false);
-  assert.equal((await api('state')).workouts.find(row=>row.id===first.id).completedSets,3);
-  await click(toggle);
-  await wait(async()=>await status()==='false','再次点击圆形按钮未标记未完成');
-  assert.equal((await api('state')).workouts.find(row=>row.id===first.id).completedSets,0);
+  await click(groupToggle);
+  await wait(async()=>await groupSetCount()===2,'再次点击圆形按钮应撤销一组');
 
   await api('metrics',{method:'POST',body:{date:today,pulse:62}});
   const dishName='dialog[open] [data-dish-name="0"]';

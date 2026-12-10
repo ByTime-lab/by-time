@@ -44,12 +44,19 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language})=>{
   assert.equal(await js(`document.querySelector('${player}').getAttribute('aria-label')`),'查看动作终点');
   await language('小屏动作示意和记录表单');
 
-  await fill('dialog [name=measure]','seconds');
-  await fill('dialog [name=durationSeconds]','69.25');
-  await fill('dialog [name=distanceMeters]','50');
-  await fill('dialog [name=sets]','1');
-  assert.equal(await js('document.querySelector("dialog [name=reps]").disabled'),true,'计时记录不填写内部占位次数');
+  const row='dialog [data-workout-set]';
+  await wait(()=>js(`!!document.querySelector(${JSON.stringify(row)})`),'没有逐组训练表单');
+  const rowCount=()=>js(`document.querySelectorAll(${JSON.stringify(row)}).length`);
+  for(let count=await rowCount();count>1;count--)await click(row+':last-child [data-set-remove]');
+  await click(row+' [data-set-more]');
+  await fill(row+' [data-set-field=measure]','seconds');
+  await fill(row+' [data-set-field=durationSeconds]','69.25');
+  await fill(row+' [data-set-field=distanceMeters]','50');
+  assert.equal(await js(`!!document.querySelector('${row} [data-set-field=reps]:not([disabled])')`),false,'计时记录不填写内部占位次数');
+  const done=row+' [data-set-field=done]';
+  if(!await js(`document.querySelector('${done}').checked`))await click(done);
   await submit();
+  await click('.bt-selected-day .bt-set-details summary');
   await wait(()=>js('document.querySelector(".bt-selected-day")?.innerText.includes("69.25 秒")'),'保存后训练日记未显示实际计时');
   assert.ok(await js('document.querySelector(".bt-selected-day").innerText.includes("50 米")'),'保存后训练日记未显示距离');
   console.log('通过 动作库全量图标、键盘与点击播放、减少动态效果、手机训练表单、时长和距离保存');
