@@ -167,15 +167,18 @@
     qs(m.body,'[data-fx=keep]').onclick=m.finish;const b=qs(m.body,'[data-fx=remove]');
     b.onclick=async()=>{b.disabled=true;try{await api(ctx,resource+"/"+id,"DELETE");m.finish();await ctx.refresh();ctx.toast?.("记录已删除")}catch(e){if(m.dialog.isConnected)m.error(e.message);else notice("记录已删除，请刷新页面查看。");b.disabled=false}};
   }
-  function mealDialog(ctx,mode="manual",existing=null){
+  function mealDialog(ctx,mode="manual",existing=null,suggestion=null){
     const {foods}=ctx.state;
     const slots=["早餐","午餐","晚餐","加餐","早午餐"];
     const standard=existing?.dishes||[];
     const legacyName=slots.includes(existing?.name)||existing?.name==="餐食"?"":existing?.name||"";
-    const dishes=standard.length?standard.map(d=>({
+    const dishes=suggestion?[{
+      name:suggestion.name,portionGrams:suggestion.grams,referenceDishId:suggestion.id,items:[],amountSource:"recipe"
+    }]:standard.length?standard.map(d=>({
       name:d.name,portionGrams:d.portionGrams,referenceDishId:d.referenceDishId,
       items:Array.isArray(d.ingredients)||d.referenceDishId?[]:d.items.map(i=>({...i})),
-      ingredients:Array.isArray(d.ingredients)?d.ingredients.map(i=>({...i})):null
+      ingredients:Array.isArray(d.ingredients)?d.ingredients.map(i=>({...i})):null,
+      amountSource:d.amountSource??""
     })):
       [{name:legacyName,items:(existing?.items||[]).map(i=>({...i}))}];
     const foodById=new Map(foods.map(f=>[Number(f.id),f]));
@@ -192,7 +195,7 @@
     const pill=(label)=>'<button type="button" data-tab="text" aria-pressed="false">'+label+'</button>';
     const m=layer(existing?"编辑餐食":"记录一餐","饮食日记",
       '<form class="fx-form dish-form" novalidate><div class="fx-fieldgrid">'+
-      field("餐次","name",existing?.name||"午餐",{choices:kinds})+dateField(when)+
+      field("餐次","name",existing?.name||suggestion?.mealName||"午餐",{choices:kinds})+dateField(when)+
       '</div><section class="dish-form-section" aria-label="本餐菜品"><div data-dish-list></div>'+
       '<button class="fx-btn fx-secondary" type="button" data-add-dish>'+ico("plus")+'再加一道菜</button></section>'+
       '<details class="fx-details dish-nutrition" open><summary>食材与热量</summary><p class="fx-note">按选定食材的克数和每百克参考值计算。</p><label class="fx-field"><span>当前菜品</span><select data-dish-picker></select></label>'+
@@ -265,6 +268,7 @@
       picker.value=active;
     }
     function drawDishes(focus){
+      const amountLabels={"":"未标明","weighed":"称重","label":"按包装分量","estimate":"目测或份量估算","photo":"照片估算","recipe":"参考配方估算"};
       list.innerHTML=dishes.map((d,i)=>{
         const range=d.estimate&&d.estimate.min!==null&&d.estimate.max!==null
           ? "照片估算 "+fmt(d.estimate.min,1)+" 至 "+fmt(d.estimate.max,1)+" 克"
@@ -272,7 +276,9 @@
         return '<div class="dish-form-entry"><div class="dish-form-row"><label class="fx-field"><span>'+(!i?"菜品名称":"另加菜品")+'</span><input data-dish-name="'+i+'" aria-describedby="dish-energy-'+i+'" required maxlength="60" placeholder="例如 红烧牛肉" value="'+esc(d.name)+'"></label>'+
           '<label class="fx-field dish-portion"><span>分量（克）</span><input type="number" inputmode="decimal" min=".1" max="10000" step=".01" placeholder="选填" data-dish-portion="'+i+'" value="'+esc(d.portionGrams??"")+'"></label>'+
           (dishes.length>1?'<button type="button" class="fx-iconbtn" data-remove-dish="'+i+'" aria-label="删除这道菜">'+ico("close")+'</button>':"")+
-          '</div>'+(range?'<small class="fx-note">'+range+'</small>':"")+
+          '</div><label class="fx-field"><span>分量来源</span><select data-dish-amount-source="'+i+'">'+
+          Object.entries(amountLabels).map(([key,label])=>'<option value="'+key+'"'+(key===(d.amountSource??"")?' selected':'')+'>'+label+'</option>').join("")+
+          '</select></label>'+(range?'<small class="fx-note">'+range+'</small>':"")+
           '<p class="dish-energy-status" id="dish-energy-'+i+'" data-dish-energy-status="'+i+'" role="status"></p>'+
           '<label class="fx-field dish-reference-choice" hidden><span>选择参考配方</span><select data-dish-reference="'+i+'"></select></label>'+
           '<p class="dish-estimate-links" data-dish-estimate-links="'+i+'" hidden><span data-dish-source-group><a class="dish-source" data-dish-source target="_blank" rel="noopener noreferrer">配方来源</a> · </span><a class="dish-source" href="https://bytime-lab.github.io/nutrition-data/site/#source-comparisons" target="_blank" rel="noopener noreferrer">不同来源对照</a></p></div>';
@@ -396,6 +402,10 @@
       }
     };
     list.onchange=e=>{
+      if(e.target.matches("[data-dish-amount-source]")){
+        dishes[Number(e.target.dataset.dishAmountSource)].amountSource=e.target.value;
+        return;
+      }
       if(!e.target.matches("[data-dish-reference]"))return;
       dishes[Number(e.target.dataset.dishReference)].referenceDishId=Number(e.target.value)||null;
       totals();
@@ -532,7 +542,7 @@
       const acceptSuggestions=recognized=>{
         const suggestions=recognized.map(row=>({
           name:row.name,portionGrams:row.grams,items:[],ingredients:(row.ingredients||[]).map(i=>({...i})),
-          estimate:{min:row.minGrams,max:row.maxGrams}
+          estimate:{min:row.minGrams,max:row.maxGrams},amountSource:"photo"
         }));
         const keep=dishes.filter(d=>d.name.trim()||d.items.length||d.ingredients?.length||d.portionGrams!=null);
         if(keep.length+suggestions.length>30)throw Error("这餐已接近三十道菜，请删减后再识别。");
@@ -558,7 +568,7 @@
         name:v.name,date:v.date,
         dishes:dishes.map(dish=>{
           const standardDish=dishReference(dish);
-          const input={name:dish.name.trim(),portionGrams:dish.portionGrams??null};
+          const input={name:dish.name.trim(),portionGrams:dish.portionGrams??null,amountSource:dish.amountSource||null};
           if(isRatio(dish))return {...input,ingredients:dish.ingredients.map(i=>({name:i.name.trim(),ratio:i.ratio??null,foodId:i.foodId??null}))};
           if(standardDish&&clampGrams(dish.portionGrams))return {...input,referenceDishId:standardDish.id};
           return {...input,items:dish.items.map(i=>({foodId:i.foodId,grams:Number(i.grams)}))};
@@ -609,6 +619,7 @@
     }
     switch(action){
       case "meal":case "nutrition":mealDialog(ctx);break;case "photo":mealDialog(ctx,"photo");break;
+      case "suggested-meal":mealDialog(ctx,"manual",null,id);break;
       case "edit-meal":{const meal=s.meals.find(m=>m.id===id);if(meal)mealDialog(ctx,"manual",meal);break}
       case "training":case "workout":workoutDialog(ctx);break;case "edit-workout":workoutDialog(ctx,s.workouts.find(w=>w.id===id));break;
       case "metrics":case "metric":metricDialog(ctx);break;case "edit-metric":metricDialog(ctx,s.metrics.find(m=>m.id===id));break;

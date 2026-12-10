@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
+const artifacts = join(project, '.cache', 'desktop-tests');
+const app = resolve(process.argv[2] ?? join(project, '.cache', 'desktop-release', 'ByTime', 'ByTime.exe'));
+const run = promisify(execFile);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const fetchLocal = (url, options) => fetch(url, { signal: AbortSignal.timeout(3000), ...options });
+
+assert.equal(process.platform, 'win32', '桌面窗口验证需要 Windows。');
+await mkdir(artifacts, { recursive: true });
+assert.equal(await realpath(artifacts), artifacts, '桌面测试缓存必须位于项目目录内。');
+const fixture = await mkdtemp(join(artifacts, 'webview '));
+const database = join(fixture, 'database', 'demo.sqlite3');
+const cache = join(fixture, 'cache');
+const temporary = join(cache, 'desktop-tmp');
+await mkdir(temporary, { recursive: true });
+const environment = { ...process.env, TMP: temporary, TEMP: temporary, TMPDIR: temporary };
+const day = new Date().toLocaleDateString('sv-SE');
+
+async function freePort() {
+  const socket = createServer();
+  socket.listen(0, '127.0.0.1');
+  await once(socket, 'listening');
+  const port = socket.address().port;
+  await new Promise((done, failed) => socket.close(error => error ? failed(error) : done()));
+  return port;
+}
+
+async function waitFor(get, why, timeout = 20000) {
+  const deadline = Date.now() + timeout;
+  let last;
+  do {
+    try {
+      const value = await get();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await sleep(200);
+  } while (Date.now() < deadline);
+  throw new Error(why, { cause: last });
+}
+
+const port = await freePort();
+const url = `http://127.0.0.1:${port}/`;
+let child;
+let websocket;
+
+function command(method, params = {}) {
+  const id = ++sequence;
+  return new Promise((done, failed) => {
+    const timer = setTimeout(() => {
+      websocket.removeEventListener('message', receive);
+      failed(new Error(`桌面操作超时。${method}`));
+    }, 30000);
+    function receive(message) {
+      const reply = JSON.parse(message.data);
+      if (reply.id !== id) return;
+      clearTimeout(timer);
+      websocket.removeEventListener('message', receive);
+      if (reply.error) failed(new Error(reply.error.message));
+      else done(reply.result);
+    }
+    websocket.addEventListener('message', receive);
+    websocket.send(JSON.stringify({ id, method, params }));
+  });
+}
+let sequence = 0;
+
+async function evaluate(expression, awaitPromise = true) {
+  const reply = await command('Runtime.evaluate', { expression, awaitPromise, returnByValue: true });
+  if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+  return reply.result.value;
+}
+
+async function openWindow() {
+  const debugPort = await freePort();
+  child = spawn(app, ['--port', String(port), '--db', database, '--cache-dir', cache], {
+    cwd: fixture, windowsHide: true, stdio: 'ignore',
+    env: { ...environment, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}` },
+  });
+  let launchError;
+  child.on('error', error => { launchError = error; });
+  const endpoint = await waitFor(async () => {
+    if (launchError) throw launchError;
+    const response = await fetchLocal(`http://127.0.0.1:${debugPort}/json/list`);
+    return (await response.json()).find(target => target.type === 'page' && target.url.startsWith(url));
+  }, '未找到步时桌面窗口。');
+  websocket = new WebSocket(endpoint.webSocketDebuggerUrl);
+  await once(websocket, 'open');
+  await waitFor(() => evaluate('document.body?.innerText.includes("能量摄入")'), '窗口没有加载首页。');
+}
+
+async function closeWindow() {
+  const sendClose = String.raw`
+import ctypes
+from ctypes import wintypes
+import sys
+
+pid = int(sys.argv[1])
+win32 = ctypes.windll.user32
+callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+win32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+win32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+sent = False
+
+@callback
+def close_matching_window(window, unused):
+    global sent
+    owner = wintypes.DWORD()
+    win32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+    if owner.value == pid:
+        name = ctypes.create_unicode_buffer(256)
+        win32.GetWindowTextW(window, name, len(name))
+        if name.value == '\u6b65\u65f6':
+            sent = bool(win32.PostMessageW(window, 0x0010, 0, 0))
+            return False
+    return True
+
+win32.EnumWindows(close_matching_window, 0)
+sys.exit(0 if sent else 1)`;
+  await run('python', ['-c', sendClose, String(child.pid)], { windowsHide: true, timeout: 5000, env: environment });
+  await waitFor(() => child.exitCode !== null, '关闭窗口后进程仍然运行。', 8000);
+  websocket.close();
+  await assert.rejects(fetchLocal(url));
+}
+
+try {
+  await openWindow();
+  const coaching = await evaluate(`(async () => {
+    const paths = ['/next-meal.js', '/next-training.js', '/api/next-meal?mode=demo', '/api/next-training?mode=demo'];
+    return Promise.all(paths.map(async path => {
+      const reply = await fetch(path);
+      return { path, status: reply.status, mime: reply.headers.get('content-type') };
+    }));
+  })()`);
+  assert.ok(coaching.every(part => part.status === 200), JSON.stringify(coaching));
+  const recognized = await evaluate(`(async () => {
+    const {FilesetResolver, PoseLandmarker} = await import('/vendor/pose/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks('/vendor/pose/wasm');
+    const pose = await PoseLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: '/vendor/pose/pose_landmarker_lite.task', delegate: 'CPU' },
+      runningMode: 'VIDEO', numPoses: 1,
+    });
+    try {
+      const frame = document.createElement('canvas');
+      frame.width = frame.height = 80;
+      return Array.isArray(pose.detectForVideo(frame, 0).landmarks);
+    } finally { pose.close(); }
+  })()`);
+  assert.equal(recognized, true, '桌面窗口未能加载本机姿态模型。');
+  await evaluate(`(async () => {
+    localStorage.setItem('bytime-theme', 'light');
+    const result = await fetch('/api/meals?mode=personal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({date: ${JSON.stringify(day)}, name: '午餐', dishes: [{name: '桌面试餐'}]}),
+    });
+    if (!result.ok) throw new Error(await result.text());
+  })()`);
+  const archive = await evaluate(`(async () => {
+    const reply = await fetch('/api/meal-photos/archive?mode=personal');
+    const signature = [...new Uint8Array(await reply.arrayBuffer()).slice(0, 4)];
+    return {signature, mime: reply.headers.get('content-type')};
+  })()`);
+  assert.deepEqual(archive, { signature: [80, 75, 3, 4], mime: 'application/zip' });
+  await closeWindow();
+  assert.ok((await readdir(join(cache, 'desktop-webview'))).length, '桌面浏览器配置没有写到指定目录。');
+  await openWindow();
+  assert.equal(await evaluate("localStorage.getItem('bytime-theme')"), 'light');
+  const persisted = await evaluate(`(async () => {
+    const state = await (await fetch('/api/state?mode=personal')).json();
+    return state.meals.some(meal => meal.dishNames.includes('桌面试餐'));
+  })()`);
+  assert.equal(persisted, true, '重新启动后没有读回餐食。');
+  await closeWindow();
+  console.log('桌面窗口、下一餐和下一练资源、离线姿态模型、压缩包生成、关闭端口及重开后的数据与外观均验证成功。');
+} catch (error) {
+  const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
+  if (log) console.error(log);
+  throw error;
+} finally {
+  websocket?.close();
+  if (child?.exitCode === null) {
+    child.kill();
+    await Promise.race([once(child, 'exit'), sleep(3000)]);
+  }
+  if ((await realpath(fixture)) === fixture && dirname(fixture) === artifacts && basename(fixture).startsWith('webview ')) {
+    await rm(fixture, { recursive: true, maxRetries: 4, retryDelay: 250 });
+  }
+}

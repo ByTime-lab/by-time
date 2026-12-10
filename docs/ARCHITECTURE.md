@@ -4,6 +4,8 @@ Python 标准库进程提供静态页面和同源接口，SQLite 保存用户记
 
 服务临时目录位于项目 `.cache/tmp`。打包饮食时，小压缩包先建在内存，超过 4 MiB 使用 `.cache/archive` 中的临时文件，传输结束后关闭并清理。页面、模型资源和应用数据使用 `Cache-Control: no-store`。Windows 专用窗口使用同一项目下的 `.cache/browser-profile`、`.cache/browser-disk` 和 `.cache/browser-tmp`。
 
+Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环端口打开同一套页面和接口。窗口退出时关闭它启动的服务。程序资源与可写数据路径独立，源码版默认读取项目里的 SQLite，WebView2 配置、服务临时文件和导出缓存均可放在 D 盘。目录包使用 PyInstaller，包含页面、食物和动作资料及姿态识别资源。
+
 | 模块 | 职责 |
 | --- | --- |
 | `server.py`、`backend/store.py` | 接口、档案隔离、业务校验及数据库写入 |
@@ -22,11 +24,14 @@ Python 标准库进程提供静态页面和同源接口，SQLite 保存用户记
 | --- | --- |
 | `/api/state`、`/api/profile` | 读取档案、当日状态及目录，更新基础设置、模式和已排序的目标 |
 | `/api/energy`、`/api/nutrition-day` | 按日期读取生效目标、差额所需数值及状态，保存或撤销当日记完确认 |
+| `/api/next-meal`、`/api/next-meal/preferences` | 按当日目标、已记录摄入及饮食偏好生成本机餐食候选，提交时才保存偏好 |
 | `/api/plan`、`/api/plan/apply` | 生成草案，确认后采纳所选能量或动作 |
 | `/api/review`、`/api/review/generate` | 读取本地复盘与待发送摘要，确认后向配置的文字模型发送 |
 | `/api/model`、`/api/model/test` | 管理当前档案的文字服务配置，按次授权测试 |
 | `/api/training-planner` | 读取训练分化、目标目录和草案，保存当前档案的分化与目标 |
 | `/api/training-planner/model-preview`、`/api/training-planner/model-generate` | 预览接收方及发送摘要，经逐次确认后生成建议草案 |
+| `/api/next-training`、`/api/next-training/apply` | 对照实际训练及恢复记录生成草案。只有确认后的动作才写入计划 |
+| `/api/training-video/confirm` | 复核深蹲数据后，将这一组与逐次节奏写入实际训练 |
 | `/api/body-heatmap` | 只读汇总最近 7 天或 28 天按部位记录的正式完成组 |
 | `/api/export` | 导出当前档案的结构化记录，不导出密钥 |
 

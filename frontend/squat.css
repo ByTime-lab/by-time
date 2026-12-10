@@ -18,3 +18,10 @@
 .squat-bar i:nth-child(2){background:var(--dim)}
 .squat-bar i:nth-child(3){background:#6eaecc}
 .squat-rep-note{line-height:1.55}
+.squat-confirm h3{margin:0 0 6px;font-size:16px}
+.squat-confirm>.fx-details{margin:0}
+.squat-edit-segments{display:grid;gap:8px;margin-top:8px}
+.squat-edit-segments fieldset{min-width:0;border:1px solid var(--line);border-radius:8px;padding:7px}
+.squat-edit-segments legend{padding:0 4px;color:var(--muted);font-size:12px}
+.squat-segment-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.squat-segment-grid .fx-field,.squat-segment-grid input{min-width:0}
