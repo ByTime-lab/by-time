@@ -407,7 +407,8 @@
     const byDay=groupDays(sorted),days=monthDays(pref.selected);
     const today=byDay.get(s.today)||[],completedToday=today.filter(done);
     const summary=stats([['今日实做动作',groupSets(completedToday).length,'项'],['实际完成组数',totalSets(completedToday),'组'],['实际训练量',totalVolume(completedToday),'公斤']]);
-    const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+'</div>';
+    const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+
+      (window.ByTimeBodyHeatmap?'<button type="button" data-bt-show-heatmap>全身训练热图</button>':'')+'</div>';
     const head='<header class="fx-head"><div><div class="fx-kicker"><i></i>训练管理<span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+button('记录训练','library','primary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="next-training">下一练</button><button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
     const plans=sorted.filter(w=>!w.failed&&completed(w)<w.sets),todayPlans=plans.filter(w=>w.date===s.today).sort((a,b)=>a.id-b.id);
     const pending=plans.filter(w=>w.date!==s.today).sort((a,b)=>(a.date>=s.today?0:1)-(b.date>=s.today?0:1)||(a.date>=s.today?a.date.localeCompare(b.date):b.date.localeCompare(a.date)));
@@ -416,12 +417,15 @@
       : calendar(ctx,pref,days,byDay)+selectedDay(ctx,pref.selected,byDay.get(pref.selected)||[])+trends(ctx,pref,days,byDay);
     return '<div class="fx-page bt-page">'+head+nav+content+'</div>';
   }
-  function render(route,node,ctx){
+  function render(route,node,ctx,heatmap){
     if(route==='goals'){node.innerHTML='<div class="fx-page">'+section('运动目标','个人档案',textList(ctx.state.profile.goals)||none('尚未选择目标','选择一个或多个运动目标。'),button('管理目标','goal-settings','primary','plus'))+'</div>';$(node,'[data-bt]').onclick=()=>goals(ctx);return true}
     if(route!=='training')return false;
     node.innerHTML=training(ctx);
     const page=$(node,'.bt-page'),pref=diary(ctx);
-    const redraw=selector=>{render(route,node,ctx);$(node,selector)?.focus({preventScroll:true})};
+    const heatmapAnchor=$(page,'.bt-selected-day')||page.lastElementChild;
+    if(heatmap)heatmapAnchor.after(heatmap);
+    else window.ByTimeBodyHeatmap?.mount(page,ctx,heatmapAnchor);
+    const redraw=selector=>{render(route,node,ctx,$(page,'.bh-card'));$(node,selector)?.focus({preventScroll:true})};
     function showDetails(){
       const details=$(node,'.bt-selected-day');
       details?.focus({preventScroll:true});
@@ -444,6 +448,12 @@
       const b=e.target.closest('button');
       if(!b)return;
       if(b.dataset.btTab){trainingTab=b.dataset.btTab;redraw('[data-bt-tab="'+trainingTab+'"]');return}
+      if(b.hasAttribute('data-bt-show-heatmap')){
+        const card=$(page,'.bh-card');
+        card?.focus({preventScroll:true});
+        card?.scrollIntoView({block:'start'});
+        return;
+      }
       if(b.hasAttribute('data-bt-calendar-today')){pref.selected=ctx.state.today;redraw('[data-bt-calendar-today]');return}
       if(b.hasAttribute('data-bt-show-day')){showDetails();return}
       if(b.dataset.btMonthShift){

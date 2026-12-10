@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {runBrowser} from './browser.mjs';
 
-await runBrowser(async ({js,send,view,wait,click,fill,submit,language,url}) => {
+await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url}) => {
   await view(390,844);
   await send('Page.addScriptToEvaluateOnNewDocument',{
     source:"try { localStorage.setItem('bytime-mode','personal'); } catch {}"
@@ -57,6 +57,8 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,url}) => {
 
   const squat=state.exercises.find(exercise=>exercise.name==='杠铃深蹲');
   await api('profile','PUT',{goal:'提升力量',equipment:'杠铃、哑铃',trainingDays:3});
+  const earlier=new Date(Date.parse(today+'T00:00:00Z')-2*86400000).toISOString().slice(0,10);
+  await api('metrics','POST',{date:earlier,sleep:7.5});
   await api('metrics','POST',{date:today,sleep:5,sleepQuality:4,fatigue:8});
   const plan=await api('workouts','POST',{date:today,exerciseId:squat.id,sets:4,reps:5,weight:50,completedSets:0});
   await click('[data-action="motion"]');
@@ -85,20 +87,57 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,url}) => {
     await wait(()=>visible('dialog[open] [data-next-training-ready]'),'下一练未读取新训练数据');
   };
   await openTraining();
-  const next=await api('next-training');
-  assert.ok(next.items.length,'给定近期实际记录后应能生成训练建议');
-  assert.match(JSON.stringify(next),/睡眠|恢复/);
+  assert.ok(await visible('dialog[open] [data-next-training-item]'),'打开后应可直接查看默认草案');
+  const evidence='dialog[open] [data-next-training-evidence]';
+  assert.match(await js(`document.querySelector('${evidence} .nt-goal').innerText`),/提升.*力量/);
+  assert.match(await js(`document.querySelector('${evidence}').innerText`),/睡眠质量较低|较高的主观疲劳/);
+  assert.equal(await js(`document.querySelector('${evidence} details').open`),false);
+  await shot('next-training-mobile');
+  await view(1280,900);
+  await shot('next-training-desktop');
+  await click(evidence+' summary');
+  assert.deepEqual(await js(`Array.from(document.querySelectorAll('${evidence} time'), time=>time.dateTime)`),[today,earlier]);
+  const dateRow=await js(`document.querySelector('${evidence} time[datetime="${today}"]').closest('li').innerText`);
+  assert.match(dateRow,/完成组数/);
+  assert.match(dateRow,/睡眠/);
+  assert.match(dateRow,/当天疲劳/);
+  assert.match(dateRow,/杠铃深蹲/);
+  await shot('next-training-evidence');
+  await click(evidence+' summary');
+  await view(390,844);
   assert.equal((await api('state')).workouts.length,2,'查看调整依据不会创建新计划');
   await language('确认实际记录后的下一练');
-  const option=next.items.find(row=>row.canApply);
+  const form='dialog[open] [data-next-training-form]';
+  const proposal='dialog[open] [data-next-training-item]';
+  await click(form+' [data-next-training-mode="text"]');
+  await fill(form+' [name="description"]','今天练胸和背，疲劳 4 分，40 分钟');
+  assert.equal(await visible(proposal),false,'修改本次条件后要撤下旧草案');
+  await js(`document.querySelector('${form}').requestSubmit()`);
+  assert.equal(await visible(proposal),false,'文字未核对时不能提交快捷表单');
+  await click(form+' [data-next-training-parse]');
+  await wait(()=>visible(form+' [name="fatigue"]'),'识别结果没有填回表单');
+  const preferenceForm=()=>js(`(()=>{const form=document.querySelector('${form}');return {
+    parts:Array.from(form.querySelectorAll('[name="part"]:checked'),input=>input.value),
+    fatigue:form.elements.fatigue.valueAsNumber,minutes:form.elements.minutes.valueAsNumber};})()`);
+  assert.deepEqual(await preferenceForm(),{parts:['chest','back'],fatigue:4,minutes:40});
+  await fill(form+' [name="minutes"]','35');
+  const preferences=await preferenceForm();
+  await click(form+' [data-next-training-generate]');
+  await wait(()=>visible(proposal),'填写后没有生成训练草案');
+  const customized=await api('next-training/preview','POST',{preferences});
+  assert.equal((await api('state')).workouts.length,2,'识别和预览不能写入训练记录');
+  assert.equal(customized.preferences.minutes,35);
+  const option=customized.items.find(row=>row.canApply);
   assert.ok(option,'应至少有一个可采纳的动作');
+  await click(proposal+' summary');
+  await language('展开动作依据');
   await click('dialog[open] [data-next-training-choose][value="'+option.key+'"]');
   await click('dialog[open] [data-next-training-apply]');
   await wait(async()=> (await api('state')).workouts.length===3,'选择后的训练建议未加入计划');
   await wait(async()=>!await visible('dialog[open]'),'训练建议保存后未关闭');
   const planned=(await api('state')).workouts.find(row=>row.id!==plan.id&&row.completedSets===0);
   assert.equal(planned.exerciseId,option.exerciseId);
-  assert.equal(planned.date,next.date);
+  assert.equal(planned.date,customized.date);
   assert.equal(planned.sets,option.proposal.sets);
 
   await send('Page.reload');
@@ -106,5 +145,5 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,url}) => {
   assert.ok(JSON.stringify((await api('next-meal')).preferences).includes('西红柿'));
   assert.equal((await api('state')).meals.length,2);
   assert.equal((await api('state')).workouts.length,3);
-  console.log('通过 下一餐筛选和确认记录、深蹲修正记到实际、下一练读取恢复依据、确认前零写入与刷新读回');
+  console.log('通过 下一餐确认、深蹲核对、下一练按日依据与文字条件、确认前零写入和刷新读回');
 });

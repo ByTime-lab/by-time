@@ -90,7 +90,8 @@ try {
       const shown=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
       const ss=[...document.querySelectorAll('[aria-label],[title],[placeholder],[alt]')].filter(shown)
         .flatMap(el=>['aria-label','title','placeholder','alt'].map(k=>el.getAttribute(k)||''));
-      const words=[...new Set([document.title,document.body.innerText,...ss].flatMap(s=>s.match(/[A-Za-z]+/g)||[]))];
+      const words=[...new Set([document.title,document.body.innerText,...ss].flatMap(s=>
+        s.replace(/维生素(?:A|B12|C|D|K)(?![A-Za-z0-9])/g,'维生素').match(/[A-Za-z]+/g)||[]))];
       return {words,lang:document.documentElement.lang,x:document.documentElement.scrollWidth,w:window.innerWidth}
     })()`);
     assert.match(info.lang,/^zh(-|$)/,label+' 页面语言');assert.deepEqual(info.words,[],label+' 包含英文');

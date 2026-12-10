@@ -13,6 +13,7 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `backend/planning.py`、`journal.py` | 目标草案、有效期历史、按日完整性和复盘比较 |
 | `backend/modelservice.py` | 模型服务配置、当前账户保护的密钥、经确认的模型调用 |
 | `backend/training_planner.py`、`backend/training_plan_model.py` | 分类目标、分化配置、本地推荐、模型摘要及结果校验 |
+| `backend/foodvision.py`、`frontend/squat.js` | 饮食照片识别草稿、本机深蹲识别与视频结果复核 |
 | `frontend/`、`data/` | 页面与交互、运动及食物目录 |
 | `tests/`、`scripts/` | 临时数据库接口回归、浏览器检查及 Windows 启动入口 |
 
@@ -29,16 +30,16 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `/api/review`、`/api/review/generate` | 读取本地复盘与待发送摘要，确认后向配置的文字模型发送 |
 | `/api/model`、`/api/model/test` | 管理当前档案的文字服务配置，按次授权测试 |
 | `/api/training-planner` | 读取训练分化、目标目录和草案，保存当前档案的分化与目标 |
+| `POST /api/training-planner/preview` | 校验未保存的设置并生成临时本机草案，无需发起外部模型请求 |
 | `/api/training-planner/model-preview`、`/api/training-planner/model-generate` | 预览接收方及发送摘要，经逐次确认后生成建议草案 |
-| `/api/next-training`、`/api/next-training/apply` | 对照实际训练及恢复记录生成草案。只有确认后的动作才写入计划 |
+| `/api/next-training`、`/api/next-training/parse`、`/api/next-training/preview`、`/api/next-training/apply` | 按档案目标、实际训练、恢复和单次条件生成草案。文字在本机提取为可编辑的结构化条件。只有确认后的动作才写入计划 |
+| `/api/food-vision` | 逐次确认后调用已配置的饮食照片识别服务，返回待核对的菜品和分量 |
 | `/api/training-video/confirm` | 复核深蹲数据后，将这一组与逐次节奏写入实际训练 |
 | `/api/body-heatmap` | 只读汇总最近 7 天或 28 天按部位记录的正式完成组 |
 | `/api/export` | 导出当前档案的结构化记录，不导出密钥 |
 
-照片和视频只在选择文件的浏览器中预览。服务不会把它们附加到文字复盘请求。
+健身照片仅在本机保存、播放及导出。深蹲视频在浏览器内分析，保存实际训练时只提交确认后的次数和节奏。饮食照片仅在用户核对接收方并逐次授权后发送到已配置的图像服务。文字复盘使用独立确认的文本摘要。
 
-## 单独维护训练规划服务
+## 跨仓库协作
 
-训练推荐模块可以作为后续独立项目的接口起点。输入结构为目标编号、器材、分化与部位、近期已完成的训练和恢复信号，以及可选择的动作候选。输出结构为可核对的动作编号、日期、组次、负重、解释和可选目标。计划采纳和个人档案写入继续由步时负责。
-
-独立服务可管理模型供应商和版本、提示模板、固定评测样例与结果复核。步时当前的人工智能请求由现有后端使用已配置的文字模型完成，确认范围绑定模型、接收地址和待发送摘要。后端核对模型返回的目标与动作编号，组数不得高于已生成的本地候选。服务密钥存储在后端配置中，客户端使用可见的接收方摘要进行确认。
+公开主仓库维护应用、持久化和本地回退。营养资料通过固定提交的离线快照更新，识别项目独立维护输出契约和离线评测，私有训练推荐服务通过本机回环接口提供候选建议。仓库职责、字段及版本更新方式见[模块与接口](MODULES.md)。

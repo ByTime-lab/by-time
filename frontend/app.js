@@ -33,7 +33,12 @@
     catch(e){toast(e.message)}finally{switching=false;buttons.forEach(b=>b.disabled=false)}
   }
   async function refresh(){const call=++revision;const next=await api('state');if(call===revision){state=next;render()}}
-  async function setMode(v){const prev=mode;mode=v==='personal'?'personal':'demo';try{await refresh();save('bytime-mode',mode)}catch(e){mode=prev;throw e}}
+  async function setMode(v){
+    const prev=mode,next=v==='personal'?'personal':'demo';
+    if(next!==prev&&document.querySelector('dialog.tp-dialog[open]'))window.ByTimeFeatures?.close();
+    mode=next;
+    try{await refresh();save('bytime-mode',mode)}catch(e){mode=prev;throw e}
+  }
   function nav(){const current=route(),links=Object.entries(pages).map(([key,[label,,glyph]])=>'<a class="nav-link" href="#'+key+'"'+(key===current?' aria-current="page"':'')+'>'+icon(glyph,20)+'<span>'+label+'</span></a>').join('');$('#desktop-nav').innerHTML=links;$('#mobile-nav').innerHTML=links;$('#crumb-name').textContent=pages[current][0];document.title=pages[current][1]+' · 步时'}
   function theme(){const light=document.documentElement.dataset.theme==='light',label=light?'切换深色外观':'切换浅色外观',svg=icon(light?'moon':'sun',18);$('.theme-action').innerHTML=svg+label;$('.mobile-theme').innerHTML=svg;$('.mobile-theme').setAttribute('aria-label',label);document.querySelector('meta[name="theme-color"]').content=light?'#f5f6f2':'#111312'}
   document.documentElement.dataset.theme=read('bytime-theme','dark')==='light'?'light':'dark';theme();

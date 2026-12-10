@@ -146,6 +146,29 @@ try {
     }));
   })()`);
   assert.ok(coaching.every(part => part.status === 200), JSON.stringify(coaching));
+  const planner = await evaluate(`(async () => {
+    const base = '/api/training-planner';
+    const query = '?mode=demo';
+    const saved = await (await fetch(base + query)).json();
+    const preview = await fetch(base + '/preview' + query, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({...saved.settings, split: 'custom', customDays: [['chest']],
+        goal: 'max-strength', specialtyExerciseId: null}),
+    });
+    if (!preview.ok) throw new Error(await preview.text());
+    const draft = (await preview.json()).draft;
+    const after = await (await fetch(base + query)).json();
+    return {parts: draft.days[0]?.bodyPartIds, role: draft.workouts[0]?.role,
+      saved: JSON.stringify(saved.settings) === JSON.stringify(after.settings)};
+  })()`);
+  assert.deepEqual(planner, {parts: ['chest'], role: '主项', saved: true});
+  const mealReference = await evaluate(`(async () => {
+    const reply = await fetch('/api/next-meal?mode=personal');
+    if (!reply.ok) throw new Error(await reply.text());
+    const {suggestions} = await reply.json();
+    return suggestions.find(dish => dish.macroShares && dish.micronutrients?.sources.length)?.micronutrients.sources[0];
+  })()`);
+  assert.match(mealReference?.nutrients[0]?.sourceUrl ?? '', /^https:\/\/fdc\.nal\.usda\.gov\/food-details\//);
   await evaluate(`document.querySelector('[data-action="next-meal"]').click()`);
   await waitFor(() => evaluate(`!!document.querySelector('dialog [data-nm-reference]')`), '桌面窗口没有加载下一餐模式。');
   await evaluate(`document.querySelector('dialog [data-nm-reference]').click()`);
@@ -155,6 +178,25 @@ try {
   assert.match(library, /生酮膳食/);
   assert.match(await evaluate(`document.querySelector('dialog.diet-reference-dialog').textContent`), /不构成正式/);
   await evaluate(`document.querySelector('dialog.diet-reference-dialog [data-close]').click()`);
+  await evaluate(`document.querySelector('[data-action="next-training"]').click()`);
+  await waitFor(() => evaluate(`!!document.querySelector('dialog [data-next-training-ready]')`),
+    '桌面窗口没有加载下一练。');
+  const recognizedConditions = await evaluate(`(async () => {
+    const response = await fetch('/api/next-training/parse?mode=personal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: '训练30分钟，疲劳7级'}),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const {preferences} = await response.json();
+    return {minutes: preferences.minutes, fatigue: preferences.fatigue};
+  })()`);
+  assert.deepEqual(recognizedConditions, {minutes: 30, fatigue: 7}, '桌面包未加载训练文字识别。');
+  await evaluate(`document.querySelector('dialog.nt-dialog [data-close]').click()`);
+  await evaluate(`location.hash = 'training'`);
+  await waitFor(() => evaluate(`document.querySelectorAll('.bt-page .bh-card svg').length === 4
+    && !!document.querySelector('.bt-page [data-bh-metric="volume"]')
+    && !!document.querySelector('.bt-page [data-bh-metric="load"]')`),
+    '桌面训练页没有显示训练量与近期肌肉负担两张热图。');
   const recognized = await evaluate(`(async () => {
     const {FilesetResolver, PoseLandmarker} = await import('/vendor/pose/vision_bundle.mjs');
     const files = await FilesetResolver.forVisionTasks('/vendor/pose/wasm');

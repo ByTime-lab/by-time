@@ -169,5 +169,26 @@ class LocalApp(unittest.TestCase):
         self.assertIn('恢复',self.call('GET','/api/coach',date=d)['title'])
 
 
+    def test_training_planner_preview_uses_pending_split_without_saving(self):
+        path = '/api/training-planner'
+        scope = {'mode': 'demo', 'date': DATE}
+        before = self.call('GET', path, **scope)
+        workouts = self.call('GET', '/api/workouts', mode='demo')
+        days = [['shoulders', 'chest'], ['glutes', 'core']]
+        pending = {'split': 'upper-lower', 'splitDays': {'upper-lower': days}, 'goal': 'max-strength'}
+
+        draft = self.call('POST', path + '/preview', pending, **scope)
+        self.assertEqual(draft['settings']['splitDays']['upper-lower'], days)
+        self.assertEqual(draft['draft']['goal']['id'], 'max-strength')
+        self.assertEqual({tuple(day['bodyPartIds']) for day in draft['draft']['days']}, {tuple(day) for day in days})
+
+        pending['splitDays']['upper-lower'] = [['shoulders'], ['shoulders']]
+        with self.assertRaises(HTTPError) as error:
+            self.call('POST', path + '/preview', pending, **scope)
+        self.assertEqual(error.exception.code, 400)
+        self.assertEqual(self.call('GET', path, **scope), before)
+        self.assertEqual(self.call('GET', '/api/workouts', mode='demo'), workouts)
+
+
 if __name__ == '__main__':
     unittest.main()

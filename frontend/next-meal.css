@@ -3,6 +3,8 @@
 .nm-macro { min-width: 0; display: grid; gap: 4px; padding: 11px 10px; border: 1px solid var(--fx-border); border-radius: 9px; background: var(--fx-input); }
 .nm-macro span,.nm-macro small { font-size: 12px; color: var(--fx-muted); overflow-wrap: anywhere; }
 .nm-macro b { font-size: 17px; color: var(--fx-accent); font-variant-numeric: tabular-nums; }
+.nm-target-shares { margin: 7px 0 0; color: var(--fx-muted); font-size: 12px; }
+.nm-target-shares span { display: inline-block; margin-inline-start: 4px; color: var(--fx-text); }
 .nm-alert,.nm-notice { margin-top: 8px; padding: 8px 10px; border-radius: 7px; background: var(--fx-input); font-size: 13px; line-height: 1.65; }
 .nm-breakdown { margin-top: 9px; }
 .nm-breakdown ul { display: grid; gap: 8px; padding: 0; list-style: none; margin: 0 0 6px; }
@@ -18,16 +20,38 @@
 .nm-equipment legend,.nm-equipment label { color: var(--fx-muted); font-size: 12px; }
 .nm-equipment label { display: inline-flex; gap: 5px; align-items: center; }
 .nm-equipment input { accent-color: var(--fx-accent); margin: 0; }
-.nm-option { display: grid; gap: 8px; padding: 13px; margin-top: 9px; border: 1px solid var(--fx-border); border-radius: 10px; background: var(--fx-bg); }
+.nm-option { display: grid; gap: 7px; padding: 12px; margin-top: 9px; border: 1px solid var(--fx-border); border-radius: 10px; background: var(--fx-bg); }
 .nm-option header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .nm-option h4 { margin: 0 0 3px; font-size: 16px; overflow-wrap: anywhere; }
 .nm-option header p { font-size: 12px; color: var(--fx-muted); }
-.nm-coverage { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
-.nm-coverage span { padding: 6px; border-radius: 5px; background: var(--fx-input); font-size: 12px; overflow-wrap: anywhere; }
-.nm-coverage small { display: block; color: var(--fx-muted); line-height: 1.55; }
-.nm-option-meta { margin: 0; }
-.nm-ingredients { font-size: 12px; overflow-wrap: anywhere; }
-.nm-ingredients summary { cursor: pointer; }
+.nm-portion-macros { display: grid; gap: 6px; }
+.nm-protein { --nm-macro-color: var(--fx-accent); }
+.nm-carbs { --nm-macro-color: #77b6dc; }
+.nm-fat { --nm-macro-color: #e0a66f; }
+.nm-macro-bar { display: flex; height: 4px; overflow: hidden; border-radius: 4px; background: var(--fx-input); }
+.nm-macro-bar span { flex-basis: 0; background: var(--nm-macro-color); }
+.nm-coverage { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin: 0; }
+.nm-coverage div { padding: 5px 6px; border-radius: 5px; background: var(--fx-input); overflow-wrap: anywhere; }
+.nm-coverage dt { display: flex; align-items: baseline; gap: 4px; color: var(--fx-muted); font-size: 12px; }
+.nm-coverage dt::before { content: ''; flex: none; width: 6px; height: 6px; background: var(--nm-macro-color); border-radius: 50%; }
+.nm-coverage dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; margin: 2px 0 0; font-variant-numeric: tabular-nums; font-size: 13px; }
+.nm-coverage small { color: var(--fx-muted); line-height: 1.4; font-size: 11px; }
+.nm-balance,.nm-option-meta { margin: 0; color: var(--fx-muted); font-size: 12px; line-height: 1.55; }
+.nm-balance b { margin-inline-end: 4px; color: var(--fx-text); }
+.nm-option-meta { display: flex; flex-wrap: wrap; gap: 3px 11px; padding: 0; list-style: none; }
+.nm-micros,.nm-ingredients { min-width: 0; color: var(--fx-muted); font-size: 12px; overflow-wrap: anywhere; }
+.nm-micros summary,.nm-ingredients summary,.nm-option .diet-allergens summary { cursor: pointer; }
+.nm-micros summary:hover,.nm-ingredients summary:hover { color: var(--fx-text); }
+.nm-micro-peek { margin-inline-start: 6px; }
+.nm-micros[open] .nm-micro-peek { display: none; }
+.nm-micros p { margin: 5px 0; }
+.nm-micro-sources { display: grid; gap: 5px; }
+.nm-micro-sources ul { display: flex; flex-wrap: wrap; gap: 3px 9px; margin: 2px 0 0; padding: 0; list-style: none; }
+.nm-micro-sources a { color: var(--fx-text); text-decoration: underline; text-underline-offset: 2px; }
+.nm-option .diet-allergens { display: block; }
+.nm-option .diet-allergens summary span { display: inline-block; margin-inline-end: 7px; }
+.nm-option .diet-allergens[open] p { margin-top: 4px; }
+.nm-option-tools { display: grid; grid-template-columns: minmax(0,1fr) max-content; gap: 8px; align-items: start; }
 .nm-ingredients p { color: var(--fx-muted); margin-top: 6px; }
 .nm-price { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 8px; }
 .nm-exclude { color: var(--fx-muted); font-size: 12px; cursor: pointer; justify-self: start; padding: 2px 0; }

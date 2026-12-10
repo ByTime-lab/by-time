@@ -69,6 +69,22 @@ GOAL_BY_LEGACY = {item["legacy"]: item for item in GOALS if item["legacy"]}
 DEFAULT_SETTINGS = dict(split="legacy", customDays=[], splitDays={}, goal=None, specialtyExerciseId=None)
 CARDIO = {"有氧", "恢复"}
 
+# Ordered variants of the principal training patterns. These are local program
+# defaults; equipment and an explicitly selected specialty take precedence.
+HORIZONTAL_PULL = (6, 29, 9, 45)
+VERTICAL_PULL = (8, 44)
+HIP_HINGE = (2, 35, 5, 55, 56)
+MAIN_LIFTS = {
+    "chest": (4, 28, 16, 15),
+    "back": HORIZONTAL_PULL + VERTICAL_PULL,
+    "shoulders": (7, 30),
+    "quadriceps": (1, 37, 49, 27, 13, 3, 17),
+    "hamstrings": HIP_HINGE,
+    "glutes": (5, 2, 35, 55, 38, 14),
+}
+LIFT_ORDER = {part: {exercise: index for index, exercise in enumerate(lifts)}
+              for part, lifts in MAIN_LIFTS.items()}
+
 
 def settings(profile):
     saved = profile.get("trainingPlanner") or {}
@@ -87,7 +103,8 @@ def update_settings(profile, data, exercise_ids):
     fields = DEFAULT_SETTINGS.keys()
     if not isinstance(data, dict) or not data or any(key not in fields for key in data):
         raise ValueError("训练规划设置格式有误。")
-    updated = {**settings(profile), **data}
+    current = settings(profile)
+    updated = {**current, **data}
     split = updated["split"]
     picked = updated["goal"]
     specialty = updated["specialtyExerciseId"]
@@ -112,7 +129,17 @@ def update_settings(profile, data, exercise_ids):
         if not isinstance(days,list) or len(days)!=len(SPLITS[key][1]):
             raise ValueError("分化部位日数需要与所选分化一致。")
         _validate_day_parts(days)
+        # Preserve previously saved layouts until the user edits that split.
+        if len({day[0] for day in days}) != len(days) and days != current["splitDays"].get(key):
+            raise ValueError(f"{SPLITS[key][0]}的主要部位不能重复。")
     return updated
+
+
+def preview(state, selected, data):
+    profile = state["profile"]
+    exercise_ids = {exercise["id"] for exercise in state["exercises"]}
+    config = update_settings(profile, data, exercise_ids)
+    return recommend({**state, "profile": {**profile, "trainingPlanner": config}}, selected)
 
 
 def catalog():
@@ -290,34 +317,63 @@ def recommend(state, selected):
     historical = {row["exerciseId"] for row in active}
     goal_kind = selected_goal["kind"]
     priorities = ([selected_goal["legacy"]] if selected_goal["legacy"] else []) + declared_goals
-    uses = {}
     for index in range(count):
         offset = index*7//count
         day = (date.fromisoformat(selected)+timedelta(days=offset)).isoformat()
-        scheduled = list(groups[(index+first_group) % len(groups)])
-        if not custom and config["split"] not in config["splitDays"] and goal_kind in ("endurance","mobility"):
+        group_index = (index+first_group) % len(groups)
+        scheduled = list(groups[group_index])
+        if config["split"] == "legacy" and goal_kind in ("endurance","mobility"):
             target = "aerobic" if goal_kind=="endurance" else "mobility"
             scheduled = [target] + [key for key in scheduled if key!=target]
-        missing = []
+        session, missing = [], []
         picked = set()
         cautious = recovery["status"]=="cautious" and offset<=1
-        for part in scheduled:
-            choices = [exercise for exercise in candidates if part in parts[exercise["id"]] and exercise["id"] not in picked]
-            if not choices:
-                missing.append(BODY_PARTS[part])
-                continue
-            if len(drafts)>=50 or len(picked)>=6:
-                break
+
+        def select(part, variants=None):
+            ranks = LIFT_ORDER.get(part, {})
+            choices = [exercise for exercise in candidates
+                       if part in parts[exercise["id"]] and exercise["id"] not in picked
+                       and (variants is None or exercise["id"] in variants)]
+            if part in ("glutes", "hamstrings") and picked.intersection(HIP_HINGE):
+                choices = [exercise for exercise in choices
+                           if exercise["id"] not in HIP_HINGE or exercise["id"] in preferred]
+
             def order(exercise):
                 eid = exercise["id"]
-                return (eid not in preferred, parts[eid][0]!=part,
-                        goal_kind=="power" and exercise["kind"]!="爆发力",
-                        uses.get(eid,0), tuple(key not in exercise["goals"] for key in priorities),
-                        eid not in historical, eid)
-            exercise = min(choices,key=order)
+                return (eid not in preferred,
+                        goal_kind=="power" and (exercise["kind"]!="爆发力" or parts[eid][0]!=part),
+                        ranks.get(eid, len(ranks)), parts[eid][0]!=part,
+                        tuple(key not in exercise["goals"] for key in priorities), eid not in historical, eid)
+
+            return min(choices, key=order, default=None)
+
+        def add(part, exercise, principal):
             eid = exercise["id"]
             picked.add(eid)
-            uses[eid] = uses.get(eid,0)+1
+            role = "专项" if eid in preferred else "主项" if principal or eid in LIFT_ORDER.get(part, {}) else "辅助"
+            session.append((role, part, exercise))
+
+        for position, part in enumerate(scheduled):
+            if len(session) >= 6 or len(drafts) + len(session) >= 50:
+                break
+            exercise = select(part)
+            if exercise is None:
+                if not any(part in parts[eid] for eid in picked):
+                    missing.append(BODY_PARTS[part])
+                continue
+            add(part, exercise, position == 0)
+            if position == 0 and part == "back":
+                if exercise["id"] in HORIZONTAL_PULL:
+                    other = select(part, VERTICAL_PULL)
+                elif exercise["id"] in VERTICAL_PULL:
+                    other = select(part, HORIZONTAL_PULL)
+                else:
+                    other = None
+                if other is not None and len(drafts) + len(session) < 50:
+                    add(part, other, True)
+
+        for role, part, exercise in sorted(session, key=lambda item: {"专项": 0, "主项": 1, "辅助": 2}[item[0]]):
+            eid = exercise["id"]
             sets,reps,weight,minutes = _prescription(exercise,goal_kind,seasoned,active,cautious)
             note = f"{BODY_PARTS[part]}训练"
             if eid in preferred:
@@ -329,13 +385,13 @@ def recommend(state, selected):
             if cautious:
                 note += "，按近期感受与睡眠采用较轻训练量"
             row = dict(date=day,exerciseId=eid,name=exercise["name"],sets=sets,reps=reps,
-                       weight=weight,minutes=minutes,reason=note)
+                       weight=weight,minutes=minutes,reason=note,role=role)
             if minutes:
                 row.update(measure="seconds",durationSeconds=minutes*60)
             if exercise["kind"]=="活动度":
                 row["phase"] = "mobility"
             drafts.append(row)
-        days.append(dict(date=day,bodyPartIds=scheduled,bodyParts=[BODY_PARTS[key] for key in scheduled],
+        days.append(dict(date=day,splitDay=group_index+1,bodyPartIds=scheduled,bodyParts=[BODY_PARTS[key] for key in scheduled],
                          missingBodyParts=missing))
     if recovery["status"]=="unknown":
         draft["notes"].append("缺少训练感受或睡眠记录，本次采用基础组数，负重仅参考有记录的同一动作。")

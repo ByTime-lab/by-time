@@ -1,3 +1,4 @@
+import json
 import unittest
 from contextlib import closing
 from datetime import date, timedelta
@@ -89,7 +90,35 @@ class TrainingPlannerTests(unittest.TestCase):
         draft = self.recommendation()["draft"]
         self.assertIn("quadriceps",draft["days"][0]["bodyPartIds"])
         self.assertIn("chest",draft["days"][1]["bodyPartIds"])
+        self.assertEqual([day["splitDay"] for day in draft["days"]], [2, 1, 2])
         self.assertTrue(any("下一组" in note for note in draft["notes"]))
+
+    def test_chest_back_legs_start_with_main_patterns_and_keep_load_specific(self):
+        self.store.write(self.db, 2, "profile", "PUT", None, {
+            "equipment": "杠铃、哑铃、拉力器、固定器械、单杠", "trainingDays": 3,
+        })
+        chest_back_legs = [["chest","triceps"], ["back","biceps"], ["quadriceps","hamstrings","glutes","calves"]]
+        self.setting({"split":"push-pull-legs", "goal":"max-strength",
+                      "splitDays":{"push-pull-legs":chest_back_legs}})
+        self.workout(15, -10, 40)
+        draft = self.recommendation()["draft"]
+        self.assertEqual([day["bodyPartIds"] for day in draft["days"]], chest_back_legs)
+        sessions = [[row for row in draft["workouts"] if row["date"] == day["date"]] for day in draft["days"]]
+        self.assertEqual([(row["exerciseId"], row["role"]) for row in sessions[0]][0], (4, "主项"))
+        self.assertEqual(sessions[0][0]["weight"], 0)
+        self.assertEqual([row["exerciseId"] for row in sessions[1][:2]], [6, 8])
+        self.assertEqual([row["exerciseId"] for row in sessions[2][:2]], [1, 2])
+        self.assertNotIn(5, [row["exerciseId"] for row in sessions[2]])
+
+    def test_main_patterns_respect_equipment_and_put_explicit_specialty_first(self):
+        self.setting({"split":"custom", "customDays":[["quadriceps","hamstrings"]], "goal":"deadlift"})
+        session = self.recommendation()["draft"]["workouts"]
+        self.assertEqual([(row["exerciseId"], row["role"]) for row in session], [(5, "专项"), (1, "主项")])
+        self.store.write(self.db, 2, "profile", "PUT", None, {"equipment":"徒手"})
+        self.setting({"customDays":[["chest"],["back"],["quadriceps"]], "goal":"muscle-gain"})
+        draft = self.recommendation()["draft"]
+        self.assertEqual([row["exerciseId"] for row in draft["workouts"]], [16, 13])
+        self.assertEqual(draft["days"][1]["missingBodyParts"], ["背部"])
 
     def test_preset_body_part_overrides_preserve_order_and_survive_switching(self):
         three = [["chest","triceps"],["shoulders"],["back","biceps"]]
@@ -112,6 +141,27 @@ class TrainingPlannerTests(unittest.TestCase):
         self.setting({"splitDays":{"upper-lower":two}})
         self.assertNotIn("push-pull-legs",self.recommendation()["settings"]["splitDays"])
         self.assertEqual(self.recommendation(1)["settings"]["splitDays"],{})
+
+    def test_preset_primary_parts_are_unique_and_helpers_can_overlap(self):
+        valid = [["chest", "back"], ["back", "chest"], ["shoulders", "back"]]
+        self.setting({"split": "push-pull-legs", "splitDays": {"push-pull-legs": valid}})
+        invalid = [["chest", "back"], ["chest", "triceps"], ["shoulders"]]
+        with self.assertRaisesRegex(ValueError, "三分化的主要部位不能重复"):
+            self.setting({"splitDays": {"push-pull-legs": invalid}})
+        self.assertEqual(self.recommendation()["settings"]["splitDays"]["push-pull-legs"], valid)
+
+    def test_legacy_duplicate_primary_parts_can_be_saved_unchanged_or_reassigned(self):
+        legacy = [["chest", "triceps"], ["chest", "back"]]
+        profile = self.store.read_profile(self.db, 2)
+        profile["trainingPlanner"] = {"split": "upper-lower", "splitDays": {"upper-lower": legacy}}
+        self.db.execute("UPDATE user_profiles SET data=? WHERE user_id=?", (json.dumps(profile), 2))
+        self.db.commit()
+        original = self.recommendation()["settings"]
+        self.assertEqual(original["splitDays"]["upper-lower"], legacy)
+        self.setting({**original, "goal": "relative-strength"})
+        revised = [["chest", "triceps"], ["quadriceps", "back"]]
+        self.setting({"splitDays": {"upper-lower": revised}})
+        self.assertEqual(self.recommendation()["settings"]["splitDays"]["upper-lower"], revised)
 
     def test_no_frequency_requires_preset_setup_but_custom_days_are_explicit(self):
         self.setting({"split":"push-pull-legs","goal":"powerlifting"})

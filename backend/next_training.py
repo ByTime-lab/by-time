@@ -2,7 +2,9 @@
 from datetime import date, timedelta
 from hashlib import sha256
 import json
+from math import ceil
 import re
+from unicodedata import normalize
 
 from . import planning, training_planner
 from .formulas import number
@@ -10,7 +12,151 @@ from .formulas import number
 
 SQUAT_EXERCISES = {1, 13, 27}
 PHASES = ("descent", "hold", "ascent")
-PLAN_FIELDS = ("sets", "reps", "weight", "measure", "durationSeconds", "minutes", "phase")
+PLAN_FIELDS = ("sets", "reps", "weight", "measure", "durationSeconds", "minutes", "phase", "rest", "perSide")
+FATIGUE_LIMIT = 8
+MINUTES_RANGE = (5, 180)
+PART_OPTIONS = [{"id": key, "name": name} for key, name in training_planner.BODY_PARTS.items()]
+LEG_PARTS = ("quadriceps", "hamstrings", "calves")
+PART_TERMS = {
+    "chest": ("胸大肌", "胸肌", "胸部", "胸"),
+    "back": ("背阔肌", "上背", "背部", "背肌", "背"),
+    "shoulders": ("三角肌", "肩膀", "肩部", "肩"),
+    "biceps": ("肱二头肌", "二头肌", "二头"),
+    "triceps": ("肱三头肌", "三头肌", "三头"),
+    "forearms": ("前臂", "握力"),
+    "core": ("核心", "腹肌", "腹部", "腹"),
+    "glutes": ("臀大肌", "臀部", "臀肌", "臀"),
+    "quadriceps": ("股四头肌", "大腿前侧", "大腿前面", "大腿前"),
+    "hamstrings": ("腘绳肌", "大腿后侧", "大腿后面", "大腿后"),
+    "calves": ("小腿", "腓肠肌", "比目鱼肌"),
+    "aerobic": ("有氧耐力", "有氧", "跑步", "心肺"),
+    "mobility": ("活动度", "拉伸", "灵活性"),
+}
+PART_ALIASES = {word: (key,) for key, words in PART_TERMS.items() for word in words}
+PART_ALIASES.update({"腿": LEG_PARTS, "腿部": LEG_PARTS, "大腿": LEG_PARTS[:2],
+                     "手臂": ("biceps", "triceps"), "胳膊": ("biceps", "triceps"),
+                     "下肢": (*LEG_PARTS, "glutes")})
+PART_PATTERN = re.compile("|".join(sorted(PART_ALIASES, key=len, reverse=True)))
+NEGATED = re.compile(r"(?:不(?:要|想|打算|用|练|做)?|别|避开|跳过|除去|除了)\s*(?:练|做)?\s*$")
+NUMBER = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百]+)"
+MINUTES = re.compile(rf"(?P<amount>{NUMBER})\s*分钟")
+HOURS = re.compile(rf"(?P<amount>{NUMBER}|半)\s*个?\s*(?P<half>半)?\s*(?:小时|钟头)(?:\s*(?P<extra>{NUMBER})\s*分钟|(?P<suffix>半))?")
+TIME_RANGE = re.compile(rf"{NUMBER}\s*(?:分钟?|小时)?\s*(?:到|至|[-~～—–－或])\s*{NUMBER}\s*(?:分钟?|小时)")
+FATIGUE_PREFIX = r"(?:疲劳(?:度|感)?|疲惫|累)\s*(?:大概|大约|差不多|约|有|为|是)?\s*[:：]?\s*"
+FATIGUE = re.compile(rf"{FATIGUE_PREFIX}(?P<amount>{NUMBER})(?![\d.])(?:\s*(?:分(?!钟)|级)|\s*/\s*10(?!\d))?")
+FATIGUE_RANGE = re.compile(rf"{FATIGUE_PREFIX}{NUMBER}\s*(?:分|级)?\s*(?:到|至|[-~～—–－或])\s*{NUMBER}\s*(?:分|级)?")
+FEELINGS = {"一点也不累": 1, "不是很累": 3, "没有很累": 3, "并没有很累": 3, "没那么累": 3,
+            "不算太累": 3, "不算很累": 3, "不怎么累": 2, "不太累": 2, "不累": 1, "并不累": 1, "没觉得累": 1,
+            "精神不错": 2, "状态不错": 2, "有点累": 4, "稍微有点累": 4, "稍微累": 4,
+            "比较累": 7, "挺累": 7, "很累": 9, "特别累": 9, "非常累": 9, "太累": 9, "累死了": 9}
+FEELING_PATTERN = re.compile("|".join(sorted(FEELINGS, key=len, reverse=True)))
+FEELING_NEGATED = re.compile(r"(?:不|没有|没)(?:觉得|算|太|那么|是|怎么|到)?\s*$")
+TEXT_FILLER = re.compile(r"(?:今天|这次|我|想要|想|打算|主要|重点|训练|练一练|练练|练|安排|做|大概|大约|左右|约|有|还|只|了|的|和|及|跟|与|再|加|并|\W)+")
+
+
+def _preferences(data):
+    data = {} if data is None else data
+    if not isinstance(data, dict) or any(key not in ("parts", "fatigue", "minutes") for key in data):
+        raise ValueError("请核对本次训练条件。")
+    parts = data.get("parts", [])
+    if (not isinstance(parts, list) or len(parts) > len(PART_OPTIONS)
+            or any(not isinstance(part, str) or part not in training_planner.BODY_PARTS for part in parts)
+            or len(parts) != len(set(parts))):
+        raise ValueError("请选择不重复的训练部位。")
+    result = {"parts": parts.copy()}
+    for key, label, bounds in (("fatigue", "本次疲劳", (1, 10)), ("minutes", "可用分钟数", MINUTES_RANGE)):
+        value = data.get(key)
+        if value is not None and type(value) is not int:
+            raise ValueError(label + "应填写整数。")
+        result[key] = None if value is None else number(value, label, *bounds, integer=True)
+    return result
+
+
+def _text_number(value):
+    if value == "半":
+        return .5
+    if value[0].isdigit():
+        return float(value)
+    if re.search(r"[一二两三四五六七八九]{2}", value):
+        return float("nan")
+    digits = dict(zip("零〇一二两三四五六七八九", (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+    if all(char in digits for char in value):
+        return int("".join(str(digits[char]) for char in value))
+    total, units = 0, None
+    for char in value:
+        if char in digits:
+            units = digits[char]
+        else:
+            total += (1 if units is None else units) * {"十": 10, "百": 100}[char]
+            units = None
+    return total + (units or 0)
+
+
+def parse_preferences(raw):
+    """Interpret short session notes in memory. Ambiguous fields stay blank for review."""
+    if not isinstance(raw, str) or len(raw) > 300:
+        raise ValueError("请输入三百字以内的训练描述。")
+    line = normalize("NFKC", raw)
+    remaining = list(line)
+    result = _preferences(None)
+    uncertain = False
+
+    def consume(match):
+        remaining[match.start():match.end()] = " " * len(match.group())
+
+    time_ranges = list(TIME_RANGE.finditer(line))
+    for match in time_ranges:
+        consume(match)
+    times = []
+    for match in HOURS.finditer("".join(remaining)):
+        times.append(_text_number(match["amount"]) * 60 + (30 if match["half"] or match["suffix"] else 0)
+                     + (_text_number(match["extra"]) if match["extra"] else 0))
+        consume(match)
+    for match in MINUTES.finditer("".join(remaining)):
+        times.append(_text_number(match["amount"]))
+        consume(match)
+    fatigue = []
+    fatigue_ranges = list(FATIGUE_RANGE.finditer("".join(remaining)))
+    for match in fatigue_ranges:
+        consume(match)
+    for match in FATIGUE.finditer("".join(remaining)):
+        fatigue.append(_text_number(match["amount"]))
+        consume(match)
+    for match in FEELING_PATTERN.finditer("".join(remaining)):
+        if FEELING_NEGATED.search(line[:match.start()]):
+            uncertain = True
+            continue
+        fatigue.append(FEELINGS[match.group()])
+        consume(match)
+    for key, values, bounds in (("minutes", times, MINUTES_RANGE), ("fatigue", fatigue, (1, 10))):
+        unique = set(values)
+        if unique:
+            value = next(iter(unique))
+            if len(unique) == 1 and bounds[0] <= value <= bounds[1] and int(value) == value:
+                result[key] = int(value)
+            else:
+                uncertain = True
+    if time_ranges:
+        result["minutes"] = None
+        uncertain = True
+    if fatigue_ranges:
+        result["fatigue"] = None
+        uncertain = True
+
+    negating_group = False
+    previous_end = 0
+    for match in PART_PATTERN.finditer("".join(remaining)):
+        between = line[previous_end:match.start()]
+        carried_negation = negating_group and re.fullmatch(r"\s*(?:和|跟|及|与|、)?\s*", between)
+        negating_group = bool(carried_negation or NEGATED.search(between))
+        previous_end = match.end()
+        if negating_group or re.match(r"(?:疼|痛|闷|软|酸|疼痛|发麻|景|包)", line[match.end():]):
+            uncertain = True
+            continue
+        result["parts"].extend(PART_ALIASES[match.group()])
+        consume(match)
+    result["parts"] = list(dict.fromkeys(result["parts"]))
+    return {"preferences": result, "unparsed": uncertain or bool(TEXT_FILLER.sub("", "".join(remaining)).strip())}
 
 
 def video_timing(value, reps):
@@ -100,7 +246,7 @@ def _latest_actual(history, exercise_id):
             "durationSeconds": elapsed[0] if elapsed and len(set(elapsed)) == 1 else None}
 
 
-def _option(row, actual, recovery, seasoned):
+def _option(row, actual, recovery, seasoned, reported_fatigue=False):
     record = row.get("id")
     baseline = {key: row[key] for key in PLAN_FIELDS if row.get(key) is not None}
     proposal = dict(baseline)
@@ -108,7 +254,7 @@ def _option(row, actual, recovery, seasoned):
     if actual and actual["sets"] < proposal["sets"]:
         proposal["sets"] = actual["sets"]
         reasons.append(f"上次同动作实际完成 {actual['sets']} 组，按已完成的量重新起步。")
-    if recovery["status"] == "cautious" and row.get("phase", "work") == "work":
+    if (recovery["status"] == "cautious" or reported_fatigue) and row.get("phase", "work") == "work":
         before = dict(proposal)
         if proposal.get("measure") == "seconds":
             duration = actual and actual["durationSeconds"]
@@ -122,7 +268,8 @@ def _option(row, actual, recovery, seasoned):
             if actual and actual["weight"]:
                 proposal["weight"] = min(proposal["weight"], int(actual["weight"] * 9) / 10)
         if proposal != before:
-            reasons.append("按近期实际训练和恢复记录减量，依据列在上方。")
+            reasons.append("按近期实际训练和恢复记录减量。" if recovery["status"] == "cautious"
+                           else "按本次填写的较高疲劳减量。")
     if not reasons:
         reasons.append("当前资料支持沿用已排的安排。")
     return {"key": f"p{record}" if record is not None else f"e{row['exerciseId']}", "recordId": record,
@@ -130,7 +277,93 @@ def _option(row, actual, recovery, seasoned):
             "actual": actual, "proposal": proposal, "reasons": reasons, "canApply": record is None or proposal != baseline}
 
 
-def preview(state, selected):
+def _automatic_context(state, active, last, recovery, config):
+    goals = [name for name in state["profile"].get("goals", []) if name in training_planner.GOAL_BY_LEGACY]
+    planner_goal = training_planner.GOAL_BY_ID.get(config["goal"])
+    effective = planner_goal or (training_planner.GOAL_BY_LEGACY[goals[0]] if goals else None)
+    goal = {key: effective[key] for key in ("id", "name")} if effective else None
+    if goal and goal["id"] == "movement-specialty":
+        specialty = next((row["name"] for row in state["exercises"] if row["id"] == config["specialtyExerciseId"]), None)
+        if specialty:
+            goal["specialtyExerciseName"] = specialty
+    sessions = []
+    for session in recovery["evidence"]["sessions"]:
+        exercises = list(dict.fromkeys(row["name"] for row in active if row["date"] == session["date"]))
+        sessions.append({**session, "exercises": exercises})
+    return {"goal": goal, "goals": goals, "goalSource": "planner" if planner_goal else "profile" if effective else None,
+            "lastSessionDate": last.isoformat() if last else None, "recentSessions": sessions}
+
+
+def _exercise_parts(state):
+    return {row["id"]: training_planner._parts_for(row) for row in state["exercises"]}
+
+
+def _session_candidates(state, target, planned, parts, config, effective_goal):
+    regions = _exercise_parts(state)
+    matching = [row for row in planned if any(part in regions[row["exerciseId"]] for part in parts)]
+    covered = {part for row in matching for part in regions[row["exerciseId"]]}
+    uncovered = [part for part in parts if part not in covered]
+    if not uncovered:
+        return matching
+    # Use the planner's normal equipment, goal, and working-history rules with a one-session split.
+    one_session = {**config, "split": "custom", "customDays": [uncovered]}
+    if not effective_goal:
+        one_session["goal"] = "consistency"
+    session_profile = {**state["profile"], "trainingPlanner": one_session}
+    occupied = {row["exerciseId"] for row in state["workouts"] if row["date"] == target
+                and row.get("phase", "work") != "warmup" and not row.get("failed")}
+    draft = training_planner.recommend({**state, "profile": session_profile}, target)["draft"]
+    matching.extend(row for row in draft["workouts"] if row["date"] == target and row["exerciseId"] not in occupied)
+    return matching
+
+
+def _estimated_minutes(proposal):
+    exercise = proposal.get("durationSeconds") or (proposal.get("minutes") or 0) * 60
+    if not exercise:
+        exercise = max(30, 5 * proposal["reps"])
+    if proposal.get("perSide"):
+        exercise *= 2
+    sets = proposal["sets"]
+    default_rest = 60 if proposal.get("phase") == "mobility" else 90
+    rest = proposal.get("rest", default_rest)
+    # Estimate one minute per exercise for setup and transitions.
+    return ceil((60 + exercise * sets + rest * (sets - 1)) / 60)
+
+
+def _time_limit(options, minutes):
+    if minutes is None:
+        return options
+    slots = []
+    for option in options:
+        full = option["proposal"]
+        minimum = {**full, "sets": 1}
+        if not slots and _estimated_minutes(minimum) > minutes and full.get("measure") == "seconds":
+            duration = (minutes - 1) * 60 // (2 if full.get("perSide") else 1)
+            minimum["durationSeconds"] = duration
+            if "minutes" in full:
+                minimum["minutes"] = round(duration / 60, 2)
+        cost = _estimated_minutes(minimum)
+        if cost <= minutes:
+            slots.append((option, minimum, cost))
+            minutes -= cost
+    result = []
+    for option, proposal, cost in slots:
+        full = option["proposal"]
+        for sets in range(proposal["sets"] + 1, full["sets"] + 1):
+            updated = {**proposal, "sets": sets}
+            if _estimated_minutes(updated) > minutes + cost:
+                break
+            proposal = updated
+        minutes += cost - _estimated_minutes(proposal)
+        if proposal != full:
+            option = {**option, "proposal": proposal, "canApply": proposal != option["planned"],
+                      "reasons": [*option["reasons"], "按本次可用时长缩减组数或动作时长。"]}
+        result.append(option)
+    return result
+
+
+def preview(state, selected, preferences=None):
+    preferences = _preferences(preferences)
     today = date.fromisoformat(state["today"])
     start = max(today, date.fromisoformat(selected))
     if start > today + timedelta(days=90):
@@ -144,29 +377,56 @@ def preview(state, selected):
     note = ""
     recovery = training_planner.readiness(active, state["metrics"], today.isoformat())
     seasoned = planning.has_experience(state["profile"].get("experience", ""))
+    config = training_planner.settings(state["profile"])
+    context = _automatic_context(state, active, last, recovery, config)
+    manual_fatigue = (preferences["fatigue"] or 0) >= FATIGUE_LIMIT
+    parts = preferences["parts"]
     if upcoming:
         target = min(row["date"] for row in upcoming)
-        options = [_option(row, _latest_actual(active, row["exerciseId"]), recovery, seasoned)
-                   for row in upcoming if row["date"] == target]
+        candidates = [row for row in upcoming if row["date"] == target]
         missing = []
         note = "沿用日历中最近的一次既有计划日期。"
     else:
-        settings = training_planner.settings(state["profile"])
-        frequency = len(settings["customDays"]) if settings["split"] == "custom" else state["profile"].get("trainingDays")
+        frequency = len(config["customDays"]) if config["split"] == "custom" else state["profile"].get("trainingDays")
         if last is not None and frequency:
             start = max(start, last + timedelta(days=max(1, 7 // frequency)))
             note = f"上次完成训练在 {last.isoformat()}，按每周 {frequency} 天的频率安排。"
         target = start.isoformat()
+        candidates, missing = [], []
+    if parts:
+        candidates = _session_candidates(state, target, candidates, parts, config, context["goal"])
+    elif not upcoming:
         draft = training_planner.recommend(state, target)["draft"]
         existing = {(row["date"], row["exerciseId"]) for row in state["workouts"]}
         candidates = [row for row in draft["workouts"] if (row["date"], row["exerciseId"]) not in existing]
         if candidates:
             target = min(row["date"] for row in candidates)
-        options = [_option(row, _latest_actual(active, row["exerciseId"]), recovery, seasoned)
-                   for row in candidates if row["date"] == target]
         missing = draft["missing"]
+    options = [_option(row, _latest_actual(active, row["exerciseId"]), recovery, seasoned, manual_fatigue)
+               for row in candidates if row["date"] == target]
+    if parts:
+        regions = _exercise_parts(state)
+        options.sort(key=lambda option: min(parts.index(part) for part in regions[option["exerciseId"]] if part in parts))
+    options = _time_limit(options, preferences["minutes"])
+    for option in options:
+        option["estimatedMinutes"] = _estimated_minutes(option["proposal"])
+    session_reasons = []
+    if parts:
+        session_reasons.append("已按本次选定的部位匹配动作。")
+        covered = {part for option in options for part in regions[option["exerciseId"]]}
+        skipped = [training_planner.BODY_PARTS[part] for part in parts if part not in covered]
+        if skipped:
+            session_reasons.append(f"按器材和时长暂未排入{'、'.join(skipped)}。")
+    if manual_fatigue:
+        session_reasons.append("本次疲劳较高，组数、重量或计时按较低档安排。")
+    if preferences["minutes"] is not None:
+        session_reasons.append("总时长按动作、组间休息和换项估算。")
+        if not options and candidates:
+            session_reasons.append("可用时长不足以安排当前动作。")
     result = {"mode": state["mode"], "date": target, "items": options, "readiness": recovery,
-              "scheduleNote": note, "missing": missing}
+              "scheduleNote": note, "missing": missing, "context": context, "preferences": preferences,
+              "partOptions": PART_OPTIONS, "sessionReasons": session_reasons,
+              "estimatedMinutes": sum(option["estimatedMinutes"] for option in options) if options else None}
     return {**result, "token": _digest(result)}
 
 
@@ -180,11 +440,15 @@ def apply(db, uid, store, selected, data):
     if len(set(choices)) != len(choices) or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
         raise ValueError("草案格式无效，请重新打开下一练。")
     key = _request_key("下一练", data)
-    signature = _digest({"date": selected, "items": sorted(choices), "token": token})
+    preferences = _preferences(data.get("preferences"))
+    selected_plan = {"date": selected, "items": sorted(choices), "token": token}
+    if any(preferences.values()):
+        selected_plan["preferences"] = preferences
+    signature = _digest(selected_plan)
     existing = _previous_result(db, uid, key, signature)
     if existing is not None:
         return existing
-    draft = preview(store.state(db, uid, selected), selected)
+    draft = preview(store.state(db, uid, selected), selected, preferences)
     eligible = {row["key"]: row for row in draft["items"] if row["canApply"]}
     if draft["token"] != token or not set(choices) <= eligible.keys():
         raise ValueError("训练计划或恢复记录已更新，请重新查看下一练后确认。")

@@ -5,6 +5,7 @@
     ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
   const format = value => Number(value).toLocaleString("zh-CN", {maximumFractionDigits: 1});
   const nutrientLabels = {kcal:"能量", protein:"蛋白质", carbs:"碳水", fat:"脂肪"};
+  const macros = ["protein", "carbs", "fat"];
   const sourceLabels = {
     weighed:"称重分量", label:"包装分量", photo:"照片估算", recipe:"整菜配方估算",
     estimate:"份量或比例估算", reference:"分量来源未标明"
@@ -18,6 +19,7 @@
 
   const measure = (key, value) => value == null ? "暂无依据" :
     format(value) + (key === "kcal" ? " 千卡" : " 克");
+  const share = value => format(value) + "%";
   const split = value => value.split(/[，,、；;\n]/).map(label => label.trim()).filter(Boolean);
   const value = (form, name) => form.elements[name].value === "" ? null : Number(form.elements[name].value);
 
@@ -30,8 +32,12 @@
     const sourceRows = Object.entries(intake.amountSources).map(([source, totals]) =>
       '<li><b>'+sourceLabels[source]+'</b><span>'+Object.keys(nutrientLabels)
         .map(key => nutrientLabels[key]+" "+measure(key, totals[key])).join(" · ")+'</span></li>').join("");
+    const profileShares = data.targetShares;
+    const proportions = profileShares ? '<p class="nm-target-shares">档案目标供能占比 <span>'+macros.map(key =>
+      nutrientLabels[key]+' '+share(profileShares[key])).join(' · ')+'</span></p>' : '';
     return '<section class="nm-targets" aria-label="已知摄入与目标差额"><h3>今天尚余参考量</h3>'+
       '<div class="nm-macros">'+rows+'</div>'+
+      proportions+
       (intake.pending ? '<p class="nm-alert">另有 '+format(intake.pending)+' 项餐食或菜品待补全；以下建议依据已记入的部分。</p>' : "")+
       (sourceRows ? '<details class="fx-details nm-breakdown"><summary>查看已记摄入的分量来源</summary>'+
         '<ul>'+sourceRows+'</ul><p class="fx-note">称重与包装说明的是分量，营养仍按选定的参考值计算。</p></details>' : "")+
@@ -57,26 +63,57 @@
       '<button type="submit" class="fx-btn fx-secondary" data-nm-save>保存偏好</button></form></details>';
   }
 
+  function macroMarkup(row) {
+    const shares = row.macroShares;
+    const chart = shares ? '<div class="nm-macro-bar" aria-hidden="true">'+macros.map(key =>
+      '<span class="nm-'+key+'" style="flex-grow:'+Math.max(0, Math.min(100, shares[key]))+'"></span>').join('')+'</div>' : '';
+    const amounts = '<dl class="nm-coverage" aria-label="建议份量的三大营养素及供能占比">'+macros.map(key =>
+      '<div class="nm-'+key+'"><dt>'+nutrientLabels[key]+'</dt><dd><strong>'+measure(key,row.nutrients[key])+'</strong>'+
+      (shares ? '<small>'+share(shares[key])+'</small>' : '')+'</dd></div>').join('')+'</dl>';
+    const over = macros.filter(key => row.covered[key] != null && row.covered[key] < row.nutrients[key] && format(row.covered[key]) !== format(row.nutrients[key]))
+      .map(key => nutrientLabels[key] + (row.covered[key] === 0 ? '已达目标' : '尚余 '+measure(key,row.covered[key])));
+    return '<div class="nm-portion-macros">'+chart+amounts+'</div>'+
+      (over.length ? '<p class="nm-balance"><b>超过今日余量</b> '+over.join(' · ')+'</p>' : '');
+  }
+
+  function microAmount(row) {
+    const amount = row.amount > 0 && row.amount < .001 ? '少于 0.001' : row.amount.toLocaleString('zh-CN',{maximumFractionDigits:3});
+    return esc(row.label)+' '+amount+' '+esc(row.unit);
+  }
+
+  function micronutrientsMarkup(info) {
+    const foods = (info?.sources || []).map(food => ({...food,
+      nutrients:food.nutrients.filter(row => Number.isFinite(row.amount))})).filter(food => food.nutrients.length);
+    if (!foods.length) return '';
+    const first = foods[0];
+    const details = foods.map(food => '<div><b>'+esc(food.name)+'</b><ul>'+food.nutrients.map(row => '<li>'+
+      (/^https?:\/\//i.test(row.sourceUrl || '') ? '<a href="'+esc(row.sourceUrl)+'" target="_blank" rel="noopener noreferrer">'+microAmount(row)+'</a>'
+        : microAmount(row))+'</li>').join('')+'</ul></div>').join('');
+    return '<details class="nm-micros"><summary>食材营养参考<span class="nm-micro-peek"><b>'+esc(first.name)+'</b> · '+
+      first.nutrients.slice(0,3).map(microAmount).join(' · ')+'</span></summary>'+
+      '<p>按建议份量估算已匹配食材的营养贡献。</p><div class="nm-micro-sources">'+details+'</div></details>';
+  }
+
   function suggestionMarkup(row, budget) {
-    const cooking = row.cookingMinutes ? format(row.cookingMinutes[0])+" 至 "+format(row.cookingMinutes[1])+" 分钟" : "";
-    const price = row.price == null ? "价格待登记" :
-      "按已登记价格约 "+format(row.price)+" 元"+(budget == null ? "" : "，在预算内");
+    const cooking = row.cookingMinutes ? "备餐约 "+format(row.cookingMinutes[0])+" 至 "+format(row.cookingMinutes[1])+" 分钟" : "";
+    const price = row.price != null ? "约 "+format(row.price)+" 元" : budget != null ? "价格待登记" : "";
+    const facts = [cooking, row.equipment, price,
+      row.patternFocus?.length && '符合选菜特点 · '+row.patternFocus.join('、'),
+      row.pantryMatches.length && '已有食材 · '+row.pantryMatches.join('、')].filter(Boolean);
     return '<article class="nm-option" data-nm-option="'+row.id+'"><header><div><h4>'+esc(row.name)+
       '</h4><p>'+format(row.grams)+' 克 · '+measure("kcal",row.nutrients.kcal)+'</p></div>'+
       '<button class="fx-btn fx-primary" type="button" data-nm-use="'+row.id+'">选这道菜</button></header>'+
-      '<div class="nm-coverage" aria-label="预计补充量">'+["protein","carbs","fat"].map(key =>
-        '<span>'+nutrientLabels[key]+' '+measure(key, row.nutrients[key])+'<small>可补差额 '+measure(key,row.covered[key])+
-        '</small></span>').join("")+'</div>'+
-      '<p class="fx-note nm-option-meta">'+[cooking&&"备餐约 "+cooking,row.equipment,price].filter(Boolean).map(esc).join(" · ")+'</p>'+
-      (row.patternFocus?.length ? '<p class="fx-note">符合选菜特点：'+esc(row.patternFocus.join("、"))+'</p>' : "")+
-      (row.pantryMatches.length ? '<p class="fx-note">匹配到现有食材：'+esc(row.pantryMatches.join("、"))+'</p>' : "")+
-      window.ByTimeDietReference.allergenMarkup(row.allergen_info)+
-      '<details class="nm-ingredients"><summary>查看参考食材和价格</summary><p>'+esc(row.ingredients.join("、"))+'</p>'+
-      '<p>营养估算来源：'+esc(row.source)+'</p>'+
+      macroMarkup(row)+
+      (facts.length ? '<ul class="nm-option-meta">'+facts.map(fact=>'<li>'+esc(fact)+'</li>').join('')+'</ul>' : '')+
+      micronutrientsMarkup(row.micronutrients)+
+      window.ByTimeDietReference.allergenMarkup(row.allergen_info,undefined,{collapsible:true})+
+      '<div class="nm-option-tools"><details class="nm-ingredients"><summary>参考食材与价格</summary><p>'+esc(row.ingredients.join("、"))+'</p>'+
+      (Number.isFinite(row.fiber)&&row.fiber>0 ? '<p>建议份量膳食纤维 · '+format(row.fiber)+' 克</p>' : '')+
+      '<p>配方来源 · '+esc(row.source)+'</p>'+
       '<form class="nm-price" data-nm-price="'+row.id+'" novalidate><label class="fx-field"><span>每百克价格（元）</span>'+
       '<input type="number" name="price" min="0" max="1000" step=".01" value="'+esc(row.pricePer100g)+'"></label>'+
       '<button type="submit" class="fx-btn fx-secondary">保存价格</button></form></details>'+
-      '<button class="nm-exclude" type="button" data-nm-dislike="'+row.id+'" aria-label="不喜欢'+esc(row.name)+'">不喜欢这道菜</button></article>';
+      '<button class="nm-exclude" type="button" data-nm-dislike="'+row.id+'" aria-label="不喜欢'+esc(row.name)+'">不喜欢</button></div></article>';
   }
 
   function patternPicker(patterns) {
@@ -103,7 +140,7 @@
   function suggestionsMarkup(data) {
     const filter = data.selected_pattern?.recommendation_mode === 'meal_filter';
     return '<h3>推荐菜品</h3>'+(data.suggestions.length
-      ? '<p class="fx-note">份量按参考配方估算，实际吃了多少可以在保存时调整。'+
+      ? '<p class="fx-note">按剩余能量和三大营养素选菜。百分比为本份菜品的供能占比，份量可调整。'+
         (data.preferences.budget !== null ? '价格待登记的菜品尚未核实预算。' : '')+'</p>'+
         data.suggestions.map(row => suggestionMarkup(row,data.preferences.budget)).join('')
       : '<p class="fx-note" data-nm-empty>'+esc(filter && data.status === 'no_match'

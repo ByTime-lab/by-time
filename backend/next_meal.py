@@ -6,12 +6,13 @@ import math
 from pathlib import Path
 from unicodedata import category, normalize
 
-from . import diet_patterns
+from . import diet_patterns, meal_micronutrients
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
 
 MACROS = ("protein", "carbs", "fat")
 NUTRIENTS = ("kcal", *MACROS)
+MACRO_ENERGY = {"protein": 4, "carbs": 4, "fat": 9}
 TARGET_FIELDS = ("proteinTarget", "carbsTarget", "fatTarget")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meal_macro_targets(
@@ -244,37 +245,59 @@ def _intake(meals, selected):
     }
 
 
-def _best_portion(dish, targets, remaining, unit_price, budget):
-    maximum = min(350, round(dish["yieldGrams"] * 1.25))
+def _macro_shares(amounts):
+    if any(amounts[key] is None for key in MACROS):
+        return None
+    energy = {key: amounts[key] * MACRO_ENERGY[key] for key in MACROS}
+    total = sum(energy.values())
+    return {key: value / total for key, value in energy.items()} if total else None
+
+
+def _share_percentages(shares):
+    return {key: round(value * 100, 1) for key, value in shares.items()} if shares else None
+
+
+def _best_portion(dish, targets, remaining, desired_shares, unit_price, budget):
+    shares = _macro_shares(dish)
+    if not shares or not dish["kcal"]:
+        return None
+    # Reserve especially fat-dense recipes for manual logging or browsing.
+    if shares["fat"] >= .75 and dish["fat"] >= 20:
+        return None
+    maximum = min(250, math.floor(dish["yieldGrams"]), math.floor(100 * remaining["kcal"] / dish["kcal"]))
     if unit_price and budget is not None:
         maximum = min(maximum, math.floor(100 * budget / unit_price))
+    if shares["fat"] >= .55:
+        fat_limit = min(18, targets["fat"] * .25)
+        maximum = min(maximum, math.floor(100 * fat_limit / dish["fat"]))
     if maximum < 60:
         return None
-    if not dish["kcal"]:
-        return None
-    maximum = min(maximum, math.floor(100 * remaining["kcal"] / dish["kcal"]))
-    if maximum < 60:
-        return None
-    portion_choices = {*range(60, maximum + 1, 20), maximum}
+    portions = sorted({*range(60, maximum + 1, 10), maximum})
 
-    # Compare the fraction filled against the scaled remaining targets; stronger
-    # overshoot penalties stop a single macro-rich dish dominating the suggestions.
-    def score(grams):
+    # A modest tolerance accounts for mixed recipes when one daily macro is nearly filled.
+    limits = {key: remaining[key] + min(4, targets[key] * .04) for key in MACROS}
+    balance = 1 - sum(abs(shares[key] - desired_shares[key]) for key in MACROS) / 2
+    before = sum((remaining[key] / targets[key]) ** 2 for key in NUTRIENTS)
+    candidates = []
+    for grams in portions:
         nutrients = {k: round(dish[k] * grams / 100, 2) for k in NUTRIENTS}
+        if any(nutrients[key] > limits[key] for key in MACROS):
+            continue
         covered = {k: round(min(remaining[k], nutrients[k]), 2) for k in NUTRIENTS}
-        gain = sum(covered[k] / max(remaining[k], targets[k] / 8) for k in MACROS)
-        excess = sum(max(0, nutrients[k] - remaining[k]) / targets[k] for k in MACROS)
-        return gain - 2 * excess, grams, nutrients, covered
-
-    rank, grams, nutrients, covered = max(map(score, portion_choices), key=lambda choice: (choice[0], -choice[1]))
-    if rank <= 0:
-        return None
-    return rank, grams, nutrients, covered
+        after = sum(((remaining[key] - covered[key]) / targets[key]) ** 2 for key in NUTRIENTS)
+        excess = sum((nutrients[key] - covered[key]) / targets[key] for key in MACROS)
+        rank = (before - after) * balance ** 2 - excess
+        if rank > 0:
+            candidates.append((rank, grams, nutrients, covered, shares))
+    return max(candidates, key=lambda choice: (choice[0], -choice[1]), default=None)
 
 
-def _suggestions(prefs, targets, remaining, pattern=None):
+def _suggestions(prefs, targets, remaining, pattern=None, meal_name=None):
     disliked = [_key(v) for v in prefs["dislikes"]]
     pantry = [_key(v) for v in prefs["pantry"]]
+    balanced_pattern = diet_patterns.select("balanced")
+    target_shares, remaining_shares = _macro_shares(targets), _macro_shares(remaining)
+    desired_shares = {key: .8 * remaining_shares[key] + .2 * target_shares[key] for key in MACROS}
     options = []
     for dish in _recipes():
         ingredients = dish["ingredients"]
@@ -289,16 +312,26 @@ def _suggestions(prefs, targets, remaining, pattern=None):
         if prefs["equipment"] and (not cooking or (cooking[2] and cooking[2] not in prefs["equipment"])):
             continue
         unit_price = prefs["prices"].get(str(dish["id"]))
-        choice = _best_portion(dish, targets, remaining, unit_price, prefs["budget"])
+        choice = _best_portion(dish, targets, remaining, desired_shares, unit_price, prefs["budget"])
         if not choice:
             continue
-        rank, grams, nutrients, covered = choice
+        rank, grams, nutrients, covered, shares = choice
+        portion_ingredients = [
+            {"fdcId": raw["fdcId"], "name": raw["name"], "grams": raw["grams"] * grams / dish["yieldGrams"]}
+            for raw in ingredients
+        ]
+        # These food-quality signals only compare portions already within the macro limits.
+        food_group_match = bool(diet_patterns.recipe_focus(balanced_pattern, dish))
+        fiber = round(dish["fiber"] * grams / 100, 1)
+        rank *= (1 + .05 * meal_micronutrients.variety_score(portion_ingredients)
+                 + .03 * min(1, fiber / 6) + .03 * food_group_match)
         available = [raw["name"] for raw in ingredients if _matches(pantry, raw["keys"])]
-        rank += .35 * len(available) / len(ingredients)
-        rank += min(.24, .08 * len(pattern_focus))
+        rank += .06 * len(available) / len(ingredients)
+        rank += min(.06, .02 * len(pattern_focus))
         price = round(unit_price * grams / 100, 2) if unit_price is not None else None
         candidate = dict(
             id=dish["id"], name=dish["name"], grams=grams, nutrients=nutrients, covered=covered,
+            macroShares=_share_percentages(shares), fiber=fiber,
             ingredients=[raw["name"] for raw in ingredients], pantryMatches=available,
             cookingMinutes=list(cooking[:2]) if cooking else None,
             equipment=EQUIPMENT.get(cooking[2]) if cooking else None,
@@ -306,8 +339,12 @@ def _suggestions(prefs, targets, remaining, pattern=None):
             allergen_info=dish["allergen_info"], patternFocus=pattern_focus,
         )
         price_unknown = prefs["budget"] is not None and unit_price is None
-        options.append((price_unknown, -rank, dish["id"], candidate))
-    return [candidate for _, _, _, candidate in sorted(options)[:5]]
+        snack_at_main_meal = meal_name in {"午餐", "晚餐"} and dish["category"] == "中式点心"
+        options.append((price_unknown, snack_at_main_meal, -rank, dish["id"], candidate, portion_ingredients))
+    return [
+        {**candidate, "micronutrients": meal_micronutrients.options(ingredients)}
+        for _, _, _, _, candidate, ingredients in sorted(options)[:5]
+    ]
 
 
 def recommend(db, uid, selected, meals, pattern_id=None):
@@ -317,6 +354,9 @@ def recommend(db, uid, selected, meals, pattern_id=None):
     intake = _intake(meals, selected)
     remaining = {k: None if target is None else round(max(0, target - intake["totals"][k]), 2)
                  for k, target in targets.items()}
+    slots = {meal["name"] for meal in meals if meal["date"] == selected}
+    meal_name = ("加餐" if "晚餐" in slots else "晚餐" if {"午餐", "中餐", "早午餐"} & slots
+                 else "午餐" if {"早餐", "早饭"} & slots else "早餐")
     completed = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid, selected)).fetchone()
     status = "ready"
     suggestions = []
@@ -328,13 +368,11 @@ def recommend(db, uid, selected, meals, pattern_id=None):
         status = "target_reached"
     else:
         recipe_filter = pattern if pattern and pattern["recommendation_mode"] == "meal_filter" else None
-        suggestions = _suggestions(prefs, targets, remaining, recipe_filter)
+        suggestions = _suggestions(prefs, targets, remaining, recipe_filter, meal_name)
         if not suggestions:
             status = "no_match"
-    slots = {meal["name"] for meal in meals if meal["date"] == selected}
-    meal_name = ("加餐" if "晚餐" in slots else "晚餐" if {"午餐", "中餐", "早午餐"} & slots
-                 else "午餐" if {"早餐", "早饭"} & slots else "早餐")
     return dict(date=selected, targets=targets, intake=intake, remaining=remaining,
+                targetShares=_share_percentages(_macro_shares(targets)),
                 preferences=prefs, equipmentOptions=EQUIPMENT, suggestions=suggestions,
                 status=status, mealName=meal_name, selected_pattern=None if pattern is None else {
                     key: pattern[key] for key in ("id", "title", "recommendation_mode")
