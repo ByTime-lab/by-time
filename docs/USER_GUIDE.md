@@ -12,7 +12,9 @@ By Time 的中文界面名为「步时」。这是供成年人在本机使用的
 ./scripts/build-desktop.ps1 -InstallDependencies
 ```
 
-打包结果在 `.cache/desktop-release/ByTime/`。依赖已安装时，也可以运行 `./scripts/desktop.ps1` 直接打开源码版，或用 `./scripts/build-desktop.ps1` 重新打包。项目位于 D 盘时，打包缓存、桌面 WebView2 配置和服务临时文件都在 D 盘。桌面版支持 `--data-dir`、`--db` 与 `--cache-dir` 来选用其他本机路径。首次在另一台电脑试用时，先用新档案检查启动、记餐、选择视频和导出文件。
+首次打包默认安装到 `.cache/desktop-release/ByTime/`。后续用 `./scripts/update-desktop.ps1 -SourceRef refs/heads/main` 更新已安装的桌面版。在运行前，先在托盘退出旧版、拉取相应提交。脚本先用独立临时档案验证新包，并核对新旧提交在 GitHub 上可回溯，再安装新版并清理被替换的旧程序目录。包里的 `version.json` 记录安装的提交和文件校验值。首次接管没有 `version.json` 的旧包时，要传入已核实的完整旧版提交 `-PreviousLegacyCommit`。如果用 Git 标签做版本记录，给 `-SourceRef` 传 `refs/tags/<标签名>`。
+
+依赖已安装时，可运行 `./scripts/desktop.ps1` 直接打开源码版。`./scripts/build-desktop.ps1` 在已有桌面包时会把构建结果放到独立预览目录。项目位于 D 盘时，打包缓存、桌面 WebView2 配置和服务临时文件都在 D 盘。桌面版支持 `--data-dir`、`--db` 与 `--cache-dir` 来选用其他本机路径。首次在另一台电脑试用时，先用新档案检查启动、记餐、选择视频和导出文件。
 
 浏览器版使用 Python 标准库。在项目目录运行以下命令，启动本机服务并打开步时专用的 Chrome 或 Edge 窗口。
 

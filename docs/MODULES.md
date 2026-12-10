@@ -1,0 +1,31 @@
+# 模块与接口
+
+| 仓库 | 职责 |
+| --- | --- |
+| [by-time](https://github.com/ByTime-lab/by-time)（公开） | Windows 桌面端、页面、日记、用户授权、营养计算、训练计划采纳和本机数据。 |
+| [nutrition-data](https://github.com/ByTime-lab/nutrition-data)（公开） | 食材每百克参考值、菜品与配比、来源、过敏原和资料展示。 |
+| [recognition](https://github.com/ByTime-lab/recognition)（私有） | 饮食照片与训练视频输出契约、合成样例及离线评测。当前应用内的识别接入仍由主仓库交付。 |
+| [training-recommender](https://github.com/ByTime-lab/training-recommender)（私有） | 训练计划排序算法、模型实验和评测，通过本机服务向主应用提供候选建议。 |
+
+### 营养资料
+
+主应用使用 `data/nutrition_reference_source.json` 固定的食材和菜品快照。该文件记录上游提交和各数据文件的校验和。运行时直接读取本地数据。
+
+更新资料时先在营养仓库核对来源和参考值，再用 `python scripts/sync_nutrition_reference.py --commit <完整提交编号>` 更新主仓库。可以用 `python scripts/sync_nutrition_reference.py --verify` 离线校验快照。食材和菜品编号由资料库维护，主应用同时兼容已有本地编号。改动已使用的编号或营养数值时，先处理旧记录和新条目的迁移。
+
+### 饮食照片与训练视频
+
+- **饮食照片**由应用在用户核对接收方并逐次授权后发送给已配置的图像服务。模型输出菜名 `name`、克数估算 `grams`、可选区间 `minGrams`、`maxGrams` 和食材 `ingredients`。应用负责匹配 `foodId`。用户可以编辑分量和食材比例 `ratio`，也可以手动选择未匹配的食材。最终热量和营养素由应用按已确认的分量和参考值计算，再写入当日饮食。
+- **深蹲视频**在应用内本机分析，草稿包含识别 `status` 和以秒计的逐次 `reps`。用户可修改次数及下蹲、停顿、起身节奏。`/api/training-video/confirm` 保存已核对的数据以及主应用动作库的 `exerciseId`。健身照片继续通过独立的本机相册管理。
+
+识别仓库在 `contracts/` 中记录 `food-draft-v1.schema.json`、`squat-draft-v1.schema.json` 和 `squat-confirm-v1.schema.json`。使用 `python -m unittest discover -s tests -v` 在该仓库核对合成样例。主应用可独立构建和运行，识别不可用时可手动完成记录。个人图片、视频、识别密钥和私人记录留在各自授予使用范围内，均不进入 Git。
+
+### 个性化训练推荐
+
+设置 `BYTIME_TRAINING_ENGINE_PORT` 后，主应用经用户确认向该端口的 `127.0.0.1` 发送 `POST /v1/recommend`。第一版摘要包含 `schemaVersion: 1`、`goals`、`candidates` 及 `signals`。其中训练及恢复信号是近期已记录的组数、负重、力量变化、主观感受、睡眠、能量达成率、静息心率和呼吸频率。缺少的信号使用 `null`。候选 `candidate` 是当前请求内的序号，关联主应用的 `exerciseId`。
+
+推荐服务返回 `goalId`、`goalReason` 以及由候选序号、建议组数与理由组成的 `choices`。主应用校验目标和候选归属，验证建议组数，用户确认后再采纳进计划。服务未配置或不可用时可继续使用本地训练草案。训练推荐的公开数据实验、模型权重和算法实现由独立私有仓库维护。
+
+### 合并前验证
+
+发往主仓库 `main` 的拉取请求运行 Windows 核心回归。测试覆盖离线营养快照、临时数据库、饮食照片识别与确认，以及深蹲计次、节奏和记录校验。饮食照片使用本机模拟服务。深蹲算法用合成姿态核对次数和节奏，浏览器用合成画面检查缺少人体时的反馈。运行所需命令与样例都在主仓库。

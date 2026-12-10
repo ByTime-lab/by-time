@@ -1,24 +1,31 @@
 [CmdletBinding()]
-param([switch] $InstallDependencies)
+param(
+    [switch] $InstallDependencies,
+    [switch] $StageOnly
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cacheRoot = Join-Path $root '.cache'
 $buildRoot = Join-Path $cacheRoot 'desktop-build'
 $releaseRoot = Join-Path $cacheRoot 'desktop-release'
-$release = Join-Path $releaseRoot 'ByTime'
-$temporary = Join-Path $buildRoot 'tmp'
+$installed = Join-Path $releaseRoot 'ByTime'
+$stages = Join-Path $buildRoot 'stages'
+$stage = Join-Path $stages ([Guid]::NewGuid().ToString('N'))
+$dist = Join-Path $stage 'dist'
+$release = Join-Path $dist 'ByTime'
+$temporary = Join-Path $stage 'tmp'
 
-foreach ($path in @($cacheRoot, $buildRoot, $releaseRoot, $temporary)) {
+foreach ($path in @($cacheRoot, $buildRoot, $releaseRoot, $stages, $stage, $dist, $temporary)) {
     $directory = New-Item -ItemType Directory -Path $path -Force
     if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "构建目录不能是链接或挂载点。$path"
     }
 }
-if (Test-Path -LiteralPath $release) {
-    $existingRelease = Get-Item -LiteralPath $release -Force
+if (Test-Path -LiteralPath $installed) {
+    $existingRelease = Get-Item -LiteralPath $installed -Force
     if ($existingRelease.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw "打包目录不能是链接或挂载点。$release"
+        throw "打包目录不能是链接或挂载点。$installed"
     }
 }
 
@@ -46,12 +53,12 @@ try {
     }
     if ($InstallDependencies) {
         & $python.Source @prefix -m pip install -r requirements-desktop.txt
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($LASTEXITCODE -ne 0) { throw '桌面依赖安装失败。' }
     }
     $options = @(
-        '--noconfirm', '--onedir', '--windowed', '--name', 'ByTime',
-        '--distpath', $releaseRoot, '--workpath', (Join-Path $buildRoot 'work'),
-        '--specpath', $buildRoot,
+        '--onedir', '--windowed', '--name', 'ByTime',
+        '--distpath', $dist, '--workpath', (Join-Path $stage 'work'),
+        '--specpath', $stage,
         '--icon', (Join-Path $root 'frontend/brand.ico'),
         '--add-data', ((Join-Path $root 'frontend') + ':frontend'),
         '--add-data', ((Join-Path $root 'data') + ':data'),
@@ -60,7 +67,16 @@ try {
         (Join-Path $root 'desktop.py')
     )
     & $python.Source @prefix -m PyInstaller @options
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE -ne 0) { throw 'Windows 桌面打包失败。' }
+    if (!(Test-Path -LiteralPath (Join-Path $release 'ByTime.exe') -PathType Leaf)) {
+        throw '打包完成后未找到步时程序。'
+    }
+    if (!$StageOnly -and !(Test-Path -LiteralPath $installed)) {
+        Move-Item -LiteralPath $release -Destination $installed
+        $release = $installed
+    } elseif (!$StageOnly) {
+        Write-Warning '已有桌面包。新版已在临时目录生成，可用 update-desktop.ps1 完成验证和替换。'
+    }
     Write-Output (Join-Path $release 'ByTime.exe')
 } finally {
     foreach ($key in $buildEnv.Keys) {

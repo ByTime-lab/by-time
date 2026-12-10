@@ -26,4 +26,4 @@
 - 可按日、周、年制作分享卡，选择展示内容。支持按日期导出训练和饮食文本，也可一次打包已保存的饮食照片。
 - 饮食照片和健身照片可按日期打包或生成拼图。健身相册保存在本机，可一键按日期播放变化，生成的拼图和压缩包可下载到本机。
 
-功能操作与 Windows 桌面版启动见[使用指南](docs/USER_GUIDE.md)。[协作指南](docs/COLLABORATION.md) · [测试报告](docs/TEST_REPORT.md)
+功能操作与 Windows 桌面版启动见[使用指南](docs/USER_GUIDE.md)。[协作指南](docs/COLLABORATION.md) · [模块与接口](docs/MODULES.md) · [测试报告](docs/TEST_REPORT.md)

@@ -40,7 +40,7 @@ git pull --ff-only origin main
 
 更新后停止正在运行的本机步时服务，从同一个目录重新启动，再刷新页面。用 `python server.py` 或 `./scripts/start.ps1` 在终端运行时，按 Ctrl+C 停止后即可重新启动。浏览器使用 `127.0.0.1` 上的服务，后台进程仍在运行时，重新打开标签页会继续访问该进程。
 
-用源码桌面入口开发时，在托盘选择「退出步时」，拉取后重新运行 `./scripts/desktop.ps1`。已打包的桌面版也可以按需更新。从最新提交重新运行 `./scripts/build-desktop.ps1` 即可得到新版目录包。用户数据和缓存使用原来配置的目录，便携版换目录前可通过 `--data-dir` 继续指定原数据所在的位置。
+用源码桌面入口开发时，在托盘选择「退出步时」，拉取后重新运行 `./scripts/desktop.ps1`。预览包可用 `./scripts/build-desktop.ps1 -StageOnly` 单独打包，脚本会输出新程序的路径。更新正式本机包时，先将源码推到 GitHub，再在 Windows 上运行 `./scripts/update-desktop.ps1 -SourceRef refs/heads/main`。待审核分支和版本标签也可传完整 Git 引用。更新脚本会检查当前提交、用独立临时档案验证新版，并在旧版可追溯时替换 `.cache/desktop-release/ByTime` 下的程序。用户数据和缓存使用原来配置的目录，便携版换目录前可通过 `--data-dir` 继续指定原数据所在的位置。
 
 ## 同步与回退
 
