@@ -41,3 +41,7 @@ jobs:
         run: node tests/browser_coach_loop.mjs
       - name: 检查训练与分析页的全身热图
         run: node tests/browser_body_heatmap.mjs
+      - name: 检查下一餐营养构成与餐食确认
+        run: node tests/browser_next_meal.mjs
+      - name: 检查餐食日历与按日详情
+        run: node tests/browser_food_calendar.mjs

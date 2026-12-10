@@ -32,6 +32,8 @@ class MealsAndPhotos(unittest.TestCase):
             def log_message(self,*args):pass
         handler=partial(QuietHandler,store=store,cache_dir=self.cache)
         self.server=resources.enter_context(ThreadingHTTPServer(("127.0.0.1",0),handler))
+        # Join request handlers before Windows tries to remove the test database.
+        self.server.daemon_threads=False
         thread=Thread(target=self.server.serve_forever,kwargs={"poll_interval":.05},daemon=True)
         thread.start()
         resources.callback(thread.join,2)

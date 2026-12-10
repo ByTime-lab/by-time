@@ -162,6 +162,13 @@ try {
       saved: JSON.stringify(saved.settings) === JSON.stringify(after.settings)};
   })()`);
   assert.deepEqual(planner, {parts: ['chest'], role: '主项', saved: true});
+  const mealReference = await evaluate(`(async () => {
+    const reply = await fetch('/api/next-meal?mode=personal');
+    if (!reply.ok) throw new Error(await reply.text());
+    const {suggestions} = await reply.json();
+    return suggestions.find(dish => dish.macroShares && dish.micronutrients?.sources.length)?.micronutrients.sources[0];
+  })()`);
+  assert.match(mealReference?.nutrients[0]?.sourceUrl ?? '', /^https:\/\/fdc\.nal\.usda\.gov\/food-details\//);
   await evaluate(`document.querySelector('[data-action="next-meal"]').click()`);
   await waitFor(() => evaluate(`!!document.querySelector('dialog [data-nm-reference]')`), '桌面窗口没有加载下一餐模式。');
   await evaluate(`document.querySelector('dialog [data-nm-reference]').click()`);

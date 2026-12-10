@@ -26,8 +26,37 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
 
   const suggested = () => js('Array.from(document.querySelectorAll("[data-nm-option]"),card=>card.dataset.nmOption)');
   const baseline = await suggested();
+  const baselineData = await api('next-meal');
   const pattern = 'dialog [data-nm-pattern]';
-  assert.ok(await js('document.querySelector("dialog [data-diet-allergens]")?.textContent.includes("过敏原信息待确认")'));
+  assert.match(await js('document.querySelector(".nm-target-shares")?.textContent'),/档案目标供能占比.*蛋白质 .*%/);
+  const firstCard = 'dialog [data-nm-option="'+baseline[0]+'"]';
+  assert.deepEqual(await js(`Array.from(document.querySelectorAll('${firstCard} .nm-coverage dd strong'),cell=>cell.textContent)`),
+    ['protein','carbs','fat'].map(key=>baselineData.suggestions[0].nutrients[key].toLocaleString('zh-CN',{maximumFractionDigits:1})+' 克'));
+  assert.deepEqual(await js(`Array.from(document.querySelectorAll('${firstCard} .nm-coverage dd small'),cell=>cell.textContent)`),
+    ['protein','carbs','fat'].map(key=>baselineData.suggestions[0].macroShares[key].toLocaleString('zh-CN',{maximumFractionDigits:1})+'%'));
+  assert.equal(await js(`document.querySelector('${firstCard}').textContent.includes('可补差额')`),false);
+  const allergy = firstCard+' [data-diet-allergens]';
+  assert.match(await js(`document.querySelector('${allergy} summary').innerText`),/过敏原信息待确认/);
+  assert.equal(await js(`document.querySelector('${allergy}').open`),false);
+  await click(allergy+' summary');
+  assert.match(await js(`document.querySelector('${allergy} p').innerText`),/交叉接触.*包装配料表/);
+  await click(allergy+' summary');
+  const withMicros = baselineData.suggestions.find(dish=>dish.micronutrients.sources.length);
+  assert.ok(withMicros,'缺少有食材营养参考的候选菜');
+  const cardWithMicros = 'dialog [data-nm-option="'+withMicros.id+'"]';
+  const micros = cardWithMicros+' .nm-micros';
+  assert.ok(await js(`document.querySelector('${micros} summary').innerText.includes(${JSON.stringify(withMicros.micronutrients.sources[0].name)})`));
+  await js(`document.querySelector('${cardWithMicros}').scrollIntoView({block:'start'})`);
+  await shot('next-meal-candidate-mobile');
+  await view(1280,900);
+  await js(`document.querySelector('${cardWithMicros}').scrollIntoView({block:'start'})`);
+  await shot('next-meal-candidate-desktop');
+  await view(420,850);
+  await click(micros+' summary');
+  assert.match(await js(`document.querySelector('${micros} p').innerText`),/按建议份量估算已匹配食材/);
+  assert.equal(await js(`document.querySelector('${micros} .nm-micro-sources a').getAttribute('href')`),
+    withMicros.micronutrients.sources[0].nutrients[0].sourceUrl);
+  await language('下一餐卡片与食材营养详情');
   await fill(pattern,'ketogenic');
   await wait(() => js('document.querySelector("#nm-pattern-status")?.textContent.includes("仅供学习")'),'生酮膳食未标为仅供学习');
   assert.deepEqual(await suggested(),baseline,'仅供学习的饮食模式改变了菜品推荐');

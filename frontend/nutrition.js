@@ -44,6 +44,9 @@
   function labelsFor(meals){
     return [...new Set(meals.flatMap(m=>{const names=dishes(m);return names.length?names:['待补菜名']}))];
   }
+  function previewDishes(foods,limit){
+    return foods.slice(0,limit).map(name=>'<span>'+html(name)+'</span>').join('');
+  }
   function selectDate(ctx,value){
     if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(epoch(value))||iso(epoch(value))!==value)return;
     const selected=mins(value,todayOf(ctx));
@@ -79,26 +82,34 @@
     const m=p.month,today=ctx.state.today,mon=first(m),n=num(last(m)),offset=(new Date(epoch(mon)).getUTCDay()+6)%7;
     const yrMonths=new Set([...meals.keys()].map(monthOf));yrMonths.add(m);yrMonths.add(monthOf(today));
     const opts=[...yrMonths].sort().reverse().map(v=>'<option value="'+v+'"'+(m===v?' selected':'')+'>'+monthLabel(v)+'</option>').join('');
-    let cells='<span class="nut-blank"></span>'.repeat(offset);
+    let cells='<span aria-hidden="true"></span>'.repeat(offset);
     const weekStart=shift(p.selected,-(new Date(epoch(p.selected)).getUTCDay()+6)%7);
     const weekEnd=shift(weekStart,6);
     const dayCards=[];
     for(let i=1;i<=n;i++){
       const date=shift(mon,i-1),d=gets(date),list=meals.get(date)||[],future=date>today;
       const foods=labelsFor(list);
-      const s=knownStatus(d.status),summary=foods.join('、')||'暂无餐食';
-      const lab=sm(date)+(date===today?'，今天':'')+'，'+(future?'未来日期':statusLabel(d))+'，'+summary;
-      const foodRows=foods.slice(0,3).map(v=>'<span>'+html(v)+'</span>').join('');
-      const extra=foods.length>3?'<small>另有 '+(foods.length-3)+' 道</small>':'';
-      const active=p.selected===date;
-      cells+='<button class="nut-cell'+(list.length?' nut-cell-filled':'')+'" type="button" data-n-day="'+date+'" aria-label="'+html(lab)+'" aria-pressed="'+active+'"'+(future?' disabled':'')+'><span class="nut-day-no">'+i+(date===today?'<em>今天</em>':'')+(list.length?dot(s):'')+'</span><span class="nut-cell-info">'+foodRows+extra+'</span></button>';
+      const s=knownStatus(d.status),active=p.selected===date,isToday=date===today;
+      const lab=sm(date)+(isToday?'，今天':'')+'，'+(future?'未来日期':statusLabel(d))+'，'+(foods.join('、')||'暂无餐食');
+      const label=html(lab),title=foods.length?' title="'+label+'"':'';
+      const dateBadge=isToday?' aria-current="date"':'';
+      const monthMore=foods.length>2?'<small class="nut-cell-more" aria-hidden="true">＋'+fmt(foods.length-2)+'</small>':'';
+      cells+='<button class="nut-cell'+(list.length?' nut-cell-filled':'')+'" type="button" data-n-day="'+date+
+        '" aria-label="'+label+'" aria-pressed="'+active+'"'+dateBadge+title+(future?' disabled':'')+
+        '><span class="nut-day-no"><b>'+i+'</b>'+monthMore+(list.length?dot(s):'')+'</span>'+
+        (foods.length?'<span class="nut-cell-info">'+previewDishes(foods,2)+'</span>':'')+'</button>';
       if(date>=weekStart&&date<=weekEnd&&!future&&(list.length||active)){
-        dayCards.push('<button type="button" data-n-week-day="'+date+'" class="nut-week-day" aria-pressed="'+active+'"><span class="nut-week-label"><b>'+sm(date)+'</b>'+(list.length?dot(s):'')+(active?'<small>已选</small>':'')+'</span><span class="nut-week-dishes">'+(foodRows||'<span>暂无餐食</span>')+extra+'</span></button>');
+        const weekMore=foods.length>3?'<small aria-hidden="true">＋'+fmt(foods.length-3)+' 道</small>':'';
+        dayCards.push('<button type="button" data-n-week-day="'+date+'" class="nut-week-day" aria-label="'+label+
+          '" aria-pressed="'+active+'"'+dateBadge+title+'><span class="nut-week-label"><b>'+sm(date)+'</b>'+
+          (list.length?dot(s):'')+(active?'<small>已选</small>':'')+'</span><span class="nut-week-dishes">'+
+          (previewDishes(foods,3)||'<span>暂无餐食</span>')+weekMore+'</span></button>');
       }
     }
     return '<section class="fx-card nut-calendar"><header class="nut-card-header"><h2>餐食日历</h2><button type="button" class="nut-small" data-n-today>回到今天</button></header>'
       +'<div class="nut-month"><label><span class="nut-sr">选择记录月份</span><select data-n-month>'+opts+'</select></label><div><button type="button" aria-label="上一月" data-n-shift="-1"'+(m<='1900-01'?' disabled':'')+'>‹</button><button type="button" aria-label="下一月" data-n-shift="1"'+(m>=monthOf(today)?' disabled':'')+'>›</button></div></div>'
-      +'<div class="nut-grid nut-week" aria-hidden="true">'+[...'一二三四五六日'].map(v=>'<span>周'+v+'</span>').join('')+'</div><div class="nut-grid">'+cells+'</div>'
+      +'<div class="nut-grid nut-week" aria-hidden="true">'+[...'一二三四五六日'].map(v=>'<span>周'+v+'</span>').join('')+'</div><div class="nut-grid nut-month-grid">'+cells+'</div>'
+      +'<div class="nut-calendar-legend" role="group" aria-label="日历摄入状态">'+['below','within','above','partial'].map(s=>'<span>'+dot(s)+(s==='partial'?'未判定':names[s])+'</span>').join('')+'</div>'
       +'<div class="nut-week-menu"><h3>'+sm(weekStart)+'至'+sm(mins(weekEnd,today))+' 的菜品</h3><div class="nut-week-grid">'+dayCards.join('')+'</div></div></section>';
   }
   function links(d,ctx){
@@ -191,7 +202,7 @@
       const b=e.target.closest('button');if(!b||b.disabled)return;
       if(b.dataset.fx){window.ByTimeFeatures.open(b.dataset.fx,{...ctx,entryDate:p.selected},Number(b.dataset.mid));return}
       if(b.hasAttribute('data-n-today')){setDay(today);return}
-      if(b.dataset.nDay){setDay(b.dataset.nDay);if(!matchMedia('(max-width: 680px)').matches)jumpToDetails();return}
+      if(b.dataset.nDay){setDay(b.dataset.nDay);if(!matchMedia('(max-width: 600px)').matches)jumpToDetails();return}
       if(b.dataset.nWeekDay){setDay(b.dataset.nWeekDay);jumpToDetails();return}
       if(b.dataset.nPoint){setDay(b.dataset.nPoint,true);jumpToDetails();return}
       if(b.dataset.nShift){setMonth(nextMonth(p.month,Number(b.dataset.nShift)));return}

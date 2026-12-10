@@ -106,6 +106,74 @@ class NextMealTests(unittest.TestCase):
             options = self.suggest()["suggestions"]
             self.assertEqual([r["name"] for r in options], ["拍黄瓜"])
 
+    def test_high_fat_recipe_is_available_to_record_but_unsuitable_for_suggestion(self):
+        fatty_dish, mixed_dish = self.recipes[17], self.recipes[5]
+        targets = {"kcal": 2800, "protein": 180, "carbs": 320, "fat": 80}
+        # Fat is still below target, but the remaining meal should not be built around it.
+        remaining = {"kcal": 1150, "protein": 75, "carbs": 110, "fat": 77}
+        prefs = next_meal.preferences(self.db, 2)
+        with patch.object(next_meal, "_recipes", return_value=[fatty_dish, mixed_dish]):
+            options = next_meal._suggestions(prefs, targets, remaining)
+        self.assertEqual([row["name"] for row in options], ["青椒炒牛肉"])
+        self.assertLessEqual(options[0]["grams"], 250)
+
+        saved = self.store.write(self.db, 2, "meals", "POST", None, {
+            "date": self.today, "name": "晚餐", "dishes": [
+                {"name": fatty_dish["name"], "referenceDishId": fatty_dish["id"], "portionGrams": 75},
+            ],
+        })
+        self.assertEqual(self.store.records(self.db, 2, "meals")[0]["id"], saved["id"])
+
+    def test_ratio_fit_changes_recipe_order_and_portion_guards_keep_small_gaps(self):
+        targets = {"kcal": 2000, "protein": 100, "carbs": 250, "fat": 65}
+        prefs = next_meal.preferences(self.db, 2)
+        template = {**self.recipes[5], "kcal": 150, "yieldGrams": 200}
+        carb_base = {**template, "id": 101, "name": "主食样例", "protein": 2, "carbs": 34, "fat": 1}
+        protein_base = {**template, "id": 102, "name": "蛋白菜样例", "protein": 23, "carbs": 12, "fat": 1}
+        with patch.object(next_meal, "_recipes", return_value=[carb_base, protein_base]):
+            carbs_low = next_meal._suggestions(prefs, targets, {"kcal": 700, "protein": 55, "carbs": 15, "fat": 2})
+            protein_low = next_meal._suggestions(prefs, targets, {"kcal": 700, "protein": 8, "carbs": 115, "fat": 2})
+            fraction_fit = next_meal._suggestions(prefs, targets, {"kcal": 135, "protein": 18, "carbs": 20, "fat": 0})
+        self.assertEqual(carbs_low[0]["id"], 102)
+        self.assertEqual(protein_low[0]["id"], 101)
+        self.assertGreater(carbs_low[0]["macroShares"]["protein"], 50)
+        self.assertGreater(protein_low[0]["macroShares"]["carbs"], 85)
+        self.assertTrue(fraction_fit)
+        for row in fraction_fit:
+            self.assertLessEqual(row["nutrients"]["kcal"], 135)
+            self.assertLessEqual(row["nutrients"]["fat"], 2.6)
+            self.assertEqual(row["covered"]["fat"], 0)
+
+    def test_dinner_keeps_suitable_dishes_ahead_of_snacks(self):
+        targets = {"kcal": 2800, "protein": 180, "carbs": 320, "fat": 80}
+        remaining = {"kcal": 1150, "protein": 75, "carbs": 110, "fat": 77}
+        prefs = next_meal.preferences(self.db, 2)
+        template = self.recipes[5]
+        snack = {**template, "id": template["id"] - 1, "name": "点心样例", "category": "中式点心"}
+        with patch.object(next_meal, "_recipes", return_value=[snack, template]):
+            self.assertEqual(next_meal._suggestions(prefs, targets, remaining, meal_name="晚餐")[0]["id"], template["id"])
+            self.assertEqual(next_meal._suggestions(prefs, targets, remaining, meal_name="加餐")[0]["id"], snack["id"])
+
+    def test_micronutrient_helper_receives_ingredients_scaled_to_the_chosen_portion(self):
+        dish = self.recipes[5]
+        targets = {"kcal": 2000, "protein": 100, "carbs": 250, "fat": 65}
+        remaining = {**targets, "kcal": 170}
+        prefs = next_meal.preferences(self.db, 2)
+        micro_preview = {"sources": [{"name": "样例", "nutrients": []}]}
+        with (patch.object(next_meal, "_recipes", return_value=[dish]),
+              patch.object(next_meal.meal_micronutrients, "variety_score", return_value=0) as score,
+              patch.object(next_meal.meal_micronutrients, "options", return_value=micro_preview) as preview):
+            option, = next_meal._suggestions(prefs, targets, remaining)
+
+        self.assertLess(option["grams"], dish["yieldGrams"])
+        self.assertEqual(option["micronutrients"], micro_preview)
+        selected_ingredients, = preview.call_args.args
+        self.assertEqual(score.call_args.args, (selected_ingredients,))
+        for selected, reference in zip(selected_ingredients, dish["ingredients"], strict=True):
+            self.assertEqual(selected["name"], reference["name"])
+            self.assertEqual(selected["fdcId"], reference["fdcId"])
+            self.assertAlmostEqual(selected["grams"], reference["grams"] * option["grams"] / dish["yieldGrams"])
+
     def test_invalid_preferences_and_sources_leave_data_intact(self):
         baseline = next_meal.save_preferences(self.db, 2, {"dislikes": ["番茄"]})
         for invalid in ({"dislikes": "番茄"}, {"budget": True}, {"maxMinutes": "7"}, {"equipment": ["unknown"]},

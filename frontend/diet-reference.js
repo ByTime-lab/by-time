@@ -6,14 +6,16 @@
   const lines = value => Array.isArray(value) ? value.join('、') : value;
   const modeLabel = mode => mode === 'meal_filter' ? '可用于下一餐选菜' : '仅供学习';
 
-  function allergenMarkup(info, unknownNote) {
+  function allergenMarkup(info, unknownNote, {collapsible=false}={}) {
     if (!info && !unknownNote) return '';
-    const contains = info?.contains?.length ? `<p><b>已列食材含有</b> ${esc(lines(info.contains))}</p>` : '';
-    const possible = info?.possible?.length ? `<p><b>可能含有</b> ${esc(lines(info.possible))}</p>` : '';
-    const uncertain = info?.unknown || !info || (!contains && !possible);
-    const status = uncertain ? '<p><b>过敏原信息待确认</b></p>' : '';
+    const flags = [];
+    if (info?.contains?.length) flags.push(`<b>已列食材含有</b> ${esc(lines(info.contains))}`);
+    if (info?.possible?.length) flags.push(`<b>可能含有</b> ${esc(lines(info.possible))}`);
+    if (info?.unknown || !flags.length) flags.push('<b>过敏原信息待确认</b>');
     const note = info?.note || unknownNote || '请核对实际配料、包装标示及共用器具。';
-    return `<div class="diet-allergens" data-diet-allergens>${contains}${possible}${status}<p>${esc(note)}</p></div>`;
+    if (collapsible) return '<details class="diet-allergens" data-diet-allergens><summary>'
+      + flags.map(flag => '<span>'+flag+'</span>').join('')+'</summary><p>'+esc(note)+'</p></details>';
+    return `<div class="diet-allergens" data-diet-allergens>${flags.map(flag => '<p>'+flag+'</p>').join('')}<p>${esc(note)}</p></div>`;
   }
 
   function sourceMarkup({source_label: label, source_url: url}) {
