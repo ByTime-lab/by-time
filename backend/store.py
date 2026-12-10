@@ -11,6 +11,7 @@ from .catalog_reference import MAX_FOOD_ID, load_reference_foods
 from .dish_reference import dish_name_key, load_dish_references
 from .formulas import NUTRIENTS, ingredient_ratio_total, ingredient_weights, meal_totals, number, training_stats
 from .planning import GOALS
+from . import fitnessmedia
 from . import journal
 from . import mealmedia
 from . import next_meal
@@ -305,7 +306,7 @@ class Store:
         self.path.parent.mkdir(parents=True,exist_ok=True)
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+performance.SCHEMA+next_meal.SCHEMA)
+            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA+next_meal.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")

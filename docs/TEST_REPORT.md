@@ -50,6 +50,7 @@
 - `node tests/browser_v2.mjs` 验证首页快捷添加、双模式与浏览草案零写入、七个标准目标及鼠标和触摸拖动、键盘排序、动作库、复盘摘要与发送确认、饮食日历、三种颜色、未记完状态和历史目标。
 - `node tests/browser_food_calendar.mjs` 验证菜名可见、缺少营养估算、历史日期跨页联动和手机布局。
 - `node tests/browser_meal_photos.mjs` 验证照片首次授权、仅预览、本机归档和删除。
+- `node tests/browser_local_photos.mjs` 对照本机相册中的样例验证日期筛选、压缩包、拼图、自动对比播放和本机网络边界。
 - `node tests/browser_share.mjs` 验证日周年度、内容选择、真实图片和中文文本下载。
 - `node tests/browser_foodvision.mjs` 验证发送确认、资料库优先匹配、未知食材手动选择、可编辑食材比例、每百克参考值、后端计算和首页刷新，使用本机协议模拟服务。
 - `node tests/browser_home_widgets.mjs` 验证动作与体征、菜品未匹配、首页直达补填、红烧牛肉按克数计算、同名来源选择、食材覆盖配方和窄屏布局。

@@ -246,7 +246,8 @@
       Object.entries(periods).map(([k,v])=>'<option value="'+k+'" '+(k===period?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
       dateInput('以此日期为准','share-date',date,context.state.today)+'</div><fieldset class="bs-toggles"><legend>卡片内容</legend>'+
       checkboxes(Object.keys(labels),Object.keys(labels).filter(key=>key!=='load'))+'</fieldset><p class="bs-feedback" role="status"></p><article class="bs-card" aria-label="分享卡预览" hidden></article>'+
-      '<div class="bs-actions">'+btn('保存图片','data-share-download',true)+btn('分享图片','data-native-share hidden')+'</div>');
+      '<div class="bs-actions">'+btn('饮食照片','data-share-photo="meal"')+btn('健身照片','data-share-photo="fitness"')+
+      btn('保存图片','data-share-download',true)+btn('分享图片','data-native-share hidden')+'</div>');
     const p=query(d,'[name=share-period]'), anchor=query(d,'[name=share-date]'), feedback=query(d,'.bs-feedback');
     const article=query(d,'.bs-card'), save=query(d,'[data-share-download]'), native=query(d,'[data-native-share]');
     const trend=query(d,'[value=trend]');
@@ -297,6 +298,13 @@
     p.onchange=anchor.onchange=prepare;
     query(d,'.bs-toggles').onchange=paint;
     save.onclick=()=>{if(file) download(file,file.name)};
+    d.querySelectorAll('[data-share-photo]').forEach(button => {
+      button.onclick = () => {
+        const [from, to] = bounds(p.value, anchor.validity.valid ? anchor.value : context.state.today);
+        active?.close();
+        window.ByTimePhotoGallery.open(context, button.dataset.sharePhoto, {from, to});
+      };
+    });
     native.onclick=async()=>{
       if(!file) return;
       try{await navigator.share({files:[file],title:'步时运动与饮食记录'})}

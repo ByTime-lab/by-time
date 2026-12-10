@@ -30,7 +30,7 @@ try {
         & node --test tests/test_squat.mjs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         foreach ($suite in @('tests/browser.mjs', 'tests/browser_v2.mjs', 'tests/browser_food_calendar.mjs',
-                             'tests/browser_meal_photos.mjs', 'tests/browser_share.mjs',
+                             'tests/browser_meal_photos.mjs', 'tests/browser_local_photos.mjs', 'tests/browser_share.mjs',
                              'tests/browser_foodvision.mjs', 'tests/browser_tutorial.mjs', 'tests/browser_squat.mjs',
                              'tests/browser_home_widgets.mjs', 'tests/browser_training_import.mjs',
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',

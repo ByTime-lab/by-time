@@ -124,7 +124,8 @@
       const mean=recent.reduce((sum,item)=>sum+item.weight,0)/recent.length;
       trend+='<p class="fx-note fx-after">截至 '+esc(dateText(latest.date))+'，近七天平均体重 '+fmt(mean,1)+' 公斤，共有 '+fmt(recent.length)+' 天记录。</p>';
     }
-    return header("个人分析","运动能力与身体趋势","查看个人运动能力、项目成绩与身体变化。",button("记录身体状态","metrics","primary","plus"))
+    return header("个人分析","运动能力与身体趋势","查看个人运动能力、项目成绩与身体变化。",
+      '<div class="lp-actions">'+button("健身照片","fitness-gallery","secondary","photo")+button("记录身体状态","metrics","primary","plus")+'</div>')
     +'<div class="fx-stats">'+stat("最近体重",fmt(latest?.weight,1),"公斤","scale")+stat("最近睡眠",fmt(rest?.sleep,1),"小时","sleep")+stat("身体记录",fmt(list.length),"条","trend")+'</div>'
     +section("体重变化","身体趋势",trend,button("查看周报","weekly","secondary","file"))+section("身体与恢复记录","个人记录",list.length?rows([...list].reverse(),m=>dateText(m.date),details,()=>"",m=>'<div class="fx-row-tools">'+iconButton("编辑身体记录","edit-metric",m.id,"edit")+iconButton("删除身体记录","delete-metric",m.id,"trash")+'</div>'):empty("还没有身体记录","可以先记录一项，例如昨晚的睡眠时长。","scale"));
   }
@@ -136,7 +137,10 @@
     +section("训练目标","主要目标与专项",'<div data-training-goal-overview><button type="button" class="fx-btn fx-secondary" data-action="training-planner">编辑训练目标</button></div>'+
         (goals.length?'<details class="tp-goal-catalog" open><summary>档案目标优先级</summary><ol class="fx-goals">'+goals.map((g,i)=>'<li><i>'+String(i+1).padStart(2,"0")+'</i><b>'+esc(g)+'</b>'+(i===0?'<small>首要目标</small>':'')+'</li>').join("")+'</ol></details>':""),button("管理目标优先级","goal-settings","secondary","edit"))+'</div>'
     +section("数据空间","本地设置",'<div class="fx-setting"><div><b>'+ (demo?"当前为演示档案":"当前为个人档案")+'</b><p>'+(demo?"这里的示例记录用于体验页面，切换后可开始记录自己的数据。":"个人记录仅保存在本机，和演示档案分别存储。")+'</p></div>'+button(demo?"使用个人档案":"查看演示档案","switch-mode","secondary","profile")+'</div><div class="fx-setting"><div><b>导出当前档案</b><p>将档案和记录保存为本地数据文件。</p></div>'+button("导出数据","export","secondary","file")+'</div>')
-    +section("分享与下载","记录管理",'<div class="fx-setting"><div><b>饮食和训练记录</b><p>生成分享卡，按日期导出文字，或下载全部饮食和照片。</p></div><div class="fx-setting-actions"><button type="button" class="fx-btn fx-secondary" data-share-period="day">制作分享卡</button><button type="button" class="fx-btn fx-secondary" data-notebook-export="">按日期导出</button><button type="button" class="fx-btn fx-secondary" data-photo-archive>打包全部饮食</button></div></div>')
+    +section("分享与下载","记录管理",
+      '<div class="fx-setting"><div><b>饮食和训练记录</b><p>生成分享卡，按日期导出文字，或下载全部饮食和照片。</p></div><div class="fx-setting-actions"><button type="button" class="fx-btn fx-secondary" data-share-period="day">制作分享卡</button><button type="button" class="fx-btn fx-secondary" data-notebook-export="">按日期导出</button><button type="button" class="fx-btn fx-secondary" data-photo-archive>打包全部饮食</button></div></div>'+
+      '<div class="fx-setting"><div><b>照片相册</b><p>按日期生成拼图或压缩包。健身照片仅保存在本机。</p></div><div class="lp-actions">'+
+        button("饮食照片","meal-photo-gallery","secondary","photo")+button("健身照片","fitness-gallery","secondary","photo")+'</div></div>')
     +section("新手教程","训练入门",'<div class="fx-setting"><div><b>从第一条记录开始</b><p>了解组数、次数、饮食记录和目标规划。</p></div>'+button("打开教程","tutorial","secondary","file")+'</div>')
     +section("训练后教练","模型服务",'<div class="fx-setting"><div><b>训练表现复盘</b><p>根据实际完成组数与历史同动作生成复盘。需要更详细的解读时，可选用自己的文字模型。</p></div>'+button("查看复盘","review","secondary","training")+'</div><div class="fx-setting"><div><b>'+ (s.ai.configured||s.ai.visionConfigured?'已配置模型':'尚未配置模型')+'</b><p>可分别设置训练复盘用的文字模型和饮食照片识别用的图像模型。</p></div>'+button("模型服务","service-settings","secondary","lock")+'</div>')
     +section("日常问答","本地建议",'<div class="fx-setting"><div><b>'+esc(s.coach.title)+'</b><p>'+esc(s.coach.body)+'</p></div>'+button("查看教练建议","coach","secondary","coach")+'</div>');
@@ -657,6 +661,8 @@
       case "weekly":weeklyDialog(ctx);break;case "profile":profileDialog(ctx);break;case "coach":coachDialog(ctx);break;case "motion":case "video":window.ByTimeSquat?.open(ctx);break;
       case "tutorial":window.ByTimeTutorial?.open(ctx);break;
       case "diet-patterns":window.ByTimeDietReference.open(ctx);break;
+      case "meal-photo-gallery":window.ByTimePhotoGallery.open(ctx,"meal");break;
+      case "fitness-gallery":window.ByTimePhotoGallery.open(ctx,"fitness");break;
       case "delete-meal":removeRecord(ctx,"meals",id,"餐食");break;case "delete-workout":removeRecord(ctx,"workouts",id,"训练");break;case "delete-metric":removeRecord(ctx,"metrics",id,"身体记录");break;
       default:return false;
     }return true;

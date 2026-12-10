@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import date
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 import json
 import mimetypes
 import os
@@ -15,6 +16,7 @@ from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from backend import body_heatmap
+from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, EXERCISES, day
@@ -90,20 +92,11 @@ class Handler(BaseHTTPRequestHandler):
             self.json_out(200,{"id":photo,"date":selected})
             return
         if route=="meal-photos/archive" and method=="GET":
-            first=day(q["from"]) if "from" in q else None
-            last=day(q["to"]) if "to" in q else None
-            archive_cache=self.cache_dir/"archive"
-            archive_cache.mkdir(parents=True,exist_ok=True)
-            with SpooledTemporaryFile(max_size=4*1024*1024,mode="w+b",dir=archive_cache) as zipped:
-                db.execute("BEGIN")
+            first,last=self.photo_dates(q)
+            def build(zipped):
                 meals=self.store.records(db,uid,"meals",first,last)
                 mealmedia.archive(db,uid,meals,zipped,first,last)
-                db.commit()
-                size=zipped.tell()
-                zipped.seek(0)
-                self.headers_out(200,size,"application/zip",{"Content-Disposition":"attachment; filename=meal-journal.zip; filename*=UTF-8''"+quote("步时饮食日记.zip")})
-                if self.command!="HEAD":
-                    copyfileobj(zipped,self.wfile,length=128*1024)
+            self.photo_archive(db,build,"meal-journal.zip","步时饮食日记.zip")
             return
         match=re.fullmatch(r"meal-photos/([1-9][0-9]{0,14})",route)
         if not match:
@@ -117,6 +110,85 @@ class Handler(BaseHTTPRequestHandler):
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("DELETE FROM meal_photos WHERE user_id=? AND id=?",(uid,ident)).rowcount:
                 raise Missing("未找到这张照片。")
+            db.commit()
+            self.json_out(200,{"ok":True})
+        else:
+            raise Problem(405,"操作方式不受支持。")
+
+    @staticmethod
+    def photo_dates(q):
+        first=day(q["from"]) if "from" in q else None
+        last=day(q["to"]) if "to" in q else None
+        if first and last and first>last:
+            raise Problem(400,"开始日期不能晚于结束日期。")
+        return first,last
+
+    def photo_archive(self,db,build,ascii_name,filename):
+        archive_cache=self.cache_dir/"archive"
+        archive_cache.mkdir(parents=True,exist_ok=True)
+        with SpooledTemporaryFile(max_size=4*1024*1024,mode="w+b",dir=archive_cache) as zipped:
+            db.execute("BEGIN")
+            build(zipped)
+            db.commit()
+            size=zipped.tell()
+            zipped.seek(0)
+            disposition=f"attachment; filename={ascii_name}; filename*=UTF-8''{quote(filename)}"
+            self.headers_out(200,size,"application/zip",{"Content-Disposition":disposition})
+            if self.command!="HEAD":
+                copyfileobj(zipped,self.wfile,length=128*1024)
+
+    def fitness_photo_request(self,db,uid,method,route,q,selected,host):
+        origin=self.headers.get("Origin")
+        local_site=self.headers.get("Sec-Fetch-Site") in (None,"none","same-origin")
+        forwarded=any(key in self.headers for key in ("Forwarded","X-Forwarded-For","X-Forwarded-Host"))
+        if not ip_address(self.client_address[0]).is_loopback or not local_site or forwarded or (
+            origin is not None and origin!="http://"+host
+        ):
+            raise Problem(403,"健身照片仅可在本机的步时窗口访问。")
+        if route=="fitness-photos" and method=="GET":
+            first,last=self.photo_dates(q)
+            db.execute("BEGIN")
+            self.json_out(200,fitnessmedia.list_images(db,uid,first,last))
+            return
+        if route=="fitness-photos" and method=="POST":
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+            except ValueError:
+                raise Problem(400,"图片大小无效。") from None
+            if not 0<length<=mealmedia.MAX_FILE:
+                raise Problem(413,"请选择五兆字节以内的图片。")
+            content=self.rfile.read(length)
+            if len(content)!=length:
+                raise Problem(400,"图片未完整传输，请重试。")
+            if uid!=2:
+                raise Problem(403,"请先切换到个人档案，再保存健身照片。")
+            if selected>date.today().isoformat():
+                raise Problem(400,"健身照片的记录日期不能晚于今天。")
+            if self.headers.get_content_type()!=fitnessmedia.MIME:
+                raise Problem(415,"请从步时选择可处理的照片。")
+            db.execute("BEGIN IMMEDIATE")
+            photo=fitnessmedia.save(db,uid,selected,content)
+            db.commit()
+            self.json_out(200,{"photo":photo})
+            return
+        if route=="fitness-photos/archive" and method=="GET":
+            first,last=self.photo_dates(q)
+            self.photo_archive(db,lambda zipped:fitnessmedia.archive(db,uid,first,last,zipped),
+                               "fitness-photos.zip","步时健身相册.zip")
+            return
+        match=re.fullmatch(r"fitness-photos/([1-9][0-9]{0,14})",route)
+        if not match:
+            raise Problem(404,"未找到这项照片操作。")
+        photo_id=int(match[1])
+        if method=="GET":
+            photo=fitnessmedia.get_photo(db,uid,photo_id)
+            if photo is None:
+                raise Missing("未找到这张健身照片。")
+            self.bytes_out(200,photo["content"],fitnessmedia.MIME)
+        elif method=="DELETE":
+            db.execute("BEGIN IMMEDIATE")
+            if not fitnessmedia.delete_photo(db,uid,photo_id):
+                raise Missing("未找到这张健身照片。")
             db.commit()
             self.json_out(200,{"ok":True})
         else:
@@ -209,6 +281,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
+                if route=="fitness-photos" or route.startswith("fitness-photos/"):
+                    self.fitness_photo_request(db,uid,method,route,q,selected,raw_host);return
                 from backend import modelservice
                 if route=="food-vision":
                     self.recognize_photo(db,uid,method);return
@@ -216,8 +290,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.photo_request(db,uid,method,route,q,selected);return
                 if route=="training-planner/model-preview" and method=="GET":
                     db.execute("BEGIN")
-                    plan=training_planner.recommend(self.store.state(db,uid,selected),selected)
-                    preview=training_plan_model.preview(db,uid,selected,plan)
+                    state=self.store.state(db,uid,selected)
+                    plan=training_planner.recommend(state,selected)
+                    preview=training_plan_model.preview(db,uid,selected,plan,state)
                     self.json_out(200,{key:value for key,value in preview.items() if not key.startswith("_")});return
                 if route=="body-heatmap" and method=="GET":
                     span=int(q.get("days","7"))
@@ -302,8 +377,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="training-planner/model-generate":
                     db.execute("BEGIN")
-                    plan=training_planner.recommend(self.store.state(db,uid,selected),selected)
-                    model_plan=training_plan_model.preview(db,uid,selected,plan)
+                    state=self.store.state(db,uid,selected)
+                    plan=training_planner.recommend(state,selected)
+                    model_plan=training_plan_model.preview(db,uid,selected,plan,state)
                     db.commit()
                     self.json_out(200,training_plan_model.generate(model_plan["_connection"],data,model_plan));return
                 if method=="POST" and route=="workout-import/preview":

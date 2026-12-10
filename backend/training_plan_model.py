@@ -5,7 +5,7 @@ import hmac
 import json
 import re
 
-from . import modelservice
+from . import modelservice, training_engine
 
 
 _SYSTEM = (
@@ -23,12 +23,25 @@ def _text(value):
     return value.strip()[:200] if isinstance(value, str) else ""
 
 
-def preview(db, uid, selected, plan):
-    connection = modelservice.text_connection(db, uid)
-    configured = modelservice.describe_connection(connection)
+def preview(db, uid, selected, plan, state=None):
     settings, catalog, draft = (plan[key] for key in ("settings", "catalog", "draft"))
     goal_lookup = {item["id"]: item["name"] for item in catalog["goals"]
                    if item["id"] != "movement-specialty" or settings.get("specialtyExerciseId")}
+    candidate_rows = draft["workouts"][:32]
+    port = training_engine.port()
+    if port is not None and state is not None:
+        payload = training_engine.payload(db, uid, state, selected, draft, candidate_rows)
+        material = json.dumps(["private-training-1", uid, port, selected, payload], ensure_ascii=False,
+                              allow_nan=False, sort_keys=True).encode("utf-8")
+        return {
+            "destination": {"configured": True, "baseUrl": f"http://127.0.0.1:{port}",
+                            "model": "本机个性化训练服务", "kind": "local-training"},
+            "outboundSummary": training_engine.describe(payload, goal_lookup),
+            "previewToken": sha256(material).hexdigest(),
+            "_goals": goal_lookup, "_candidates": candidate_rows, "_connection": None, "_engine": (port, payload),
+        }
+    connection = modelservice.text_connection(db, uid)
+    configured = modelservice.describe_connection(connection)
     chosen_goals = ", ".join(str(goal) for goal in draft.get("explicitGoals", []) if isinstance(goal, str))
     splits = {split["id"]: split["name"] for split in catalog["splits"]}
     summary = [f"规划起始日 {selected}。", "训练模式 "+splits.get(settings["split"],"当前默认安排")+"。"]
@@ -46,7 +59,6 @@ def preview(db, uid, selected, plan):
         reason = _text(reason)
         if reason:
             summary.append(reason)
-    candidate_rows = draft["workouts"][:32]
     summary.append("可选择的训练项目。")
     for index, row in enumerate(candidate_rows, 1):
         amount = f"{row['minutes']:g} 分钟" if row.get("minutes") else f"{row['reps']} 次，负重 {row['weight']:g} 公斤"
@@ -69,6 +81,8 @@ def generate(connection, data, bound):
         raise ValueError("请重新核对接收方和发送摘要，再确认生成草案。")
     if not bound["destination"]["configured"]:
         raise ValueError("请先在「我的」配置文字模型，也可直接使用本地推荐。")
+    if "_engine" in bound:
+        return parse_answer(training_engine.recommendation(*bound["_engine"]), bound)
     answer = modelservice.complete_text(connection, [
         {"role":"system", "content":_SYSTEM}, {"role":"user", "content":bound["outboundSummary"]}
     ])

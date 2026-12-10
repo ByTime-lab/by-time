@@ -1,0 +1,143 @@
+.lp-dialog {
+  width: min(770px, calc(100vw - 28px));
+}
+
+.lp-view, .lp-groups, .lp-slides {
+  display: grid;
+  min-width: 0;
+  gap: 15px;
+}
+
+.lp-view p, .lp-slides p {
+  margin: 0;
+}
+
+.lp-add, .lp-range, .lp-day, .lp-removal {
+  border: 1px solid var(--fx-border);
+  border-radius: 11px;
+  padding: 12px;
+}
+
+.lp-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto;
+  align-items: end;
+  gap: 10px;
+  background: var(--fx-bg);
+}
+
+.lp-add input[type=file]::file-selector-button {
+  border: 0;
+  color: var(--fx-text);
+  background: var(--fx-input);
+  font: inherit;
+  border-radius: 4px;
+  margin-inline-end: 6px;
+  cursor: pointer;
+}
+
+.lp-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.lp-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lp-notice, .lp-removal {
+  color: var(--fx-text);
+  background: var(--fx-input);
+}
+
+.lp-notice {
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--fx-accent);
+  font-size: 13px;
+}
+
+.lp-removal p {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.lp-day h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.lp-day h3 span {
+  color: var(--fx-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.lp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 9px;
+}
+
+.lp-photo {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--fx-border);
+  border-radius: 8px;
+  background: var(--fx-bg);
+}
+
+.lp-photo img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+
+.lp-photo figcaption {
+  padding: 3px 7px;
+  text-align: end;
+}
+
+.lp-slides > .fx-btn {
+  justify-self: start;
+}
+
+.lp-slides img {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  height: min(52dvh, 540px);
+  object-fit: contain;
+  border-radius: 10px;
+  background: #111612;
+}
+
+.lp-slides p {
+  text-align: center;
+  font-size: 13px;
+  color: var(--fx-muted);
+}
+
+.lp-slides .lp-actions {
+  justify-content: center;
+}
+
+@media (max-width: 560px) {
+  .lp-add, .lp-range {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lp-range > .fx-btn, .lp-add > .fx-btn {
+    justify-self: start;
+  }
+  .lp-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
