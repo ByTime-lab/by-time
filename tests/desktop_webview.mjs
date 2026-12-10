@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
 const artifacts = join(project, '.cache', 'desktop-tests');
 const app = resolve(process.argv[2] ?? join(project, '.cache', 'desktop-release', 'ByTime', 'ByTime.exe'));
+const helper = fileURLToPath(new URL('./desktop_win32.py', import.meta.url));
 const run = promisify(execFile);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const fetchLocal = (url, options) => fetch(url, { signal: AbortSignal.timeout(3000), ...options });
@@ -99,42 +100,44 @@ async function openWindow() {
   await waitFor(() => evaluate('document.body?.innerText.includes("能量摄入")'), '窗口没有加载首页。');
 }
 
-async function closeWindow() {
-  const sendClose = String.raw`
-import ctypes
-from ctypes import wintypes
-import sys
+async function native(operation, ...args) {
+  const {stdout} = await run('python', ['-B', helper, operation, ...args.map(String)], {
+    windowsHide: true, timeout: 8000, env: environment, cwd: fixture,
+  });
+  return JSON.parse(stdout);
+}
 
-pid = int(sys.argv[1])
-win32 = ctypes.windll.user32
-callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-win32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-win32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-sent = False
+async function hideWindow(operation, handle) {
+  assert.equal(await native(operation, child.pid), true);
+  await waitFor(async () => {
+    const status = await native('status', child.pid);
+    return status?.handle === handle && !status.visible;
+  }, '最小化或关闭之后，窗口没有隐藏到托盘。', 5000);
+  assert.equal((await fetchLocal(url)).ok, true, '隐藏到托盘后本机服务停止了。');
+}
 
-@callback
-def close_matching_window(window, unused):
-    global sent
-    owner = wintypes.DWORD()
-    win32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-    if owner.value == pid:
-        name = ctypes.create_unicode_buffer(256)
-        win32.GetWindowTextW(window, name, len(name))
-        if name.value == '\u6b65\u65f6':
-            sent = bool(win32.PostMessageW(window, 0x0010, 0, 0))
-            return False
-    return True
+async function restoreWindow(handle) {
+  assert.equal(await native('restore', child.pid), true);
+  await waitFor(async () => {
+    const status = await native('status', child.pid);
+    return status?.handle === handle && status.visible && !status.minimized;
+  }, '双击托盘图标后，原窗口没有恢复。', 5000);
+}
 
-win32.EnumWindows(close_matching_window, 0)
-sys.exit(0 if sent else 1)`;
-  await run('python', ['-c', sendClose, String(child.pid)], { windowsHide: true, timeout: 5000, env: environment });
-  await waitFor(() => child.exitCode !== null, '关闭窗口后进程仍然运行。', 8000);
+async function quitWindow() {
+  assert.equal(await native('menu', child.pid), true);
+  await waitFor(() => native('quit', child.pid), '无法从桌面程序的托盘菜单选择退出。', 8000);
+  await waitFor(() => child.exitCode !== null, '从托盘退出后进程仍然运行。', 8000);
+  assert.equal(child.exitCode, 0);
   websocket.close();
   await assert.rejects(fetchLocal(url));
 }
 
 try {
+  assert.equal(await native('icon', app, join(project, 'frontend', 'brand.ico')), true);
   await openWindow();
+  const nativeWindow = await waitFor(() => native('status', child.pid), '未找到步时原生窗口。');
+  assert.equal(nativeWindow.icon, true, '原生窗口缺少图标。');
   const coaching = await evaluate(`(async () => {
     const paths = ['/next-meal.js', '/next-training.js', '/api/next-meal?mode=demo', '/api/next-training?mode=demo'];
     return Promise.all(paths.map(async path => {
@@ -171,7 +174,12 @@ try {
     return {signature, mime: reply.headers.get('content-type')};
   })()`);
   assert.deepEqual(archive, { signature: [80, 75, 3, 4], mime: 'application/zip' });
-  await closeWindow();
+  await hideWindow('minimize', nativeWindow.handle);
+  await restoreWindow(nativeWindow.handle);
+  await hideWindow('close', nativeWindow.handle);
+  await restoreWindow(nativeWindow.handle);
+  await hideWindow('close', nativeWindow.handle);
+  await quitWindow();
   assert.ok((await readdir(join(cache, 'desktop-webview'))).length, '桌面浏览器配置没有写到指定目录。');
   await openWindow();
   assert.equal(await evaluate("localStorage.getItem('bytime-theme')"), 'light');
@@ -180,8 +188,8 @@ try {
     return state.meals.some(meal => meal.dishNames.includes('桌面试餐'));
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
-  await closeWindow();
-  console.log('桌面窗口、下一餐和下一练资源、离线姿态模型、压缩包生成、关闭端口及重开后的数据与外观均验证成功。');
+  await quitWindow();
+  console.log('桌面程序和窗口图标、托盘隐藏与恢复、后台退出、离线模型和重开后的数据均验证成功。');
 } catch (error) {
   const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
   if (log) console.error(log);
@@ -193,6 +201,6 @@ try {
     await Promise.race([once(child, 'exit'), sleep(3000)]);
   }
   if ((await realpath(fixture)) === fixture && dirname(fixture) === artifacts && basename(fixture).startsWith('webview ')) {
-    await rm(fixture, { recursive: true, maxRetries: 4, retryDelay: 250 });
+    await rm(fixture, { recursive: true, maxRetries: 8, retryDelay: 250 });
   }
 }

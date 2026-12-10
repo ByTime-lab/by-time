@@ -14,7 +14,8 @@ from threading import Thread
 import traceback
 
 from backend.store import Store
-from server import Handler
+from desktop_tray import attach_tray
+from server import Handler, WEB
 
 
 DESKTOP_PORT = 8767
@@ -104,7 +105,7 @@ def desktop_service(paths, port):
     try:
         server = DesktopHTTPServer(("127.0.0.1", port), DesktopHandler)
     except OSError as error:
-        raise StartupError(f"步时无法启动本机端口 {port}。请先关闭已打开的桌面窗口，再重新启动。") from error
+        raise StartupError(f"步时无法启动本机端口 {port}。若步时已在后台运行，可在系统托盘打开或退出。") from error
     with server:
         server.RequestHandlerClass = partial(DesktopHandler, store=Store(paths.database), cache_dir=paths.cache)
         service = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, name="ByTimeDesktopHTTP")
@@ -146,10 +147,13 @@ def show_window(paths, port):
     paths.webview_profile.mkdir(parents=True, exist_ok=True)
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["ALLOW_FILE_URLS"] = False
+    icon = WEB / "brand.ico"
     with desktop_service(paths, port) as url:
-        webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
-                              background_color="#111312", text_select=True)
-        webview.start(gui="edgechromium", private_mode=False, storage_path=str(paths.webview_profile))
+        window = webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
+                                      background_color="#111312", text_select=True)
+        window.events.before_show += attach_tray
+        webview.start(gui="edgechromium", private_mode=False, storage_path=str(paths.webview_profile),
+                      icon=str(icon) if icon.is_file() else None)
 
 
 def desktop_port(value):

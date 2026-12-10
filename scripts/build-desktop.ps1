@@ -52,6 +52,7 @@ try {
         '--noconfirm', '--onedir', '--windowed', '--name', 'ByTime',
         '--distpath', $releaseRoot, '--workpath', (Join-Path $buildRoot 'work'),
         '--specpath', $buildRoot,
+        '--icon', (Join-Path $root 'frontend/brand.ico'),
         '--add-data', ((Join-Path $root 'frontend') + ':frontend'),
         '--add-data', ((Join-Path $root 'data') + ':data'),
         '--exclude-module', 'cefpython3', '--exclude-module', 'PyQt5',
