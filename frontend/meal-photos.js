@@ -10,27 +10,6 @@
     if(day){q.set('from',day);q.set('to',day)}
     return '/api/meal-photos/archive?'+q.toString();
   }
-  async function photoBlob(file){
-    if(!['image/jpeg','image/png','image/webp','image/avif','image/heic','image/heif'].includes(file.type)&&!/\.(jpe?g|png|webp|avif|heic|heif)$/i.test(file.name)){
-      throw Error('请选择常见格式的饮食照片。');
-    }
-    if(file.size>32*1024*1024)throw Error('单张原图请控制在三十二兆字节以内。');
-    let bitmap;
-    try{bitmap=await createImageBitmap(file,{imageOrientation:'from-image'})}
-    catch{throw Error('浏览器无法打开这张照片，可先将其转换为常见图片格式。')}
-    try{
-      const canvas=document.createElement('canvas'),scale=Math.min(1,1920/Math.max(bitmap.width,bitmap.height));
-      canvas.width=Math.max(1,Math.round(bitmap.width*scale));
-      canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-      const graphics=canvas.getContext('2d');
-      graphics.fillStyle='#fff';
-      graphics.fillRect(0,0,canvas.width,canvas.height);
-      graphics.drawImage(bitmap,0,0,canvas.width,canvas.height);
-      const image=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.88));
-      if(!image)throw Error('照片暂时无法处理，请重新选择。');
-      return image;
-    }finally{bitmap.close()}
-  }
   async function upload(ctx,date,blob){
     let res;
     try{
@@ -142,7 +121,7 @@
       if(!files.length)return;
       if(files.length>8){modal.error('每次最多选择八张照片。');input.value='';return}
       input.disabled=true;modal.error('');status.textContent='正在准备照片…';
-      pending=Promise.all(files.map(photoBlob));
+      pending=Promise.all(files.map(window.ByTimeLocalPhotoMedia.prepare));
       pending.then(images=>{
         if(!host.isConnected)return;
         urls.forEach(url=>URL.revokeObjectURL(url));

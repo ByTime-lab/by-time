@@ -125,13 +125,16 @@
       vitalCard('respiratory-rate','chart','呼吸频率',today?.respiratoryRate)+'</div>';
   }
   function intro(s,heading,sub){const today=date(s.today);return '<header class="dash-intro"><div><div class="intro-title"><h1>'+heading+'</h1><span class="space-tag">'+(mode==='demo'?'演示数据':'个人空间')+'</span></div><p>'+sub+'</p></div><div class="date-badge">'+icon('calendar',16)+'<time datetime="'+esc(s.today)+'">'+shortDate(today)+' · 星期'+'日一二三四五六'[today.getDay()]+'</time></div></header>'}
-  function coachBanner(s){
-    const records=s.workouts.filter(w=>w.date===s.today),logged=records.filter(w=>w.done||Number(w.completedSets)>0);
-    const sets=logged.reduce((a,w)=>a+Number(w.completedSets??(w.done?w.sets:0)),0);
-    const tone=logged.length?'今天已练 '+n(logged.length)+' 项，完成 '+n(sets)+' 组':'今天还没有已完成的训练';
-    const volume=logged.reduce((t,w)=>t+Number(w.volume||0),0);
-    const detail=logged.length?'已记录'+(volume>0?'负重训练量 '+n(volume,1)+' 公斤':'训练动作 '+n(logged.length)+' 项')+'。打开复盘，查看与上次同一动作的变化。':'记下动作、组数和负重，就能在练后查看自己的表现。';
-    return '<section class="coach-banner'+(logged.length?'':' coach-empty')+'">'+trackArt()+'<div class="coach-content"><span class="eyebrow">'+icon('spark',15)+'训练后教练</span><h2>'+tone+'</h2><p>'+detail+'</p></div><button class="coach-open" data-action="'+(logged.length?'review':'library')+'" type="button">'+(logged.length?'查看复盘':'记训练')+'</button></section>'
+  function coachLoop(){
+    const entries=[
+      ['next-meal','nutrition','下一餐','按今日剩余摄入和口味选菜'],
+      ['next-training','barbell','下一练','根据训练实绩与恢复调整安排']
+    ];
+    return '<section class="coach-loop" aria-label="接下来的饮食和训练">'+entries.map(([action,mark,title,detail])=>
+      '<button type="button" class="coach-loop-card" data-action="'+action+'">'+
+      '<span class="coach-loop-icon">'+icon(mark,23)+'</span><span class="coach-loop-copy"><strong>'+title+
+      '</strong><small>'+detail+'</small></span><span class="coach-loop-arrow">'+icon('chevron',18)+'</span></button>'
+    ).join('')+'</section>';
   }
   function journalTools(){
     return '<div class="journal-tools"><button class="fx-btn fx-secondary" type="button" data-action="training-import">'+icon('calendar',15)+'导入训练</button><button class="fx-btn fx-secondary" type="button" data-share-period="day">'+icon('chart',15)+'分享记录</button>'+
@@ -140,9 +143,9 @@
   function home(s){
     if(currentView()==='goal'){
       const goal=s.profile.goals?.[0], markup=window.ByTimeTraining?.recommendations(context())||'';
-      return intro(s,'目标规划','根据你的目标、器材和时间，安排饮食与训练。')+'<section class="coach-banner goal-banner">'+trackArt()+'<div class="coach-content"><span class="eyebrow">'+icon('spark',15)+'当前方向</span><h2>'+esc(goal?'优先'+goal:'先选一个主要目标')+'</h2><p>推荐可以分别采纳。保存后，记录模式会显示生效的安排。</p></div><button class="coach-open" data-action="goal-settings">管理目标</button></section>'+markup;
+      return intro(s,'目标规划','根据你的目标、器材和时间，安排饮食与训练。')+'<section class="coach-banner goal-banner">'+trackArt()+'<div class="coach-content"><span class="eyebrow">'+icon('spark',15)+'当前方向</span><h2>'+esc(goal?'优先'+goal:'先选一个主要目标')+'</h2><p>推荐可以分别采纳。保存后，记录模式会显示生效的安排。</p></div><button class="coach-open" data-action="goal-settings">管理目标</button></section>'+coachLoop()+markup;
     }
-    return intro(s,'今日总览','记录今天的摄入、训练和身体变化。')+journalTools()+coachBanner(s)+'<div class="dash-row">'+energy(s)+training(s)+'</div><div class="quick-grid">'+quick('photo','拍照记饮食','识别菜名并核对分量','camera')+quick('motion','深蹲分析','查看次数与节奏','video')+quick('review','训练复盘','对比已完成的训练','chat')+'</div>'+vitalSigns(s)+trend(s)+auxiliary(s)
+    return intro(s,'今日总览','记录今天的摄入、训练和身体变化。')+journalTools()+coachLoop()+'<div class="dash-row">'+energy(s)+training(s)+'</div><div class="quick-grid">'+quick('photo','拍照记饮食','识别菜名并核对分量','camera')+quick('motion','深蹲分析','查看次数与节奏','video')+quick('review','训练复盘','对比已完成的训练','chat')+'</div>'+vitalSigns(s)+trend(s)+auxiliary(s)
   }
   function render(){
     nav();if(!state)return;const ctx=context(),name=state.profile.name||(mode==='demo'?'演示用户':'本地用户');
@@ -178,6 +181,8 @@
     const action=b.dataset.action;if(action==='theme'){const v=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=v;save('bytime-theme',v);theme();return}
     if(action==='retry'){start();return}if(!state)return;
     const ctx=context();
+    if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}
+    if(action==='next-training'){window.ByTimeNextTraining.open(ctx);return}
     if(action==='training-planner'){
       window.ByTimeTrainingPlanner?.open(ctx,b.dataset.plannerGoal);return;
     }

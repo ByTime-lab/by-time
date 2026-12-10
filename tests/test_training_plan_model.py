@@ -1,16 +1,18 @@
 from contextlib import closing
 from datetime import date
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from backend import modelservice, training_plan_model, training_planner
+from backend import modelservice, training_engine, training_plan_model, training_planner
 from backend.store import Store
 
 
 class TrainingPlanModelTests(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {training_engine.PORT_ENV: ""}))
         temporary = self.enterContext(TemporaryDirectory())
         self.store = Store(Path(temporary) / "planner.sqlite")
         self.db = self.enterContext(closing(self.store.connect()))
@@ -28,7 +30,7 @@ class TrainingPlanModelTests(TestCase):
 
     def bound(self):
         state = self.store.state(self.db, 2, self.date)
-        return training_plan_model.preview(self.db, 2, self.date, training_planner.recommend(state,self.date))
+        return training_plan_model.preview(self.db, 2, self.date, training_planner.recommend(state,self.date), state)
 
     def test_preview_binds_exact_destination_and_summary_without_upload(self):
         with patch.object(modelservice,"complete_text") as call:
@@ -65,3 +67,46 @@ class TrainingPlanModelTests(TestCase):
                        '{"choices":[{"candidate":1,"sets":1},{"candidate":1,"sets":1}]}'):
             with self.subTest(answer=answer), self.assertRaises(ValueError):
                 training_plan_model.parse_answer(answer,preview)
+
+    def test_private_engine_uses_only_bound_numerical_inputs_and_keeps_draft_read_only(self):
+        with patch.dict(os.environ, {training_engine.PORT_ENV: "8776"}), \
+                patch.object(modelservice, "complete_text") as external, \
+                patch.object(training_engine, "recommendation",
+                             return_value='{"choices":[{"candidate":1,"sets":1}]}') as local:
+            before = self.db.total_changes
+            bound = self.bound()
+            self.assertEqual(bound["destination"]["kind"], "local-training")
+            self.assertEqual(bound["destination"]["baseUrl"], "http://127.0.0.1:8776")
+            self.assertIn("呼吸频率（次／分钟） 暂无", bound["outboundSummary"])
+            for text in ("本地测试姓名", "本机私人备注", "本机私人不适描述"):
+                self.assertNotIn(text, str(bound))
+            local.assert_not_called()
+            external.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "重新核对"):
+                training_plan_model.generate(None, {"confirm": True, "previewToken": "wrong"}, bound)
+            local.assert_not_called()
+            result = training_plan_model.generate(None, {"confirm": True, "previewToken": bound["previewToken"]}, bound)
+            port, body = local.call_args.args
+            self.assertEqual(port, 8776)
+            self.assertEqual(set(body), {"schemaVersion", "goals", "candidates", "signals"})
+            self.assertIsNone(body["signals"]["energyAdequacy"])
+            self.assertIsNone(body["signals"]["respiratoryRate"])
+            self.assertEqual(len(result["workouts"]), 1)
+            self.assertEqual(self.db.total_changes, before)
+            external.assert_not_called()
+
+    def test_changing_snapshot_invalidates_confirmation_and_failed_local_service_stays_local(self):
+        with patch.dict(os.environ, {training_engine.PORT_ENV: "8776"}), \
+                patch.object(modelservice, "complete_text") as external, \
+                patch.object(training_engine, "recommendation", side_effect=ValueError("本机服务暂不可用")) as local:
+            original = self.bound()
+            self.store.write(self.db, 2, "metrics", "POST", None, {"date": self.date, "pulse": 62})
+            changed = self.bound()
+            with self.assertRaisesRegex(ValueError, "重新核对"):
+                training_plan_model.generate(None, {"confirm": True, "previewToken": original["previewToken"]}, changed)
+            local.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "本机服务暂不可用"):
+                training_plan_model.generate(None, {"confirm": True, "previewToken": changed["previewToken"]}, changed)
+            external.assert_not_called()
+        with patch.dict(os.environ, {training_engine.PORT_ENV: "https://example.org:8776"}):
+            self.assertIsNone(training_engine.port())

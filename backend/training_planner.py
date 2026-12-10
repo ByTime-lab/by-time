@@ -148,9 +148,10 @@ def readiness(workouts, metrics, end):
     workout_fatigue = _average(active_rows,"fatigue")
     sleep = _average(sleep_rows,"sleep")
     sleep_quality = _average(sleep_rows,"sleepQuality")
-    soreness = next((row["soreness"] for row in recovery if row.get("soreness") is not None),None)
-    motivation = next((row["motivation"] for row in recovery if row.get("motivation") is not None),None)
-    body_fatigue = next((row["fatigue"] for row in recovery if row.get("fatigue") is not None),None)
+    latest_signals = {key: next((row for row in recovery if row.get(key) is not None), None)
+                      for key in ("soreness", "motivation", "fatigue")}
+    soreness, motivation, body_fatigue = (latest_signals[key][key] if latest_signals[key] else None
+                                         for key in ("soreness", "motivation", "fatigue"))
     reasons = []
     if sleep is not None and sleep<6:
         reasons.append("最近记录的平均睡眠少于 6 小时")
@@ -165,11 +166,21 @@ def readiness(workouts, metrics, end):
     if motivation is not None and motivation<=3:
         reasons.append("最近训练意愿偏低")
     known = any(value is not None for value in (effort,workout_fatigue,sleep,sleep_quality,soreness,motivation,body_fatigue))
+    sessions = []
+    for day in session_days:
+        rows = [row for row in active_rows if row["date"] == day]
+        sessions.append({"date": day, "completedSets": sum(row["completedSets"] for row in rows),
+                         "effort": _average(rows, "effort"), "fatigue": _average(rows, "fatigue")})
+    evidence = {"sessions": sessions,
+                "sleep": [{"date": row["date"], "hours": row.get("sleep"), "quality": row.get("sleepQuality")}
+                          for row in sleep_rows],
+                "signals": [{"date": row["date"], "kind": key, "value": row[key]}
+                            for key, row in latest_signals.items() if row]}
     return dict(status="cautious" if reasons else "baseline" if known else "unknown",
                 recentSessions=len(session_days), recentWorkingSets=sum(row["completedSets"] for row in active_rows),
                 avgEffort=effort, avgWorkoutFatigue=workout_fatigue, avgSleepHours=sleep,
                 avgSleepQuality=sleep_quality, latestSoreness=soreness, latestMotivation=motivation,
-                latestBodyFatigue=body_fatigue, reasons=reasons)
+                latestBodyFatigue=body_fatigue, reasons=reasons, evidence=evidence)
 
 
 def _parts_for(exercise):

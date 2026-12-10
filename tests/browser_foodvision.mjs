@@ -12,7 +12,7 @@ const provider=createServer(async (request,response)=>{
     {name:'鸡肉盖饭',grams:280,minGrams:200,maxGrams:350,ingredients:[
       {name:'米饭',ratio:65},{name:'鸡胸肉',ratio:35}
     ]},
-    {name:'清炒油麦菜',grams:null,minGrams:null,maxGrams:null}
+    {name:'宫保鸡丁',grams:null,minGrams:null,maxGrams:null}
   ]});
   response.setHeader('content-type','application/json');
   response.end(JSON.stringify({choices:[{message:{content}}]}));
@@ -71,6 +71,11 @@ try {
     assert.ok(await js('document.body.innerText.includes("200 至 350 克")'));
     assert.ok(await js('document.querySelector("[data-ingredient-reference]")?.textContent.includes("130 千卡")'));
     assert.ok(await js('document.querySelector("[data-ingredient-source] a")?.href.endsWith("/168878/nutrients")'));
+    assert.ok(await js('document.querySelector("[data-dish-allergens]")?.textContent.includes("照片无法核实过敏原")'));
+    const originalWarning = () => js('document.querySelector(\'[data-dish-allergens="1"]\')?.textContent');
+    assert.match(await originalWarning(),/可能含有.*花生.*原照片识别草稿/);
+    await fill('dialog [data-dish-name="1"]','自行修改的菜名');
+    assert.match(await originalWarning(),/花生.*原照片识别草稿/);
     assert.equal(await fieldValue('[data-ingredient="1"] [data-part-food]'),'','含糊的鸡胸肉状态应留待手选');
     await fill('dialog [data-ingredient="1"] [data-part-search]','烤鸡胸肉');
     await fill('dialog [data-ingredient="1"] [data-part-food]','1171477');

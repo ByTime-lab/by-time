@@ -6,12 +6,15 @@ import json
 import sqlite3
 from unicodedata import category
 
+from .allergens import classify_allergens
 from .catalog_reference import MAX_FOOD_ID, load_reference_foods
 from .dish_reference import dish_name_key, load_dish_references
 from .formulas import NUTRIENTS, ingredient_ratio_total, ingredient_weights, meal_totals, number, training_stats
 from .planning import GOALS
+from . import fitnessmedia
 from . import journal
 from . import mealmedia
+from . import next_meal
 from . import performance
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +22,8 @@ LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
                 for row in json.loads((ROOT/"data/foods.json").read_text(encoding="utf-8"))]
 REFERENCE_FOODS = load_reference_foods(ROOT/"data/nutrition_reference.csv")
 FOODS = [*LEGACY_FOODS, *REFERENCE_FOODS]
+for food in FOODS:
+    food["allergen_info"] = classify_allergens(food["name"], [food["name"]])
 EXERCISES = [dict(zip(("id","name","kind","equipment","bodyPart","goals"), row))
              for row in json.loads((ROOT/"data/exercises.json").read_text(encoding="utf-8"))]
 INGREDIENT_MAP = {f["id"]:f for f in FOODS}
@@ -162,6 +167,17 @@ def prepare_workout(data, old=None):
     if result.get("failed") and completed:
         raise ValueError("失败尝试的已完成组数应为零。")
     result.update(completedSets=completed,done=completed==total)
+    explicit_timing = "videoTiming" in data
+    timing = data.get("videoTiming")
+    timing_work = result.get("phase", "work") == "work" and result.get("measure", "reps") == "reps"
+    if not explicit_timing and timing_work and all(result[k] == old.get(k) for k in ("exerciseId", "sets", "reps")):
+        timing = old.get("videoTiming")
+    if timing is not None:
+        from .next_training import SQUAT_EXERCISES, video_timing
+
+        if eid not in SQUAT_EXERCISES or total != 1 or not timing_work or (explicit_timing and completed != 1):
+            raise ValueError("逐次节奏只可附加到已完成的一组正式深蹲。")
+        result["videoTiming"] = video_timing(timing, result["reps"])
     return result
 
 
@@ -252,14 +268,15 @@ def clean_meal(data):
             else:
                 ingredients = None
                 items = clean_items(dish.get("items", []))
-            prepared.append((dish_name, items, portion, ingredients))
-        if sum(len(items) if ingredients is None else len(ingredients) for _,items,_,ingredients in prepared)>100:
+            source = next_meal.amount_source(dish.get("amountSource"), reference is not None, raw_ingredients is not None)
+            prepared.append((dish_name, items, portion, ingredients, source))
+        if sum(len(items) if ingredients is None else len(ingredients) for _,items,_,ingredients,_ in prepared)>100:
             raise ValueError("每餐最多添加一百项食材。")
     else:
         items=clean_items(data.get("items"))
         if not items:
             raise ValueError("请填写菜品或添加食材。")
-        prepared=[(None,items,None,None)]
+        prepared=[(None,items,None,None,None)]
     return day(data.get("date",date.today().isoformat())),name,prepared
 
 
@@ -289,7 +306,7 @@ class Store:
         self.path.parent.mkdir(parents=True,exist_ok=True)
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+performance.SCHEMA)
+            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA+next_meal.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -298,6 +315,8 @@ class Store:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN portion_grams REAL")
             if "ingredients_json" not in dish_columns:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN ingredients_json TEXT")
+            if "amount_source" not in dish_columns:
+                con.execute("ALTER TABLE meal_dishes ADD COLUMN amount_source TEXT")
             for uid,mode in [(1,"demo"),(2,"personal")]:
                 fresh=not con.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone()
                 if fresh:
@@ -319,6 +338,7 @@ class Store:
                     journal.write_target(con,uid,first or today,p["energyTarget"],"演示目标" if seed_demo else ("初始参考" if fresh else "升级时的目标"))
                     if first:
                         con.execute("INSERT OR IGNORE INTO meal_days SELECT DISTINCT user_id,date FROM meals WHERE user_id=? AND date<?",(uid,today))
+                next_meal.ensure_targets(con,uid,date.today().isoformat(),self.read_profile(con,uid))
             name_demo_dishes(con)
 
     def connect(self):
@@ -381,9 +401,14 @@ class Store:
                     )
                 ingredients = ingredient_weights(parts, portion) if parts is not None else None
                 reference = dish[0]["foodId"] if len(dish)==1 and dish[0]["foodId"] in DISH_REFERENCES else None
+                photos = r["amount_source"] == "photo"
+                allergy = DISH_REFERENCES[reference]["allergen_info"] if reference is not None else classify_allergens(
+                    r["name"], ingredients if ingredients is not None else dish, recipe_reference=photos,
+                )
                 dishes_by_meal.setdefault(r["meal_id"],[]).append(dict(
                     name=r["name"], portionGrams=portion, items=dish, ingredients=ingredients,
-                    totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None,
+                    totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None, amountSource=r["amount_source"],
+                    allergen_info=allergy,
                     **({"referenceDishId":reference} if reference is not None else {})
                 ))
             for r in rows:
@@ -441,8 +466,11 @@ class Store:
         if kind=="profile":
             previous=self.read_profile(db,uid)
             p = profile_update(previous,data)
+            today=date.today().isoformat()
             if "energyTarget" in data and p["energyTarget"]!=previous["energyTarget"]:
-                journal.write_target(db,uid,date.today().isoformat(),p["energyTarget"],"手动设置")
+                journal.write_target(db,uid,today,p["energyTarget"],"手动设置")
+            if any(p[key]!=previous[key] for key in ("proteinTarget","carbsTarget","fatTarget")):
+                next_meal.write_targets(db,uid,today,p)
             db.execute("UPDATE user_profiles SET data=? WHERE user_id=?",(pack(p),uid))
             mark(uid,"update")
             return {"ok":True}
@@ -467,13 +495,13 @@ class Store:
                 db.execute("DELETE FROM meal_dishes WHERE meal_id=?",(rec,))
             else:
                 rec=db.execute("INSERT INTO meals(user_id,date,name) VALUES(?,?,?)",(uid,d,name)).lastrowid
-            for dish,items,portion,ingredients in dishes:
+            for dish,items,portion,ingredients,source in dishes:
                 dish_id = None
                 if dish:
                     stored_ingredients = pack(ingredients) if ingredients is not None else None
                     dish_id = db.execute(
-                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json) VALUES(?,?,?,?)",
-                        (rec,dish,portion,stored_ingredients),
+                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json,amount_source) VALUES(?,?,?,?,?)",
+                        (rec,dish,portion,stored_ingredients,source),
                     ).lastrowid
                 db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
         else:

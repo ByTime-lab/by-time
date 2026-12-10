@@ -33,7 +33,27 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
   await wait(()=>exists('[data-plan-index]:not(:disabled)'),'没有可选动作草案');await click('[data-plan-index]:not(:disabled)');
   await click('[data-bt=accept-workouts]');await wait(async()=>(await api('state')).workouts.length===beforeWork+1,'选中一项应只采纳一项');
   await click('[data-action=goal-settings]');assert.equal(await js('document.querySelectorAll("dialog [data-bt-goal]").length'),7,'有七个标准目标');
-  await click('[data-bt-goal="提升耐力"]');await click('[data-move=first][aria-label^="提升耐力"]');await click('[data-bt=save-goals]');
+  await click('[data-bt-goal="提升耐力"]');
+  const priorityOrder=()=>js('[...document.querySelectorAll("dialog .bt-priority strong")].map(item=>item.textContent)');
+  const gripPoint=index=>js(`(()=>{const grip=document.querySelector('dialog [data-goal-grip="${index}"]');const box=grip.getBoundingClientRect();return {x:box.left+box.width/2,y:box.top+box.height/2}})()`);
+  assert.equal(await exists('dialog [data-move]'),false,'目标改用同一把手排序');
+  const dragFrom=await gripPoint((await priorityOrder()).length-1), dragBefore=await gripPoint(0);
+  await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...dragFrom});
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',button:'left',buttons:1,x:dragFrom.x,y:dragBefore.y-10});
+  await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:dragFrom.x,y:dragBefore.y-10});
+  assert.equal((await priorityOrder())[0],'提升耐力','鼠标拖动应调整首要目标');
+
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+  assert.equal((await priorityOrder())[1],'提升耐力','排序后聚焦的把手应支持键盘调序');
+
+  await view(390,844);
+  const touchFrom=await gripPoint(1),touchBefore=await gripPoint(0);
+  await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touchFrom]});
+  await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:touchFrom.x,y:touchBefore.y-10}]});
+  await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  assert.equal((await priorityOrder())[0],'提升耐力','触摸拖动也应调整优先级');
+  await click('[data-bt=save-goals]');
   await wait(async()=>(await api('state')).profile.goals[0]==='提升耐力','目标优先级调序未保存');
   await click('[data-view-mode=record]');await wait(()=>exists('.energy-card'),'切换回记录模式失败');
   await view(390,844);await language('手机记录模式');

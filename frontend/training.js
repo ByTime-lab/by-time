@@ -44,13 +44,106 @@
   async function finishSave(ctx,m,t){m.finish();try{await ctx.refresh();ctx.toast?.(t)}catch{ctx.toast?.('已保存，请刷新页面查看。')}}
   function goals(ctx){
     const options=OPTIONS(ctx), saved=ctx.state.profile.goals||[], selected=saved.filter(g=>options.includes(g)),legacy=saved.filter(g=>!options.includes(g));
-    const m=dialog('管理运动目标','目标设置','<p class="fx-note">可多选。排在第一位的主目标将优先用于饮食和动作建议。</p><div class="bt-goal-options"></div><div><h3>目标优先级</h3><div class="bt-priorities"></div></div>'+(legacy.length?'<p class="fx-note">旧档案中另有自定义目标「'+esc(legacy.join('、'))+'」。保存后将替换为本次选择。</p>':'')+'<div class="fx-form-foot">'+button('保存目标','save-goals','primary','check')+'</div>');
-    function paint(focus){
+    const m=dialog('管理运动目标','目标设置','<p class="fx-note">可多选。排在第一位的主目标将优先用于饮食和动作建议。</p><div class="bt-goal-options"></div><div><h3>目标优先级</h3><p class="fx-note" id="bt-priority-help">拖动三横线把手排序，也可以聚焦把手后用上下方向键排序。</p><div class="bt-priorities"></div><p class="sr-only" role="status" data-goal-order-status></p></div>'+(legacy.length?'<p class="fx-note">旧档案中另有自定义目标「'+esc(legacy.join('、'))+'」。保存后将替换为本次选择。</p>':'')+'<div class="fx-form-foot">'+button('保存目标','save-goals','primary','check')+'</div>');
+    const priorities=$(m.body,'.bt-priorities');
+    const announcement=$(m.body,'[data-goal-order-status]');
+    let drag=null,scrollFrame=0;
+
+    function paint(){
       $(m.body,'.bt-goal-options').innerHTML=options.map(g=>'<button type="button" class="bt-goal-chip" data-bt-goal="'+esc(g)+'" aria-pressed="'+selected.includes(g)+'">'+(selected.includes(g)?icon('check',14):icon('plus',14))+esc(g)+'</button>').join('');
-      $(m.body,'.bt-priorities').innerHTML=selected.length?selected.map((g,i)=>'<div class="bt-priority"><span class="bt-index">'+String(i+1).padStart(2,'0')+'</span><div><strong>'+esc(g)+'</strong><small>'+(i===0?'当前主目标':'次要目标')+'</small></div><div class="bt-goal-moves">'+(i?'<button type="button" data-move="first" data-index="'+i+'" aria-label="'+esc(g)+'设为主目标">设为主目标</button><button type="button" data-move="up" data-index="'+i+'" aria-label="提高'+esc(g)+'优先级">上移</button>':'')+(i<selected.length-1?'<button type="button" data-move="down" data-index="'+i+'" aria-label="降低'+esc(g)+'优先级">下移</button>':'')+'</div></div>').join(''):none('尚未选择目标','可以保持空白，继续使用记录模式。');
-      if(focus) [...m.body.querySelectorAll('[data-bt-goal]')].find(el=>el.dataset.btGoal===focus)?.focus({preventScroll:true});
+      priorities.innerHTML=selected.length?'<ol class="bt-priority-list" aria-label="目标顺序">'+selected.map((goal,index)=>
+        '<li class="bt-priority"><span class="bt-index" aria-hidden="true">'+(index+1)+'</span><div><strong>'+esc(goal)+
+        '</strong><small>'+(index===0?'当前主目标':'次要目标')+'</small></div><button type="button" class="bt-priority-grip" '+
+        'data-goal-grip="'+index+'" aria-label="调整'+esc(goal)+'的优先级" aria-describedby="bt-priority-help"'+
+        (selected.length===1?' disabled':'')+'>'+icon('grip',20)+'</button></li>'
+      ).join('')+'</ol>':none('尚未选择目标','可以保持空白，继续使用记录模式。');
     }
-    paint();m.body.addEventListener('click',e=>{let b=e.target.closest('[data-bt-goal],[data-move]');if(!b)return;if(b.dataset.btGoal){let g=b.dataset.btGoal,p=selected.indexOf(g);if(p>=0)selected.splice(p,1);else selected.push(g);paint(g)}else{const i=Number(b.dataset.index),to=b.dataset.move==='first'?0:b.dataset.move==='up'?i-1:i+1;const g=selected.splice(i,1)[0];selected.splice(to,0,g);paint(g)}});
+
+    function reorder(from,to){
+      if(from===to)return;
+      const [goal]=selected.splice(from,1);
+      selected.splice(to,0,goal);
+      paint();
+      $(priorities,'[data-goal-grip="'+to+'"]').focus();
+      announcement.textContent='已将'+goal+'调整到第 '+(to+1)+' 位。';
+    }
+
+    function markDrop(){
+      drag.marker?.removeAttribute('data-goal-drop');
+      const others=[...priorities.querySelectorAll('.bt-priority')].filter(row=>row!==drag.row);
+      drag.to=others.findIndex(row=>{
+        const bounds=row.getBoundingClientRect();
+        return drag.y<bounds.top+bounds.height/2;
+      });
+      if(drag.to<0)drag.to=others.length;
+      drag.marker=drag.to===drag.from?null:others[drag.to]||others.at(-1);
+      if(drag.marker)drag.marker.dataset.goalDrop=drag.to===others.length?'after':'before';
+    }
+
+    function scrollWhileDragging(){
+      scrollFrame=0;
+      if(!drag||!m.d.open)return;
+      const bounds=m.d.getBoundingClientRect();
+      const step=drag.y<bounds.top+34?-8:drag.y>bounds.bottom-34?8:0;
+      const previous=m.d.scrollTop;
+      if(step)m.d.scrollTop+=step;
+      if(m.d.scrollTop!==previous){
+        markDrop();
+        scrollFrame=requestAnimationFrame(scrollWhileDragging);
+      }
+    }
+
+    function finishDrag(commit){
+      if(!drag)return;
+      const {row,marker,from,to}=drag;
+      drag=null;
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame=0;
+      row.classList.remove('bt-priority-dragged');
+      marker?.removeAttribute('data-goal-drop');
+      if(commit)reorder(from,to);
+    }
+
+    priorities.addEventListener('pointerdown',event=>{
+      const grip=event.target.closest('[data-goal-grip]');
+      if(!grip||grip.disabled||drag||!event.isPrimary||event.button!==0)return;
+      event.preventDefault();
+      grip.focus({preventScroll:true});
+      grip.setPointerCapture(event.pointerId);
+      const from=Number(grip.dataset.goalGrip),row=grip.closest('.bt-priority');
+      drag={id:event.pointerId,from,to:from,row,y:event.clientY};
+      row.classList.add('bt-priority-dragged');
+    });
+    priorities.addEventListener('pointermove',event=>{
+      if(drag?.id!==event.pointerId)return;
+      drag.y=event.clientY;
+      markDrop();
+      if(!scrollFrame)scrollFrame=requestAnimationFrame(scrollWhileDragging);
+    });
+    priorities.addEventListener('pointerup',event=>{if(drag?.id===event.pointerId)finishDrag(true)});
+    for(const kind of ['pointercancel','lostpointercapture']){
+      priorities.addEventListener(kind,event=>{if(drag?.id===event.pointerId)finishDrag(false)});
+    }
+    priorities.addEventListener('keydown',event=>{
+      const grip=event.target.closest('[data-goal-grip]');
+      if(!grip)return;
+      if(drag&&event.key==='Escape'){event.preventDefault();finishDrag(false);return}
+      const jump=event.key==='ArrowUp'?-1:event.key==='ArrowDown'?1:0;
+      if(!jump||drag)return;
+      event.preventDefault();
+      const from=Number(grip.dataset.goalGrip);
+      reorder(from,Math.max(0,Math.min(selected.length-1,from+jump)));
+    });
+
+    paint();
+    m.body.addEventListener('click',event=>{
+      const chip=event.target.closest('[data-bt-goal]');
+      if(!chip||drag)return;
+      const goal=chip.dataset.btGoal,index=selected.indexOf(goal);
+      if(index>=0)selected.splice(index,1);else selected.push(goal);
+      paint();
+      [...m.body.querySelectorAll('[data-bt-goal]')].find(el=>el.dataset.btGoal===goal)?.focus({preventScroll:true});
+    });
     $(m.body,'[data-bt=save-goals]').onclick=watch(m,async()=>{await api(ctx,'profile','PUT',{goals:selected});await finishSave(ctx,m,'目标顺序已保存')});
   }
   function exerciseBrowser(ctx,kind='record'){
@@ -133,8 +226,16 @@
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
       w.rest!=null?'组间休息 '+fmt(w.rest)+' 秒':''].filter(Boolean).join(' · ');
   }
+  function timingDetails(w){
+    const timings=w.videoTiming?.segments;
+    if(!done(w)||!timings?.some(row=>[row.descent,row.hold,row.ascent].some(value=>value!=null)))return '';
+    const labels={descent:'下蹲',hold:'停顿',ascent:'起身'};
+    return '<details class="bt-timing-record"><summary>'+(w.videoTiming.source==='video'?'查看核对过的视频节奏':'查看手动填写的节奏')+'</summary><ol>'
+      +timings.map(rep=>'<li>'+ (Object.entries(labels).filter(([key])=>rep[key]!=null)
+        .map(([key,name])=>name+' '+fmt(rep[key],2)+' 秒').join(' · ')||'这次未填写节奏')+'</li>').join('')+'</ol></details>';
+  }
   function exerciseRows(ctx,records,showDate=false){
-    const row=w=>'<div class="bt-record">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
+    const row=w=>'<div class="bt-record">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
       +(!w.failed&&completed(w)<w.sets?button('完成','complete','secondary','check',w.id):'')+button('编辑','edit-workout','secondary','',w.id)+button('删除','delete-workout','secondary','',w.id)+'</div></div>';
     return records.slice(0,6).map(row).join('')+(records.length>6?'<details class="fx-more"><summary>查看其余 '+fmt(records.length-6)+' 项</summary>'+records.slice(6).map(row).join('')+'</details>':'');
   }
@@ -313,7 +414,7 @@
     const today=byDay.get(s.today)||[],completedToday=today.filter(done);
     const summary=stats([['今日实做动作',completedToday.length,'项'],['实际完成组数',totalSets(completedToday),'组'],['实际训练量',totalVolume(completedToday),'公斤']]);
     const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+'</div>';
-    const head='<header class="fx-head"><div><div class="fx-kicker"><i></i>训练管理<span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+button('记录训练','library','primary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
+    const head='<header class="fx-head"><div><div class="fx-kicker"><i></i>训练管理<span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+button('记录训练','library','primary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="next-training">下一练</button><button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
     const plans=sorted.filter(w=>!w.failed&&completed(w)<w.sets),todayPlans=plans.filter(w=>w.date===s.today).sort((a,b)=>a.id-b.id);
     const pending=plans.filter(w=>w.date!==s.today).sort((a,b)=>(a.date>=s.today?0:1)-(b.date>=s.today?0:1)||(a.date>=s.today?a.date.localeCompare(b.date):b.date.localeCompare(a.date)));
     const content=isPlan

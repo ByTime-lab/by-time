@@ -1,0 +1,47 @@
+.coach-loop {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 16px;
+}
+
+.coach-loop-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 13px;
+  min-height: 77px;
+  padding: 13px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--banner);
+  text-align: left;
+}
+
+.coach-loop-card:hover { border-color: var(--lime); }
+.coach-loop-card:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+
+.coach-loop-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--olive);
+  color: var(--lime);
+}
+
+.coach-loop-copy { display: grid; min-width: 0; gap: 4px; }
+.coach-loop-copy strong { color: var(--text); font-size: 16px; line-height: 1.25; }
+.coach-loop-copy small { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.coach-loop-arrow { display: flex; color: var(--lime); }
+
+@media (max-width: 540px) {
+  .coach-loop { gap: 8px; margin: 9px 0 12px; }
+  .coach-loop-card { gap: 7px; padding: 8px; min-height: 68px; border-radius: 11px; }
+  .coach-loop-icon { width: 29px; height: 29px; border-radius: 7px; }
+  .coach-loop-icon svg { width: 18px; height: 18px; }
+  .coach-loop-copy strong { font-size: 14px; }
+  .coach-loop-copy small { font-size: 11px; }
+  .coach-loop-arrow svg { width: 12px; height: 12px; }
+}

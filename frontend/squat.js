@@ -224,7 +224,7 @@
         + ' · 起身约 ' + seconds(rep.ascent) + '</span></button></li>';
     }).join('');
     host.innerHTML = '<div class="squat-stats"><div><strong data-squat-count>' + result.reps.length
-      + '</strong><span>确认次数</span></div><div><strong>' + average('descent') + '</strong><span>平均下蹲</span></div>'
+      + '</strong><span>识别次数</span></div><div><strong>' + average('descent') + '</strong><span>平均下蹲</span></div>'
       + '<div><strong>' + average('ascent') + '</strong><span>平均起身</span></div></div>'
       + (flags ? '<p class="fx-note">部分片段的动作不完整或关键点不清楚，只统计了能确认的次数。</p>' : '')
       + '<h3>逐次节奏</h3><ol class="squat-reps">' + rows + '</ol>';
@@ -238,7 +238,93 @@
     };
   }
 
-  function open() {
+  function workoutEditor(host, ctx, dialog, result) {
+    const phases = [['descent', '下蹲'], ['hold', '底部停顿'], ['ascent', '起身']];
+    const exercises = ctx.state.exercises.filter(exercise => [1, 13, 27].includes(exercise.id));
+    const readValue = (form, key) => form.elements[key].value === '' ? null : form.elements[key].valueAsNumber;
+    const field = (label, name, options='') => '<label class="fx-field"><span>' + label
+      + '</span><input type="number" name="' + name + '" ' + options + '></label>';
+    const identified = result?.status === 'ok';
+    const original = identified ? result.reps : [];
+    const options = exercises.map(item => '<option value="' + item.id + '"' + (item.id === 13 ? ' selected' : '')
+      + '>' + item.name + '</option>').join('');
+    host.innerHTML = '<form class="fx-form squat-confirm" data-squat-confirmation><header><h3>核对这一组深蹲</h3><p class="fx-note">'
+      + (identified ? '校正次数和逐次节奏后，可记入一次实际训练。' : '手动填写实际次数。节奏可以留空。')
+      + '只保存你确认的训练数据，视频留在当前设备。</p></header><div class="fx-fieldgrid">'
+      + '<label class="fx-field"><span>记录日期</span><input type="date" name="date" required max="' + ctx.state.today
+      + '" value="' + ctx.state.today + '"></label><label class="fx-field"><span>深蹲类型</span><select name="exerciseId">' + options + '</select></label>'
+      + field('实际次数', 'reps', 'min="1" max="100" step="1" required value="' + Math.min(100, original.length || 1) + '"')
+      + field('外加负重（公斤）', 'weight', 'min="0" max="1200" step="0.01" required value="0"')
+      + field('主观强度（一级至十级）', 'effort', 'min="1" max="10" step="0.1"')
+      + field('主观疲劳（一级至十级）', 'fatigue', 'min="1" max="10" step="1"')
+      + '</div><details class="fx-details"' + (original.length ? ' open' : '') + '><summary>核对每次动作的节奏</summary>'
+      + '<div class="squat-edit-segments"></div></details><div class="fx-form-foot"><button type="submit" class="fx-btn fx-primary"'
+      + ' data-squat-save>确认并保存实际训练</button></div></form>';
+    const form = host.querySelector('form');
+    const count = form.elements.reps;
+    const segments = form.querySelector('.squat-edit-segments');
+    const save = form.querySelector('[data-squat-save]');
+    const load = form.elements.weight;
+    const key = crypto.randomUUID();
+    let timings = original.map(rep => Object.fromEntries(phases.map(([phase]) => [phase, Math.round(rep[phase] * 100) / 100])));
+    let previousExercise;
+
+    function updateWeight() {
+      const exercise = Number(form.elements.exerciseId.value);
+      const bodyweight = exercise === 13;
+      if (bodyweight) load.value = '0';
+      else if (previousExercise === 13) load.value = '';
+      load.readOnly = bodyweight;
+      previousExercise = exercise;
+    }
+
+    function updateRows() {
+      if (!count.validity.valid) return;
+      segments.innerHTML = Array.from({length:count.valueAsNumber}, (_, index) =>
+        '<fieldset><legend>第 ' + (index + 1) + ' 次</legend><div class="squat-segment-grid">'
+        + phases.map(([phase, text]) => field(text + '（秒）', phase + '-' + index,
+          'min="0" max="60" step="0.01" value="' + (timings[index]?.[phase] ?? '') + '"')).join('')
+        + '</div></fieldset>').join('');
+    }
+
+    function collect(count) {
+      return Array.from({length:count}, (_, index) => Object.fromEntries(phases.map(([phase]) =>
+        [phase, form.elements[phase + '-' + index] ? readValue(form, phase + '-' + index) : null])));
+    }
+
+    count.onchange = () => {
+      if (!count.validity.valid) return;
+      timings = collect(count.valueAsNumber);
+      updateRows();
+    };
+    form.elements.exerciseId.onchange = updateWeight;
+    updateWeight();
+    updateRows();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (save.disabled || !form.reportValidity()) return;
+      const reps = count.valueAsNumber;
+      const payload = {confirm:true, requestId:key, date:form.elements.date.value,
+        exerciseId:Number(form.elements.exerciseId.value), weight:readValue(form, 'weight'), reps,
+        effort:readValue(form, 'effort'), fatigue:readValue(form, 'fatigue'),
+        videoTiming:{source:identified?'video':'manual', segments:collect(reps)}};
+      save.disabled = true;
+      dialog.error('');
+      try {
+        await ctx.api('training-video/confirm', {method:'POST', body:JSON.stringify(payload)});
+        dialog.finish();
+        await ctx.refresh();
+        ctx.toast?.('这组深蹲已记为实际训练，可查看下一练。');
+      } catch (error) {
+        if (form.isConnected) dialog.error(error.message);
+      } finally {
+        save.disabled = false;
+      }
+    };
+    return form;
+  }
+
+  function open(ctx) {
     const dialog = window.ByTimeFeatures.layer('深蹲节奏分析', '本机视频',
       '<p class="fx-copy">用固定机位从侧面拍摄一人，头到脚完整入镜。片段开始和结束时各留一小段站立画面。</p>'
       + '<label class="fx-file">选择深蹲视频<input type="file" accept="video/*,.mov,.m4v" data-squat-file></label>'
@@ -247,7 +333,8 @@
       + '<div class="squat-actions" hidden><button type="button" class="fx-btn fx-primary" data-squat-analyze>分析深蹲</button>'
       + '<button type="button" class="fx-btn fx-secondary" data-squat-cancel hidden>停止分析</button></div>'
       + '<progress data-squat-progress aria-label="视频分析进度" max="1" hidden></progress>'
-      + '<p data-squat-status class="fx-note" role="status"></p><section class="squat-results" aria-label="深蹲节奏结果"></section>');
+      + '<p data-squat-status class="fx-note" role="status"></p><section class="squat-results" aria-label="深蹲节奏结果"></section>'
+      + (ctx?.state ? '<button type="button" class="fx-btn fx-secondary" data-squat-manual>手动记一组</button><div data-squat-editor></div>' : ''));
     const query = s => dialog.body.querySelector(s);
     const input = query('[data-squat-file]');
     const video = query('[data-squat-video]');
@@ -257,6 +344,8 @@
     const meter = query('[data-squat-progress]');
     const status = query('[data-squat-status]');
     const host = query('.squat-results');
+    const manual = query('[data-squat-manual]');
+    const editor = query('[data-squat-editor]');
     let currentUrl;
     let controller;
     let probingDuration = false;
@@ -278,6 +367,7 @@
       controls.hidden = true;
       status.textContent = '正在读取视频…';
       host.replaceChildren();
+      editor?.replaceChildren();
     };
     function showDuration() {
       if (video.readyState < 1 || probingDuration || controller) return;
@@ -327,18 +417,25 @@
       video.load();
     }, {once: true});
     cancel.onclick = () => controller?.abort();
+    if (manual) manual.onclick = () => {
+      dialog.error('');
+      workoutEditor(editor, ctx, dialog);
+      editor.querySelector('[name="reps"]').focus({preventScroll:true});
+    };
     analyze.onclick = async () => {
       if (controller || probingDuration || controls.hidden) return;
       controller = new AbortController();
       const {signal} = controller;
       video.pause();
       input.disabled = analyze.disabled = true;
+      if (manual) manual.disabled = true;
       video.controls = false;
       meter.hidden = cancel.hidden = false;
       meter.value = 0;
       dialog.error('');
       status.textContent = '正在加载本机姿态模型…';
       host.replaceChildren();
+      editor?.replaceChildren();
       try {
         const result = await inspectVideo(video, progress => {
           meter.value = progress;
@@ -347,6 +444,7 @@
         if (signal.aborted || !dialog.dialog.isConnected) return;
         status.textContent = '分析完成';
         showResults(host, result, video);
+        if (editor && result.status === 'ok') workoutEditor(editor, ctx, dialog, result);
         video.currentTime = result.reps[0]?.start ?? 0;
       } catch (error) {
         if (!dialog.dialog.isConnected) return;
@@ -354,6 +452,7 @@
         status.textContent = signal.aborted ? '已停止。可以重新开始分析。' : '';
       } finally {
         input.disabled = analyze.disabled = false;
+        if (manual) manual.disabled = false;
         video.controls = true;
         meter.hidden = cancel.hidden = true;
         controller = null;

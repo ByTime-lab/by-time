@@ -50,6 +50,10 @@ await runBrowser(async ({js,send,view,click,wait,shot,language,url}) => {
   await click('[data-intro-next]');
   await language('窄屏饮食教程');
   assert.equal(await js('document.querySelector("[aria-current=step]").dataset.introStep'), '1');
+  await click('[data-intro-diet-reference]');
+  await wait(() => js('Boolean(document.querySelector(".diet-pattern"))'),'饮食教程未打开资料库');
+  await click('[data-diet-return]');
+  assert.equal(await js('document.querySelector("[aria-current=step]").dataset.introStep'), '1');
   await click('[data-intro-back]');
   await click('[data-intro-step="2"]');
   await language('目标模式教程');

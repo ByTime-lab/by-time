@@ -231,8 +231,10 @@
           consent.innerHTML='<div class="tp-consent"><p>请先配置文字模型，仍可使用本地训练草案。</p>'+btn('打开模型服务','model-settings')+'</div>';
           return;
         }
+        const privateEngine=bound.destination.kind==='local-training';
+        const purpose=privateEngine?'本机服务根据以下训练与恢复数据调整候选草案。':'用途为判断训练目标和安排。发送内容如下，模型服务可能计费。';
         consent.innerHTML='<div class="tp-consent"><b>确认发送本次规划摘要</b><p>接收方 '+esc(bound.destination.baseUrl)+' · '+esc(bound.destination.model)+'</p>'+
-          '<p>用途为判断训练目标和安排。发送内容如下，模型服务可能计费。</p><pre>'+esc(bound.outboundSummary)+'</pre>'+btn('确认发送并生成草案','model-generate',true)+'</div>';
+          '<p>'+purpose+'</p><pre>'+esc(bound.outboundSummary)+'</pre>'+btn('确认发送并生成草案','model-generate',true)+'</div>';
         const confirm=consent.querySelector('[data-tp=model-generate]');
         confirm.onclick=()=>{
           if(!arming||serialize(pending)!==serialize(state.settings))return;

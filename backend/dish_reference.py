@@ -4,6 +4,7 @@ import json
 import math
 from unicodedata import normalize
 
+from .allergens import classify_allergens
 from .catalog_reference import MAX_FOOD_ID
 from .formulas import NUTRIENTS
 
@@ -18,7 +19,23 @@ def dish_name_key(name):
     return "".join(normalize("NFKC", name).split()).lower()
 
 
-def load_dish_references(path, *, research=False):
+def _recipe_details(row):
+    yld = row["yieldGrams"]
+    raw = row["ingredients"]
+    if (type(yld) not in (int, float) or not math.isfinite(yld) or yld <= 0
+            or not isinstance(raw, list) or not raw):
+        raise ValueError("菜品参考配方缺少分量或食材。")
+    for ingredient in raw:
+        fid, grams = ingredient["fdcId"], ingredient["grams"]
+        if (type(fid) is not int or not 0 < fid < MAX_FOOD_ID
+                or type(grams) not in (int, float) or not math.isfinite(grams) or grams <= 0
+                or not isinstance(ingredient["name"], str) or not ingredient["name"].strip()
+                or ingredient["sourceUrl"] != f"https://fdc.nal.usda.gov/food-details/{fid}/nutrients"):
+            raise ValueError("菜品参考配方的食材无效。")
+    return {"yieldGrams": yld, "ingredients": raw}
+
+
+def load_dish_references(path, *, research=False, with_ingredients=False):
     document = json.loads(path.read_text(encoding="utf-8"))
     source = document["source"]
     expected_url = RESEARCH_URL if research else SOURCE_URL
@@ -50,6 +67,10 @@ def load_dish_references(path, *, research=False):
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= (1000 if nutrient == "kcal" else 100):
                 raise ValueError("菜品参考数值无效。")
         context = {field: row[field] for field in ("preparation", "note") if row.get(field)}
+        recipe = _recipe_details(row) if not research else {}
+        if with_ingredients:
+            context.update(recipe)
+        context["allergen_info"] = classify_allergens(name, recipe.get("ingredients"), recipe_reference=True)
         foods[identifier] = dict(id=identifier, name=name, aliases=aliases, category=row["category"],
                                  source=dict(source, kind="research-recipe" if research else "dish-recipe"),
                                  **context, **values)
