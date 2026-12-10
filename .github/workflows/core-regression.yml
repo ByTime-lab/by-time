@@ -39,3 +39,5 @@ jobs:
         run: node tests/browser_training_planner.mjs
       - name: 检查下一练的恢复记录和采纳流程
         run: node tests/browser_coach_loop.mjs
+      - name: 检查训练与分析页的全身热图
+        run: node tests/browser_body_heatmap.mjs

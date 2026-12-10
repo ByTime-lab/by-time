@@ -57,11 +57,11 @@
       list + '</div></div></div>';
   }
 
-  function mount(root,ctx) {
-    const anchor = $(root,'.pf-shell') || $(root,'.fx-head');
+  function mount(root,ctx,anchor = $(root,'.pf-shell') || $(root,'.fx-head')) {
     if (!anchor || $(root,'.bh-card')) return;
     const card = document.createElement('section');
     card.className = 'fx-card bh-card';
+    card.tabIndex = -1;
     card.setAttribute('aria-label','全身训练热图');
     card.innerHTML = '<header class="bh-header"><div><h2>全身训练热图</h2><p>按完成的正式训练组数查看部位覆盖</p></div>' +
       '<div class="bh-periods" role="group" aria-label="热图统计时段"><button type="button" data-bh-period="7" aria-pressed="true">近七天</button>' +

@@ -1,4 +1,4 @@
-.bh-card{display:grid;gap:12px;min-width:0}
+.bh-card{display:grid;gap:12px;min-width:0;scroll-margin-top:70px}
 .bh-header{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:9px}
 .bh-header h2{font-size:21px;margin:0}
 .bh-header p,.bh-summary,.bh-caption{font-size:12px;color:var(--fx-muted);line-height:1.5;margin:0}

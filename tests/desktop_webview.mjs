@@ -169,6 +169,9 @@ try {
   })()`);
   assert.deepEqual(recognizedConditions, {minutes: 30, fatigue: 7}, '桌面包未加载训练文字识别。');
   await evaluate(`document.querySelector('dialog.nt-dialog [data-close]').click()`);
+  await evaluate(`location.hash = 'training'`);
+  await waitFor(() => evaluate(`document.querySelectorAll('.bt-page .bh-card svg').length === 2`),
+    '桌面训练页没有显示全身训练热图的正面与背面。');
   const recognized = await evaluate(`(async () => {
     const {FilesetResolver, PoseLandmarker} = await import('/vendor/pose/vision_bundle.mjs');
     const files = await FilesetResolver.forVisionTasks('/vendor/pose/wasm');
