@@ -2,8 +2,24 @@
 param([switch] $Browser)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$cache = Join-Path $root '.cache'
+$tempRoot = Join-Path $cache 'test-tmp'
+foreach ($directory in @($cache, $tempRoot)) {
+    $info = [System.IO.Directory]::CreateDirectory($directory)
+    if ($info.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "测试缓存目录不能是链接或挂载点：$directory"
+    }
+}
+$tempVariables = @('TMP', 'TEMP', 'TMPDIR')
+$previousTempPaths = @{}
+foreach ($name in $tempVariables) {
+    $previousTempPaths[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
 Push-Location -LiteralPath $root
 try {
+    foreach ($name in $tempVariables) {
+        [Environment]::SetEnvironmentVariable($name, $tempRoot, 'Process')
+    }
     if (Get-Command python -ErrorAction SilentlyContinue) {
         & python -m unittest discover -s tests -p 'test_*.py' -v
     } else {
@@ -24,5 +40,12 @@ try {
         }
     }
 } finally {
+    foreach ($name in $tempVariables) {
+        if ($null -eq $previousTempPaths[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $previousTempPaths[$name], 'Process')
+        }
+    }
     Pop-Location
 }

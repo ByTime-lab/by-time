@@ -2,34 +2,40 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdtemp, readFile, realpath, rm, mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { get } from 'node:http';
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = await realpath(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 const localJSON = url=>new Promise((ok,no)=>{const req=get(url,{agent:false,timeout:3000},r=>{
   let chunks='';r.setEncoding('utf8');r.on('data',s=>chunks+=s);
   r.on('end',()=>{try{if(r.statusCode!==200)throw Error(String(r.statusCode));ok(JSON.parse(chunks))}catch(e){no(e)}})});
   req.on('error',no);req.on('timeout',()=>req.destroy(Error('本机请求超时')))});
 export async function runBrowser(suite,{onboarding=false}={}){
-const tmp = await mkdtemp(join(tmpdir(), 'bytime-browser-'));
 const testDir = join(root, 'test-results');
 const browserPath = [process.env.BYTIME_BROWSER,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/chromium','/usr/bin/google-chrome'].filter(Boolean).find(existsSync);
 assert.ok(browserPath,'未找到浏览器。可通过 BYTIME_BROWSER 指定 Chrome 或 Edge 路径。');
+const cacheRoot = join(root, '.cache');
+const browserTempRoot = join(cacheRoot, 'test-browser');
+for (const directory of [cacheRoot, browserTempRoot]) {
+  await mkdir(directory, {recursive:true});
+  assert.equal(await realpath(directory), directory, '测试缓存目录不能指向其他位置。');
+}
+const tmp = await mkdtemp(join(browserTempRoot, 'bytime-browser-'));
+const childEnvironment = {...process.env, TMP:tmp, TEMP:tmp, TMPDIR:tmp};
 const failLog = [];
 const freePort = async () => {
   const server = createServer(); server.listen(0, '127.0.0.1'); await once(server,'listening');
   const port=server.address().port; await new Promise(ok=>server.close(ok)); return port;
 };
 const run = (exe,args) => {
-  const child=spawn(exe,args,{cwd:root,windowsHide:true,stdio:['ignore','ignore','pipe']});
+  const child=spawn(exe,args,{cwd:root,env:childEnvironment,windowsHide:true,stdio:['ignore','ignore','pipe']});
   child.stderr.on('data',data=>{failLog.push(String(data));if(failLog.length>10)failLog.shift()});
   child.on('error',err=>failLog.push(String(err)));return child;
 };
@@ -102,8 +108,9 @@ try {
 } finally {
   if(ws && ws.readyState===1)ws.close();
   for(const child of [chrome,app])if(child&&child.exitCode===null){const exit=once(child,'exit').catch(()=>{});child.kill();await Promise.race([exit,sleep(3000)])}
-  // The only removed directory is the OS-generated temporary directory created above.
-  if(dirname(resolve(tmp))===resolve(tmpdir()) && /^bytime-browser-[\w-]+$/.test(basename(tmp))){
+  // Remove only the unique directory created inside this checkout for the current run.
+  if (dirname(tmp) === browserTempRoot && /^bytime-browser-[\w-]+$/.test(basename(tmp)) &&
+      await realpath(tmp).catch(() => null) === tmp) {
     await rm(tmp,{recursive:true,force:true,maxRetries:8,retryDelay:150}).catch(()=>{});
   }
 }

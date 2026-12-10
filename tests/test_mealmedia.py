@@ -1,5 +1,5 @@
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import date,timedelta
 from functools import partial
 from http.client import HTTPConnection
@@ -7,9 +7,10 @@ from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Thread
+from tempfile import SpooledTemporaryFile, TemporaryDirectory
+from threading import Event, Thread
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from backend.store import Store
@@ -26,9 +27,11 @@ class MealsAndPhotos(unittest.TestCase):
         self.today=date.today().isoformat()
         self.yesterday=(date.today()-timedelta(days=1)).isoformat()
         store=Store(Path(directory)/"test.db")
+        self.cache=Path(directory)/".cache"
         class QuietHandler(Handler):
             def log_message(self,*args):pass
-        self.server=resources.enter_context(ThreadingHTTPServer(("127.0.0.1",0),partial(QuietHandler,store=store)))
+        handler=partial(QuietHandler,store=store,cache_dir=self.cache)
+        self.server=resources.enter_context(ThreadingHTTPServer(("127.0.0.1",0),handler))
         thread=Thread(target=self.server.serve_forever,kwargs={"poll_interval":.05},daemon=True)
         thread.start()
         resources.callback(thread.join,2)
@@ -91,3 +94,38 @@ class MealsAndPhotos(unittest.TestCase):
         self.assertEqual(self.call("GET",photo_path),PNG)
         self.call("DELETE",photo_path)
         self.assertEqual(self.call("GET","state")["mealPhotos"],[])
+
+    def test_archive_rolls_over_into_application_cache_and_is_removed(self):
+        self.call("POST","meals",{"date":self.today,"name":"晚餐","dishes":[{"name":"清蒸鱼"}]})
+        disk_files=[]
+        closed=Event()
+
+        @contextmanager
+        def spool(*,max_size,mode,dir):
+            try:
+                with SpooledTemporaryFile(max_size=1,mode=mode,dir=dir) as file:
+                    disk_files.append(file)
+                    yield file
+            finally:
+                closed.set()
+
+        with patch("server.SpooledTemporaryFile",side_effect=spool) as open_spool:
+            with ZipFile(BytesIO(self.call("GET","meal-photos/archive"))) as archive:
+                self.assertIn(self.today+"/饮食记录.txt",archive.namelist())
+            open_spool.assert_called_once_with(max_size=4*1024*1024,mode="w+b",dir=self.cache/"archive")
+        self.assertTrue(closed.wait(3))
+        self.assertTrue(disk_files[0]._rolled)
+        self.assertTrue(disk_files[0].closed)
+        self.assertEqual(list((self.cache/"archive").iterdir()),[])
+
+    def test_pages_model_assets_and_account_data_disable_browser_http_cache(self):
+        for path in ("/","/app.js","/vendor/pose/pose_landmarker_lite.task","/api/state?mode=personal"):
+            with self.subTest(path=path):
+                connection=HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
+                try:
+                    connection.request("HEAD",path)
+                    reply=connection.getresponse()
+                    self.assertEqual(reply.status,200)
+                    self.assertEqual(reply.getheader("Cache-Control"),"no-store")
+                finally:
+                    connection.close()

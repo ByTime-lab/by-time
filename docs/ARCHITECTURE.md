@@ -2,6 +2,8 @@
 
 Python 标准库进程提供静态页面和同源接口，SQLite 保存用户记录。浏览器端使用原生脚本及矢量图标，不加载外部运行依赖。服务器只监听本机回环地址。
 
+服务临时目录位于项目 `.cache/tmp`。打包饮食时，小压缩包先建在内存，超过 4 MiB 使用 `.cache/archive` 中的临时文件，传输结束后关闭并清理。页面、模型资源和应用数据使用 `Cache-Control: no-store`。Windows 专用窗口使用同一项目下的 `.cache/browser-profile`、`.cache/browser-disk` 和 `.cache/browser-tmp`。
+
 | 模块 | 职责 |
 | --- | --- |
 | `server.py`、`backend/store.py` | 接口、档案隔离、业务校验及数据库写入 |

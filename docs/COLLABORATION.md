@@ -1,0 +1,41 @@
+# 在 GitHub 协作
+
+## 第一次在 Windows 使用
+
+公开仓库 [ByTime-lab/by-time](https://github.com/ByTime-lab/by-time) 可以直接克隆。维护者可为经常协作的朋友配置 `Write` 权限。其他贡献者可在自己的 GitHub 账号下派生仓库，再向主仓库发起拉取请求。每台电脑安装 Git 和 Python 3，本项目在 Python 3.13 上验证过。
+
+在计划放代码的目录里运行以下命令。希望步时的缓存也在 D 盘时，从 D 盘的目录开始。
+
+```powershell
+git clone https://github.com/ByTime-lab/by-time.git
+Set-Location .\by-time
+python server.py --port 8765
+```
+
+在自己的电脑打开[本机步时](http://127.0.0.1:8765/)。也可按项目首页说明使用专用窗口。仓库负责同步源代码，每台电脑的 SQLite、餐食照片和模型配置由该电脑自己保存。
+
+## 开始一次改动
+
+朋友和 Codex 都从 GitHub 上已合并的 `main` 开始。以下命令适用于没有待保留改动的工作区，新任务换用不同的分支名。
+
+```powershell
+git status --short --branch
+git fetch origin main
+git rev-parse --short origin/main
+git switch -c fix/nutrition-calendar origin/main
+```
+
+Codex 工作分支使用 `codex/` 前缀。已有任务先查看当前分支的提交和差异，再整合远程的新提交。遇到另一项未提交的工作时，可在从最新 `origin/main` 建立的独立工作树中继续。并行预览时可以用 `python server.py --port 8766 --db .cache/dev-test.sqlite3` 启动独立的测试实例。
+
+改完运行 `./scripts/test.ps1`，改动了页面或交互时用 `./scripts/test.ps1 -Browser`。准备发起拉取请求前，再抓取主仓库的 `main`。如果主仓库继续前进，就在任务分支整合新提交并重测。把任务分支推送到有写入权限的仓库，在 GitHub 提交面向步时主仓库 `main` 的拉取请求，附上 Windows 复现步骤和测试结果。直接克隆主仓库时，`origin` 指向主仓库。使用派生仓库时，可以另设 `upstream` 指向主仓库，并在命令中相应替换远程名及分支引用。
+
+## 接收朋友已合并的更新
+
+工作区可以安全切换时，更新本地 `main`。
+
+```powershell
+git switch main
+git pull --ff-only origin main
+```
+
+更新后停止正在运行的本机步时服务，从同一个目录重新启动，再刷新页面。用 `python server.py` 或 `./scripts/start.ps1` 在终端运行时，按 Ctrl+C 停止后即可重新启动。浏览器使用 `127.0.0.1` 上的服务，后台进程仍在运行时，重新打开标签页会继续访问该进程。

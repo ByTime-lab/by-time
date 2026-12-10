@@ -23,6 +23,7 @@ from backend import training_plan_model, training_planner
 
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
+CACHE=ROOT/".cache"
 
 
 class Problem(Exception):
@@ -34,8 +35,9 @@ class Handler(BaseHTTPRequestHandler):
     server_version="ByTime/1.0"
     sys_version=""
 
-    def __init__(self,*args,store=None,**kwargs):
+    def __init__(self,*args,store=None,cache_dir=CACHE,**kwargs):
         self.store=store
+        self.cache_dir=cache_dir
         super().__init__(*args,**kwargs)
 
     def bytes_out(self,status,body,kind,extra=None):
@@ -47,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type",kind)
         self.send_header("Content-Length",str(length))
-        self.send_header("Cache-Control","no-store" if "json" in kind or kind.startswith("image/") or kind=="application/zip" else "no-cache")
+        self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("Cross-Origin-Resource-Policy","same-origin")
@@ -90,7 +92,9 @@ class Handler(BaseHTTPRequestHandler):
         if route=="meal-photos/archive" and method=="GET":
             first=day(q["from"]) if "from" in q else None
             last=day(q["to"]) if "to" in q else None
-            with SpooledTemporaryFile(max_size=4*1024*1024,mode="w+b") as zipped:
+            archive_cache=self.cache_dir/"archive"
+            archive_cache.mkdir(parents=True,exist_ok=True)
+            with SpooledTemporaryFile(max_size=4*1024*1024,mode="w+b",dir=archive_cache) as zipped:
                 db.execute("BEGIN")
                 meals=self.store.records(db,uid,"meals",first,last)
                 mealmedia.archive(db,uid,meals,zipped,first,last)
@@ -376,6 +380,10 @@ def main():
     parser.add_argument("--port",type=int,default=8765)
     parser.add_argument("--db",default=os.getenv("BYTIME_DB") or str(ROOT/"database/bytime.sqlite3"))
     args=parser.parse_args()
+    temporary=CACHE/"tmp"
+    temporary.mkdir(parents=True,exist_ok=True)
+    for variable in ("TMPDIR","TEMP","TMP"):
+        os.environ[variable]=str(temporary)
     server=ThreadingHTTPServer(("127.0.0.1",args.port),partial(Handler,store=Store(args.db)))
     print(f"本地访问地址 http://127.0.0.1:{server.server_port}",flush=True)
     try:
