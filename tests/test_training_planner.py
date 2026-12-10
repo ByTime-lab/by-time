@@ -90,7 +90,35 @@ class TrainingPlannerTests(unittest.TestCase):
         draft = self.recommendation()["draft"]
         self.assertIn("quadriceps",draft["days"][0]["bodyPartIds"])
         self.assertIn("chest",draft["days"][1]["bodyPartIds"])
+        self.assertEqual([day["splitDay"] for day in draft["days"]], [2, 1, 2])
         self.assertTrue(any("下一组" in note for note in draft["notes"]))
+
+    def test_chest_back_legs_start_with_main_patterns_and_keep_load_specific(self):
+        self.store.write(self.db, 2, "profile", "PUT", None, {
+            "equipment": "杠铃、哑铃、拉力器、固定器械、单杠", "trainingDays": 3,
+        })
+        chest_back_legs = [["chest","triceps"], ["back","biceps"], ["quadriceps","hamstrings","glutes","calves"]]
+        self.setting({"split":"push-pull-legs", "goal":"max-strength",
+                      "splitDays":{"push-pull-legs":chest_back_legs}})
+        self.workout(15, -10, 40)
+        draft = self.recommendation()["draft"]
+        self.assertEqual([day["bodyPartIds"] for day in draft["days"]], chest_back_legs)
+        sessions = [[row for row in draft["workouts"] if row["date"] == day["date"]] for day in draft["days"]]
+        self.assertEqual([(row["exerciseId"], row["role"]) for row in sessions[0]][0], (4, "主项"))
+        self.assertEqual(sessions[0][0]["weight"], 0)
+        self.assertEqual([row["exerciseId"] for row in sessions[1][:2]], [6, 8])
+        self.assertEqual([row["exerciseId"] for row in sessions[2][:2]], [1, 2])
+        self.assertNotIn(5, [row["exerciseId"] for row in sessions[2]])
+
+    def test_main_patterns_respect_equipment_and_put_explicit_specialty_first(self):
+        self.setting({"split":"custom", "customDays":[["quadriceps","hamstrings"]], "goal":"deadlift"})
+        session = self.recommendation()["draft"]["workouts"]
+        self.assertEqual([(row["exerciseId"], row["role"]) for row in session], [(5, "专项"), (1, "主项")])
+        self.store.write(self.db, 2, "profile", "PUT", None, {"equipment":"徒手"})
+        self.setting({"customDays":[["chest"],["back"],["quadriceps"]], "goal":"muscle-gain"})
+        draft = self.recommendation()["draft"]
+        self.assertEqual([row["exerciseId"] for row in draft["workouts"]], [16, 13])
+        self.assertEqual(draft["days"][1]["missingBodyParts"], ["背部"])
 
     def test_preset_body_part_overrides_preserve_order_and_survive_switching(self):
         three = [["chest","triceps"],["shoulders"],["back","biceps"]]

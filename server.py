@@ -385,6 +385,10 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN")
                     result=next_training.preview(self.store.state(db,uid,selected),selected,data.get("preferences"))
                     self.json_out(200,result);return
+                if method=="POST" and route=="training-planner/preview":
+                    db.execute("BEGIN")
+                    result=training_planner.preview(self.store.state(db,uid,selected),selected,data)
+                    self.json_out(200,result);return
                 if method=="PUT" and route=="next-meal/preferences":
                     db.execute("BEGIN IMMEDIATE")
                     result=next_meal.save_preferences(db,uid,data)

@@ -26,6 +26,12 @@
 
 推荐服务返回 `goalId`、`goalReason` 以及由候选序号、建议组数与理由组成的 `choices`。主应用校验目标和候选归属，验证建议组数，用户确认后再采纳进计划。服务未配置或不可用时可继续使用本地训练草案。训练推荐的公开数据实验、模型权重和算法实现由独立私有仓库维护。
 
+### 本地主项选择依据
+
+- 最大力量目标优先练当次最重要的动作。胸部从水平推选择卧推或同模式变式。背部在器材允许时安排划船和引体向上或下拉。腿部将膝主导深蹲与后链髋铰链配对。具体动作顺序由步时维护，并根据已选专项、器材和分化调整。动作顺序对优先动作的力量进步更有影响，对增肌未见明确的顺序优势。 [ACSM 2026 立场声明](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/) · [Nunes 等动作顺序荟萃分析](https://pubmed.ncbi.nlm.nih.gov/32077380/) · [Iversen 等训练时间效率综述](https://pubmed.ncbi.nlm.nih.gov/34125411/)
+- 器材不足时从同类动作中选择，例如哑铃地板卧推、标准俯卧撑和高脚杯深蹲。上次的负重只用于同一动作，缺少可用动作时显示对应部位。 [ACSM 2026 立场声明](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/)
+- 工程实现参考 Android Health Connect 的计划课表与实际记录分层，以及 wger 和 Liftosaur 的结构化训练安排。步时使用当前分化设置生成同一份可预览、可确认的草案，本地排序规则独立维护。 [Android Health Connect](https://developer.android.com/health-and-fitness/health-connect/features/training-plans) · [wger 例程文档](https://wger.readthedocs.io/en/latest/api/routines.html) · [Liftosaur](https://github.com/astashov/liftosaur)
+
 ### 合并前验证
 
 发往主仓库 `main` 的拉取请求运行 Windows 核心回归。测试覆盖离线营养快照、临时数据库、饮食照片识别与确认，以及深蹲计次、节奏和记录校验。饮食照片使用本机模拟服务。深蹲算法用合成姿态核对次数和节奏，浏览器用合成画面检查缺少人体时的反馈。运行所需命令与样例都在主仓库。

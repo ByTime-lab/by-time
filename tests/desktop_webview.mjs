@@ -146,6 +146,22 @@ try {
     }));
   })()`);
   assert.ok(coaching.every(part => part.status === 200), JSON.stringify(coaching));
+  const planner = await evaluate(`(async () => {
+    const base = '/api/training-planner';
+    const query = '?mode=demo';
+    const saved = await (await fetch(base + query)).json();
+    const preview = await fetch(base + '/preview' + query, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({...saved.settings, split: 'custom', customDays: [['chest']],
+        goal: 'max-strength', specialtyExerciseId: null}),
+    });
+    if (!preview.ok) throw new Error(await preview.text());
+    const draft = (await preview.json()).draft;
+    const after = await (await fetch(base + query)).json();
+    return {parts: draft.days[0]?.bodyPartIds, role: draft.workouts[0]?.role,
+      saved: JSON.stringify(saved.settings) === JSON.stringify(after.settings)};
+  })()`);
+  assert.deepEqual(planner, {parts: ['chest'], role: '主项', saved: true});
   await evaluate(`document.querySelector('[data-action="next-meal"]').click()`);
   await waitFor(() => evaluate(`!!document.querySelector('dialog [data-nm-reference]')`), '桌面窗口没有加载下一餐模式。');
   await evaluate(`document.querySelector('dialog [data-nm-reference]').click()`);

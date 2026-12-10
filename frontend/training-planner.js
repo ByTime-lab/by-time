@@ -41,8 +41,18 @@
     modal.dialog.classList.add('tp-dialog');
     const host=modal.body.querySelector('[data-tp-host]');
     let state, pending, ai=null, active='local', busy=false, arming=false;
+    let preview=null, previewTimer, previewController;
     const get=selector=>host.querySelector(selector);
     const serialize=value=>JSON.stringify(value);
+    const dirty=()=>serialize(pending)!==serialize(state.settings);
+    const isOpen=()=>modal.dialog.open&&host.isConnected;
+    const today='?date='+encodeURIComponent(ctx.state.today);
+
+    function cancelPreview(){
+      clearTimeout(previewTimer);
+      previewController?.abort();
+    }
+    modal.dialog.addEventListener('close',cancelPreview,{once:true});
 
     function selectedSplit(){
       return state.catalog.splits.find(row=>row.id===pending.split);
@@ -81,7 +91,7 @@
         presets+(rows?custom?'<div class="tp-custom">'+rows+(sequence.length<7?btn('增加一天','add-day'):'')+'</div>':'<ol class="tp-sequence" aria-label="分化部位安排">'+rows+'</ol>':'')+
         (duplicatePrimary?'<p class="fx-note" role="status">请为重复的主要部位重新选择。</p>':'')+
         (!custom&&pending.splitDays?.[pending.split]?'<button type="button" class="tp-link" data-tp="reset-split">恢复此分化的默认部位</button>':'')+
-        '<div class="tp-actions"><p class="fx-note" data-tp-save-hint></p>'+btn('保存设置并更新推荐','save',true)+'</div></section>';
+        '<div class="tp-actions"><p class="fx-note" data-tp-save-hint></p>'+btn('保存设置','save',true)+'</div></section>';
     }
 
     function readiness(draft){
@@ -92,46 +102,95 @@
       return '<section class="tp-readiness"><h3>训练与恢复依据</h3><div class="tp-facts">'+info+'</div>'+(reasons?'<ul>'+reasons+'</ul>':'')+'</section>';
     }
 
-    function draftRows(workouts){
-      const days=new Map(), existing=new Set(ctx.state.workouts.map(row=>row.date+'|'+row.exerciseId));
+    function draftRows(workouts,schedule,model){
+      const expected=new Map(schedule.map(day=>[day.date,day]));
+      const days=new Map(model?[]:schedule.map(day=>[day.date,[]]));
+      const existing=new Set(ctx.state.workouts.map(row=>row.date+'|'+row.exerciseId));
       workouts.forEach((row,index)=>{
         if(!days.has(row.date))days.set(row.date,[]);
         const taken=existing.has(row.date+'|'+row.exerciseId);
         const quantity=row.minutes?fmt(row.minutes)+' 分钟':row.sets+' 组 × '+row.reps+' 次'+(row.weight>0?' · '+fmt(row.weight)+' 公斤':'');
-        days.get(row.date).push('<label class="tp-workout"><input type="checkbox" data-tp-workout="'+index+'" '+(taken?'disabled':'')+'><span><b>'+esc(row.name)+'</b><small>'+esc(quantity)+(taken?' · 已安排':'')+'</small>'+(row.reason?'<small>'+esc(row.reason)+'</small>':'')+'</span></label>');
+        const role=row.role?'<small class="tp-workout-role">'+esc(row.role)+'</small>':'';
+        const facts='<span><b>'+esc(row.name)+role+'</b><small>'+esc(quantity)+(taken?' · 已安排':'')+'</small>'+
+          (row.reason?'<small>'+esc(row.reason)+'</small>':'')+'</span>';
+        days.get(row.date).push(preview?'<div class="tp-workout tp-preview-workout">'+facts+'</div>':
+          '<label class="tp-workout"><input type="checkbox" data-tp-workout="'+index+'"'+(taken?' disabled':'')+'>'+facts+'</label>');
       });
-      const expected=new Map((state.draft.days||[]).map(day=>[day.date,day]));
       return [...days].map(([day,rows])=>{
-        const parts=(expected.get(day)?.bodyParts||[]).join('、');
-        return '<div class="tp-day"><h4>'+short(day)+(parts?' <small>'+esc(parts)+'</small>':'')+'</h4>'+rows.join('')+'</div>';
+        const planned=expected.get(day);
+        const splitDay=planned?.splitDay?'<span class="tp-split-index">第 '+fmt(planned.splitDay)+' 练</span>':'';
+        const parts=(planned?.bodyParts||[]).join('、');
+        const missing=!model&&planned?.missingBodyParts?.length?'<p class="fx-note">暂无可用动作 · '+esc(planned.missingBodyParts.join('、'))+'</p>':'';
+        return '<div class="tp-day"><h4>'+splitDay+'<time datetime="'+esc(day)+'">'+short(day)+'</time>'+
+          (parts?' <small>'+esc(parts)+'</small>':'')+'</h4>'+rows.join('')+missing+'</div>';
       }).join('');
     }
 
     function renderDraft(){
-      const local=state.draft, model=active==='model'&&ai;
+      if(preview&&preview.status!=='ready'){
+        return readiness(state.draft)+'<section class="tp-draft" data-tp-preview="'+preview.status+'"><h3>本地训练预览</h3>'+
+          '<p class="fx-note" role="status">'+esc(preview.message||'正在根据当前设置更新建议…')+'</p></section>';
+      }
+      const local=preview?.draft||state.draft, model=active==='model'&&ai;
       const workouts=model?ai.workouts:local.workouts;
-      return readiness(local)+'<section class="tp-draft"><header class="tp-heading"><div><h3>'+(model?'模型建议草案':'本地训练草案')+'</h3>'+
-        '<p class="fx-note">勾选动作后可加入训练日历。</p></div>'+btn(model?'查看本地草案':'让模型判断',model?'local':'model-preview')+'</header>'+
-        '<div data-tp-consent></div>'+(model&&ai.goalName?'<div class="tp-suggested-goal"><div><b>建议目标 · '+esc(ai.goalName)+'</b><p class="fx-note">'+esc(ai.goalReason)+'</p></div>'+btn('采用建议目标','save-model-goal')+'</div>':'')+
-        (workouts.length?'<div data-tp-workouts>'+draftRows(workouts)+'</div><div class="tp-actions">'+btn('全选可用动作','check-all')+btn('加入所选动作','apply',true)+'</div>':
-          '<p class="fx-note">'+esc(model?'模型没有选出可加入的动作，可继续使用本地草案。':local.notes?.at(-1)||'当前设置暂无可用动作。')+'</p>')+'</section>';
+      const schedule=local.days||[];
+      const title=preview?'本地训练预览':model?'模型建议草案':'本地训练草案';
+      return readiness(local)+'<section class="tp-draft"'+(preview?' data-tp-preview="ready"':'')+'><header class="tp-heading"><div><h3>'+title+'</h3>'+
+        '<p class="fx-note">'+(preview?'保存设置后可将推荐动作加入训练日历。':'勾选动作后可加入训练日历。')+'</p></div>'+
+        (preview?'<span class="tp-preview-tag" role="status">未保存</span>':btn(model?'查看本地草案':'让模型判断',model?'local':'model-preview'))+'</header>'+
+        (preview?'':'<div data-tp-consent></div>')+(model&&ai.goalName?'<div class="tp-suggested-goal"><div><b>建议目标 · '+esc(ai.goalName)+'</b><p class="fx-note">'+esc(ai.goalReason)+'</p></div>'+btn('采用建议目标','save-model-goal')+'</div>':'')+
+        (workouts.length||!model&&schedule.length?'<div data-tp-workouts>'+draftRows(workouts,schedule,model)+'</div>':
+          '<p class="fx-note">'+esc(model?'模型没有选出可加入的动作，可继续使用本地草案。':local.notes?.at(-1)||'当前设置暂无可用动作。')+'</p>')+
+        (!preview&&workouts.length?'<div class="tp-actions">'+btn('全选可用动作','check-all')+btn('加入所选动作','apply',true)+'</div>':'')+'</section>';
     }
 
     function sync(){
-      const dirty=serialize(pending)!==serialize(state.settings);
-      get('[data-tp-save-hint]').textContent=dirty?'有待保存的设置。':'按已保存的分化和目标推荐。';
-      get('[data-tp="save"]').disabled=busy;
+      const changed=dirty();
+      get('[data-tp-save-hint]').textContent=changed?'有待保存的设置。':'按已保存的分化和目标推荐。';
+      for(const control of host.querySelectorAll('.tp-settings :is(button,select,input)'))control.disabled=busy;
       for(const action of ['apply','model-preview','check-all','save-model-goal']){
         const button=get('[data-tp="'+action+'"]');
-        if(button)button.disabled=dirty||busy;
+        if(button)button.disabled=changed||busy;
       }
       const apply=get('[data-tp="apply"]');
       if(apply&&!get('[data-tp-workout]:checked'))apply.disabled=true;
     }
 
-    function draw(){
-      host.innerHTML='<div class="tp-layout">'+config()+renderDraft()+'</div>';
+    function drawDraft(){
+      get('[data-tp-draft-host]').innerHTML=renderDraft();
       sync();
+    }
+
+    function draw(){
+      host.innerHTML='<div class="tp-layout">'+config()+'<div class="tp-draft-host" data-tp-draft-host></div></div>';
+      drawDraft();
+    }
+
+    function settingsChanged(rebuild=true){
+      cancelPreview();
+      arming=false;
+      ai=null;
+      active='local';
+      preview=dirty()?{status:'loading'}:null;
+      modal.error('');
+      if(rebuild)draw();
+      else drawDraft();
+      if(!preview)return;
+
+      const body=serialize(pending);
+      const controller=new AbortController();
+      previewController=controller;
+      previewTimer=setTimeout(async()=>{
+        if(!isOpen()||controller.signal.aborted)return;
+        let result;
+        try{
+          const {draft}=await ctx.api('training-planner/preview'+today,{method:'POST',body,signal:controller.signal});
+          result={status:'ready',draft};
+        }catch(error){result={status:'error',message:error.message}}
+        if(!isOpen()||controller.signal.aborted)return;
+        preview=result;
+        drawDraft();
+      },210);
     }
 
     async function run(button,work){
@@ -145,9 +204,10 @@
       finally{busy=false;button.disabled=false;if(state&&modal.dialog.isConnected)sync()}
     }
 
-    const today='?date='+encodeURIComponent(ctx.state.today);
     async function save(next){
       state=await send(ctx,'training-planner'+today,'PUT',next);
+      cancelPreview();
+      preview=null;
       pending=structuredClone(state.settings);
       ai=null;
       active='local';
@@ -165,8 +225,7 @@
         pending[key]=key==='specialtyExerciseId'?Number(target.value)||null:target.value||null;
         if(key==='split'&&pending.split==='custom'&&!pending.customDays.length)pending.customDays=[[]];
         if(key==='goal'&&pending.goal!=='movement-specialty')pending.specialtyExerciseId=null;
-        arming=false;
-        draw();
+        settingsChanged();
         get('[data-tp-setting="'+key+'"]').focus({preventScroll:true});
       }else if(target.hasAttribute('data-tp-primary')){
         const i=Number(target.dataset.tpPrimary), option=target.selectedOptions[0];
@@ -174,24 +233,17 @@
         if(!option||option.disabled){target.value=previous;return}
         if(option.value===previous)return;
         editableDays()[i]=[option.value,...helpers.filter(part=>part!==option.value)];
-        arming=false;
-        draw();
+        settingsChanged();
         get('[data-tp-primary="'+i+'"]').focus({preventScroll:true});
       }else if(target.dataset.tpSecondary){
         const days=editableDays(), i=Number(target.dataset.tpDay), part=target.dataset.tpSecondary;
         days[i]=target.checked?[...days[i],part]:days[i].filter(key=>key!==part);
         target.closest('details').querySelector('summary').textContent='辅助部位'+(days[i].length>1?' · '+(days[i].length-1)+' 项':'');
-        arming=false;
-        const consent=get('[data-tp-consent]');
-        if(consent)consent.innerHTML='';
-        sync();
+        settingsChanged(false);
       }else if(target.dataset.tpPart){
         const i=Number(target.dataset.tpDay), part=target.dataset.tpPart;
         pending.customDays[i]=target.checked?[...pending.customDays[i],part]:pending.customDays[i].filter(key=>key!==part);
-        arming=false;
-        const consent=get('[data-tp-consent]');
-        if(consent)consent.innerHTML='';
-        sync();
+        settingsChanged(false);
       }else if(target.matches('[data-tp-workout]'))sync();
     });
 
@@ -203,14 +255,13 @@
       if(action==='add-day'||action==='remove-day'){
         if(action==='add-day')pending.customDays.push([]);
         else pending.customDays.splice(Number(button.dataset.tpIndex),1);
-        arming=false;draw();return;
+        settingsChanged();return;
       }
       if(action==='preset'||action==='reset-split'){
         pending.splitDays??={};
         if(action==='preset')pending.splitDays[pending.split]=structuredClone(selectedSplit().presets[Number(button.dataset.tpIndex)].days);
         else delete pending.splitDays[pending.split];
-        arming=false;
-        draw();
+        settingsChanged();
         return;
       }
       if(action==='local'){active='local';arming=false;draw();return}
@@ -245,7 +296,7 @@
           '<p>'+purpose+'</p><pre>'+esc(bound.outboundSummary)+'</pre>'+btn('确认发送并生成草案','model-generate',true)+'</div>';
         const confirm=consent.querySelector('[data-tp=model-generate]');
         confirm.onclick=()=>{
-          if(!arming||serialize(pending)!==serialize(state.settings))return;
+          if(!arming||dirty())return;
           return run(confirm,async()=>{
             ai=await send(ctx,'training-planner/model-generate'+today,'POST',{confirm:true,previewToken:bound.previewToken});
             active='model';
@@ -270,7 +321,7 @@
         pending.goal=goal.id;
         if(goal.id!=='movement-specialty')pending.specialtyExerciseId=null;
       }
-      draw();
+      settingsChanged();
     }).catch(error=>{
       if(modal.dialog.isConnected){host.innerHTML='';modal.error(error.message)}
     });

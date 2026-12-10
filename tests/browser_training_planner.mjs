@@ -33,9 +33,40 @@ try{
     await click('[data-planner-goal=movement-specialty]');
     await fill('dialog [data-tp-setting=specialtyExerciseId]','27');
     await fill('dialog [data-tp-setting=split]','push-pull-legs');
-    const template=await js(`[...document.querySelectorAll('dialog [data-tp=preset]')].find(button=>button.textContent.includes('胸／肩／背'))?.dataset.tpIndex`);
+    const preset=name=>js(`[...document.querySelectorAll('dialog [data-tp=preset]')].find(button=>button.textContent.includes(${JSON.stringify(name)}))?.dataset.tpIndex`);
+    const template=await preset('胸／肩／背');
     assert.ok(template!=null,'三分化应提供胸肩背模板');
+    const pending='dialog [data-tp-preview=ready]';
+    const previews=()=>js(`Array.from(document.querySelectorAll('${pending} .tp-day h4'),heading=>heading.innerText)`);
+    await wait(()=>js(`!!document.querySelector('${pending}')`),'选择分化后未生成未保存预览');
+    const savedBefore=await api('training-planner');
+    await js(`(()=>{
+      const fetch=window.fetch.bind(window);
+      window.fetch=async(input,options)=>{
+        if(new URL(input,location.href).pathname!=='/api/training-planner/preview')return fetch(input,options);
+        window.fetch=fetch;
+        window.previousPreviewSignal=options.signal;
+        const response=fetch(input,{...options,signal:undefined});
+        await new Promise(resolve=>{window.completePreviousPreview=resolve});
+        window.previousPreviewReleased=true;
+        return response;
+      };
+    })()`);
+    await click('dialog [data-tp=preset][data-tp-index="'+await preset('胸／背／腿')+'"]');
+    await wait(()=>js('!!window.completePreviousPreview'),'未发出模板预览请求');
+    assert.equal((await previews()).length,0,'预览读取期间应清除上一份草案');
     await click('dialog [data-tp=preset][data-tp-index="'+template+'"]');
+    await wait(async()=> (await previews()).some(row=>row.includes('肩部')),'胸肩背模板未在保存前更新草案');
+    const latestPreview=await previews();
+    await js('window.completePreviousPreview()');
+    await wait(()=>js('window.previousPreviewReleased'),'旧模板的预览响应未返回');
+    assert.equal(await js('window.previousPreviewSignal.aborted'),true,'旧模板的请求应被取消');
+    assert.deepEqual(await previews(),latestPreview,'慢返回的旧模板不能覆盖当前建议');
+    assert.equal(await js('!!document.querySelector("dialog [data-tp=apply],dialog [data-tp=model-preview]")'),false);
+    assert.deepEqual((await api('training-planner')).settings,savedBefore.settings,'预览不能保存设置');
+    assert.equal((await api('state')).workouts.length,0,'预览不能创建训练记录');
+    assert.equal(called,0,'预览不能访问模型');
+    await language('编辑中的训练分化预览');
     assert.deepEqual(await js('[...document.querySelectorAll("dialog [data-tp-primary]")].map(select=>select.value)'),['chest','shoulders','back']);
     const optionDisabled=(day,part)=>js(`document.querySelector('dialog [data-tp-primary="${day}"] option[value="${part}"]').disabled`);
     assert.equal(await optionDisabled(2,'chest'),true);
@@ -48,6 +79,8 @@ try{
     assert.equal(await optionDisabled(0,'glutes'),true);
     await click('dialog .tp-sequence li:nth-child(3) summary');
     await click('dialog [data-tp-secondary=chest][data-tp-day="2"]');
+    await wait(async()=> (await previews()).some(row=>row.includes('臀部')&&row.includes('胸部')),'更改主项和辅助部位未更新预览');
+    assert.equal(await js('document.querySelector("dialog .tp-sequence li:nth-child(3) details").open'),true,'预览刷新不应关闭正在修改的辅助部位');
     await click('dialog [data-tp=save]');
     await wait(async()=>{
       const plan=await api('training-planner');
@@ -87,6 +120,6 @@ try{
     assert.equal(workouts.length,1);
     assert.equal(workouts[0].sets,1);
     assert.equal(workouts[0].completedSets,0);
-    console.log('通过 24 项训练目标、分化部位编辑与自定义、先预览后授权、模型草案与单项采纳');
+    console.log('通过 24 项训练目标、分化实时预览与旧请求取消、分化保存、模型授权与单项采纳');
   });
 } finally {model.close()}
