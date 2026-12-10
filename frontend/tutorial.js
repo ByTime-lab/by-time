@@ -45,7 +45,8 @@
         ['记菜名和餐次', '例如在午餐下填「番茄炒蛋」。知道食材分量时，可以再补上营养估算。'],
         ['照片可以帮助填写', '照片识别给出候选菜名和估算分量。看一眼草稿，按实际情况修改，确认后再保存。'],
         ['检查照片怎么使用', '是否保存在本机由你选择。使用外部服务识别时，发送照片前会显示接收方和用途，请你确认。']
-      ]
+      ],
+      dietReference: true
     },
     {
       tab: '工作模式',
@@ -100,6 +101,7 @@
         ${chapter.points.map(([title, text]) => `<div><dt>${title}</dt><dd>${text}</dd></div>`).join('')}
       </dl>
       ${chapter.source || ''}
+      ${chapter.dietReference ? '<button class="fx-btn fx-secondary diet-reference-action" type="button" data-intro-diet-reference>查看饮食模式资料库</button>' : ''}
       <div class="intro-controls">
         <small>第 ${step + 1} 章，共 ${lessons.length} 章</small>
         <button class="fx-btn fx-secondary" type="button" data-intro-back>${step ? '上一章' : '稍后再看'}</button>
@@ -108,6 +110,10 @@
     for (const control of model.body.querySelectorAll('[data-intro-step]')) {
       control.onclick = () => showLesson(model, Number(control.dataset.introStep));
     }
+    const dietReference = model.body.querySelector('[data-intro-diet-reference]');
+    if (dietReference) dietReference.onclick = () => window.ByTimeDietReference.open(model.context, {
+      label: '返回新手教程', action: () => open(model.context, step)
+    });
     model.body.querySelector('[data-intro-back]').onclick = () => {
       if (step) showLesson(model, step - 1);
       else model.finish();
@@ -153,6 +159,7 @@
         </button>
       </div>`);
     model.notify = ctx?.toast;
+    model.context = ctx;
     model.dialog.addEventListener('close', () => remember({dismissed: true}), {once: true});
     for (const choice of model.body.querySelectorAll('[data-intro-experience]')) {
       choice.onclick = () => {
@@ -165,10 +172,11 @@
     focusHeading(model);
   }
 
-  function open(ctx) {
-    const model = modal(lessons[0].heading, '');
+  function open(ctx, step = 0) {
+    const model = modal(lessons[step].heading, '');
     model.notify = ctx?.toast;
-    showLesson(model, 0);
+    model.context = ctx;
+    showLesson(model, step);
   }
 
   window.ByTimeTutorial = Object.freeze({maybeStart, open});

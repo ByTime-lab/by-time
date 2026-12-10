@@ -105,12 +105,15 @@ class FoodVisionTests(unittest.TestCase):
         initial=self.db.total_changes
         token=foodvision.settings(self.db,1)["previewToken"]
         result=foodvision.recognize(self.db,1,"image/png",PHOTO,True,token)
-        self.assertEqual(result["dishes"][0],{
+        draft=result["dishes"][0]
+        self.assertEqual({k:v for k,v in draft.items() if k!="allergen_info"},{
             "name":"红烧牛肉面","grams":320,"minGrams":240,"maxGrams":430,
             "ingredients":[{"name":"白米饭","ratio":65,"foodId":REFERENCE_ID_BASE+168878},
                            {"name":"牛肉片","ratio":25,"foodId":None},
                            {"name":"汤汁","ratio":None,"foodId":None}],
         })
+        self.assertEqual(draft["allergen_info"]["contains"],[])
+        self.assertTrue(draft["allergen_info"]["unknown"])
         self.assertIsNone(result["dishes"][1]["grams"])
         self.assertEqual(self.db.total_changes,initial)
         self.assertEqual(len(seen),1)

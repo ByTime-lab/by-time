@@ -24,6 +24,36 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   assert.match(await js('document.querySelector(".nm-breakdown")?.innerText'),/称重分量.*整菜配方估算/s);
   assert.equal((await api('meals')).items.length,1);
 
+  const suggested = () => js('Array.from(document.querySelectorAll("[data-nm-option]"),card=>card.dataset.nmOption)');
+  const baseline = await suggested();
+  const pattern = 'dialog [data-nm-pattern]';
+  assert.ok(await js('document.querySelector("dialog [data-diet-allergens]")?.textContent.includes("过敏原信息待确认")'));
+  await fill(pattern,'ketogenic');
+  await wait(() => js('document.querySelector("#nm-pattern-status")?.textContent.includes("仅供学习")'),'生酮膳食未标为仅供学习');
+  assert.deepEqual(await suggested(),baseline,'仅供学习的饮食模式改变了菜品推荐');
+  await fill(pattern,'dash');
+  await wait(() => js('document.querySelector("#nm-pattern-status")?.textContent.includes("无法判断钠摄入")'),'缺少得舒膳食食材筛选的适用边界');
+  const filtered = await api('next-meal?diet_pattern=dash');
+  assert.ok(filtered.suggestions.length > 0);
+  assert.deepEqual(await suggested(),filtered.suggestions.map(row=>String(row.id)));
+  assert.ok(await js('document.querySelector("[data-nm-option]")?.textContent.includes("符合选菜特点")'));
+  await click('dialog [data-nm-reference]');
+  await wait(() => js('document.querySelectorAll("dialog .diet-pattern").length > 0'),'未读取饮食模式资料库');
+  await click('dialog .diet-evidence-legend summary');
+  assert.match(await js('document.querySelector(".diet-evidence-legend[open]")?.textContent'),/较强.*中等.*有限/s);
+  await click('dialog .diet-pattern summary');
+  assert.ok(await js('document.querySelector(".diet-pattern[open] .diet-evidence-title")?.textContent.includes("证据等级")'));
+  assert.match(await js('document.querySelector(".diet-pattern[open] .diet-evidence a")?.href'),/^https:\/\//);
+  await language('饮食模式资料库');
+  await click('dialog [data-diet-return]');
+  await wait(() => js('document.querySelector("[data-nm-pattern]")?.value === "dash"'),'从资料库返回后未保持本次选择');
+  await click('dialog [data-close]');
+  await click('[data-action="next-meal"]');
+  await wait(() => js('document.querySelector("[data-nm-pattern]")?.value === ""'),'关闭下一餐后还在应用临时筛选');
+  assert.deepEqual(await suggested(),baseline);
+  assert.deepEqual((await api('next-meal')).preferences.dislikes,[]);
+  assert.equal((await api('meals')).items.length,1);
+
   await click('dialog .nm-preferences summary');
   await fill('dialog [name="dislikes"]','西红柿');
   await click('dialog [data-nm-save]');
@@ -52,5 +82,18 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   assert.equal(await js('document.querySelector("dialog [name=dislikes]").value'),'西红柿');
   await language('下一餐对话框');
   await shot('next-meal');
+
+  await click('dialog [data-close]');
+  await click('#mobile-nav a[href="#nutrition"]');
+  await click('[data-fx=diet-patterns]');
+  await wait(() => js('Boolean(document.querySelector("dialog .diet-pattern"))'),'饮食页资料库未打开');
+  await click('dialog [data-close]');
+  await click('.nut-head [data-fx=meal]');
+  await fill('dialog [data-dish-name]','宫保鸡丁');
+  assert.match(await js('document.querySelector("[data-dish-allergens]")?.textContent'),/可能含有.*花生/);
+  await fill('dialog [data-dish-name]','鸡蛋');
+  assert.match(await js('document.querySelector("[data-dish-allergens]")?.textContent'),/已列食材含有.*蛋类/);
+  await fill('dialog [data-dish-name]','自家新菜');
+  assert.match(await js('document.querySelector("[data-dish-allergens]")?.textContent'),/待确认.*核对实际配料/);
   console.log('通过 下一餐偏好、热量来源、选菜确认与保存后更新');
 });

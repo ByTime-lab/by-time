@@ -205,6 +205,7 @@
     const form=qs(m.body,"form"),list=qs(form,"[data-dish-list]"),items=qs(form,"[data-items]");
     const picker=qs(form,"[data-dish-picker]"),method=qs(form,"[data-method]"),summary=qs(form,"[data-summary]");
     const matched=qs(form,"[data-quick-match]");
+    const allergenMarkup=window.ByTimeDietReference.allergenMarkup;
     let active=Math.max(0,standard.findIndex(dish=>dish.totalsKnown===false)),attachment=null,currentTab="manual";
     const clampGrams=g=>Number.isFinite(Number(g))&&Number(g)>=.1&&Number(g)<=10000;
     const isRatio=dish=>Array.isArray(dish.ingredients);
@@ -281,6 +282,7 @@
           '</select></label>'+(range?'<small class="fx-note">'+range+'</small>':"")+
           '<p class="dish-energy-status" id="dish-energy-'+i+'" data-dish-energy-status="'+i+'" role="status"></p>'+
           '<label class="fx-field dish-reference-choice" hidden><span>选择参考配方</span><select data-dish-reference="'+i+'"></select></label>'+
+          '<div data-dish-allergens="'+i+'" aria-live="polite"></div>'+
           '<p class="dish-estimate-links" data-dish-estimate-links="'+i+'" hidden><span data-dish-source-group><a class="dish-source" data-dish-source target="_blank" rel="noopener noreferrer">配方来源</a> · </span><a class="dish-source" href="https://bytime-lab.github.io/nutrition-data/site/#source-comparisons" target="_blank" rel="noopener noreferrer">不同来源对照</a></p></div>';
       }).join("");
       drawOptions();
@@ -306,6 +308,23 @@
           if(select.dataset.choices!==markup){select.innerHTML=markup;select.dataset.choices=markup}
           select.value=standardDish?.id??"";
         }
+        const allergy=qs(list,'[data-dish-allergens="'+i+'"]');
+        const directFood=choices.length||isRatio(dish)||dish.items.length?null:exactFood(dish);
+        let allergyWarning="";
+        if(standardDish||directFood){
+          allergyWarning=allergenMarkup(standardDish?.allergen_info||directFood?.allergen_info,
+            !standardDish?.allergen_info&&!directFood?.allergen_info?"请核对参考配方及实际配料。":undefined);
+        }else if(choices.length>1){
+          const possible=[...new Set(choices.flatMap(row=>[...(row.allergen_info?.contains||[]),...(row.allergen_info?.possible||[])]))];
+          allergyWarning=allergenMarkup({possible,unknown:true},"提示汇总自同名参考配方。实际配料请向制作者确认。");
+        }else if(!dish.estimate&&dish.name.trim()&&!dish.items.length&&!dish.ingredients?.length){
+          allergyWarning=allergenMarkup(null,"暂无配方可供查阅，请核对实际配料。");
+        }
+        if(dish.estimate){
+          allergyWarning+=allergenMarkup({possible:dish.estimate.allergens,unknown:true},
+            "过敏原提示来自原照片识别草稿。照片无法核实过敏原，请核对实际食材、调味料和共用器具。");
+        }
+        if(allergy.dataset.markup!==allergyWarning){allergy.innerHTML=allergyWarning;allergy.dataset.markup=allergyWarning}
         let message="";
         if(standardDish){
           message=standardDish.source.name+" · "+reference(standardDish)+"。"+
@@ -351,6 +370,10 @@
         qs(row,"[data-ingredient-source]").innerHTML=food?
           (isVerified(food)?'<span>'+esc(food.source.preparation)+' · '+esc(food.source.name)+'</span> '+sourceLink(food):'<span>步时内置参考</span>'):
           '<span>未匹配，请搜索并手动选择参考食材。</span>';
+        const allergy=qs(row,"[data-ingredient-allergens]");
+        const warning=food?allergenMarkup(food.allergen_info,"请以实际配料和包装标示为准。"):
+          part.name.trim()?allergenMarkup(null,"选择参考食材后可查看对应标注。"):"";
+        if(allergy.dataset.markup!==warning){allergy.innerHTML=warning;allergy.dataset.markup=warning}
         qs(row,"[data-ingredient-kcal]").textContent=grams!=null&&food?fmt(food.kcal*grams/100,2)+" 千卡":"热量待估算";
       }
       const ratio=totalRatio(dish), status=qs(method,"[data-ratio-summary]");
@@ -364,7 +387,7 @@
         '<button type="button" class="fx-iconbtn" data-remove-part aria-label="移除这项食材">'+ico("close")+'</button></div>'+
         '<div class="dish-reference-picker"><label class="fx-field"><span>搜索参考食材</span><input type="search" data-part-search placeholder="例如 水煮鸡蛋"></label>'+
         '<label class="fx-field"><span>参考食材</span><select data-part-food>'+matchingChoices("",part.foodId)+'</select></label></div>'+
-        '<p class="dish-reference"><span data-ingredient-weight></span><span data-ingredient-reference></span><strong data-ingredient-kcal></strong></p><p class="dish-reference fx-note" data-ingredient-source></p></div>').join("");
+        '<p class="dish-reference"><span data-ingredient-weight></span><span data-ingredient-reference></span><strong data-ingredient-kcal></strong></p><p class="dish-reference fx-note" data-ingredient-source></p><div data-ingredient-allergens aria-live="polite"></div></div>').join("");
       dish.ingredients.forEach((part,i)=>{
         qs(items,'[data-ingredient="'+i+'"] select').value=part.foodId??"";
       });
@@ -375,7 +398,7 @@
       if(isRatio(dish))drawRatioItems(dish);
       else items.innerHTML=dish.items.map((x,i)=>{
         const food=foodById.get(Number(x.foodId)),name=food?.name||"食材";
-        return '<div class="fx-draft-row"><div><b>'+esc(name)+'</b><small class="dish-unit-kcal">'+reference(food)+'</small></div><label><input data-grams="'+i+'" type="number" step=".01" min=".1" max="10000" required aria-label="'+esc(name)+'重量（克）" value="'+esc(x.grams)+'"><span>克</span></label>'+iconButton("移除食材","remove-food",i,"close")+'</div>';
+        return '<div class="fx-draft-row"><div><b>'+esc(name)+'</b><small class="dish-unit-kcal">'+reference(food)+'</small>'+allergenMarkup(food?.allergen_info,"请以实际配料和包装标示为准。")+'</div><label><input data-grams="'+i+'" type="number" step=".01" min=".1" max="10000" required aria-label="'+esc(name)+'重量（克）" value="'+esc(x.grams)+'"><span>克</span></label>'+iconButton("移除食材","remove-food",i,"close")+'</div>';
       }).join("");
       quickMatch();
       totals();
@@ -525,7 +548,15 @@
       const unit=document.createElement("p");
       unit.className="fx-note";
       pick.closest(".fx-fieldgrid").after(unit);
-      const showReference=()=>unit.textContent=reference(foodById.get(Number(pick.value)));
+      const allergy=document.createElement("div");
+      allergy.setAttribute("aria-live","polite");
+      unit.after(allergy);
+      const showReference=()=>{
+        const selected=foodById.get(Number(pick.value));
+        unit.textContent=reference(selected);
+        allergy.innerHTML=selected?allergenMarkup(selected.allergen_info,"请以实际配料和包装标示为准。"):"";
+        allergy.hidden=!selected;
+      };
       search.oninput=()=>{renderFoods();showReference()};
       pick.onchange=showReference;showReference();
       qs(method,"button").onclick=()=>{
@@ -542,7 +573,7 @@
       const acceptSuggestions=recognized=>{
         const suggestions=recognized.map(row=>({
           name:row.name,portionGrams:row.grams,items:[],ingredients:(row.ingredients||[]).map(i=>({...i})),
-          estimate:{min:row.minGrams,max:row.maxGrams},amountSource:"photo"
+          estimate:{min:row.minGrams,max:row.maxGrams,allergens:row.allergen_info?.possible||[]},amountSource:"photo"
         }));
         const keep=dishes.filter(d=>d.name.trim()||d.items.length||d.ingredients?.length||d.portionGrams!=null);
         if(keep.length+suggestions.length>30)throw Error("这餐已接近三十道菜，请删减后再识别。");
@@ -625,6 +656,7 @@
       case "metrics":case "metric":metricDialog(ctx);break;case "edit-metric":metricDialog(ctx,s.metrics.find(m=>m.id===id));break;
       case "weekly":weeklyDialog(ctx);break;case "profile":profileDialog(ctx);break;case "coach":coachDialog(ctx);break;case "motion":case "video":window.ByTimeSquat?.open(ctx);break;
       case "tutorial":window.ByTimeTutorial?.open(ctx);break;
+      case "diet-patterns":window.ByTimeDietReference.open(ctx);break;
       case "delete-meal":removeRecord(ctx,"meals",id,"餐食");break;case "delete-workout":removeRecord(ctx,"workouts",id,"训练");break;case "delete-metric":removeRecord(ctx,"metrics",id,"身体记录");break;
       default:return false;
     }return true;

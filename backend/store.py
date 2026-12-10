@@ -6,6 +6,7 @@ import json
 import sqlite3
 from unicodedata import category
 
+from .allergens import classify_allergens
 from .catalog_reference import MAX_FOOD_ID, load_reference_foods
 from .dish_reference import dish_name_key, load_dish_references
 from .formulas import NUTRIENTS, ingredient_ratio_total, ingredient_weights, meal_totals, number, training_stats
@@ -20,6 +21,8 @@ LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
                 for row in json.loads((ROOT/"data/foods.json").read_text(encoding="utf-8"))]
 REFERENCE_FOODS = load_reference_foods(ROOT/"data/nutrition_reference.csv")
 FOODS = [*LEGACY_FOODS, *REFERENCE_FOODS]
+for food in FOODS:
+    food["allergen_info"] = classify_allergens(food["name"], [food["name"]])
 EXERCISES = [dict(zip(("id","name","kind","equipment","bodyPart","goals"), row))
              for row in json.loads((ROOT/"data/exercises.json").read_text(encoding="utf-8"))]
 INGREDIENT_MAP = {f["id"]:f for f in FOODS}
@@ -397,9 +400,14 @@ class Store:
                     )
                 ingredients = ingredient_weights(parts, portion) if parts is not None else None
                 reference = dish[0]["foodId"] if len(dish)==1 and dish[0]["foodId"] in DISH_REFERENCES else None
+                photos = r["amount_source"] == "photo"
+                allergy = DISH_REFERENCES[reference]["allergen_info"] if reference is not None else classify_allergens(
+                    r["name"], ingredients if ingredients is not None else dish, recipe_reference=photos,
+                )
                 dishes_by_meal.setdefault(r["meal_id"],[]).append(dict(
                     name=r["name"], portionGrams=portion, items=dish, ingredients=ingredients,
                     totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None, amountSource=r["amount_source"],
+                    allergen_info=allergy,
                     **({"referenceDishId":reference} if reference is not None else {})
                 ))
             for r in rows:

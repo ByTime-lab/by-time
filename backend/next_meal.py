@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from unicodedata import category, normalize
 
+from . import diet_patterns
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
 
@@ -271,13 +272,16 @@ def _best_portion(dish, targets, remaining, unit_price, budget):
     return rank, grams, nutrients, covered
 
 
-def _suggestions(prefs, targets, remaining):
+def _suggestions(prefs, targets, remaining, pattern=None):
     disliked = [_key(v) for v in prefs["dislikes"]]
     pantry = [_key(v) for v in prefs["pantry"]]
     options = []
     for dish in _recipes():
         ingredients = dish["ingredients"]
         if _matches(disliked, dish["keys"]) or any(_matches(disliked, raw["keys"]) for raw in ingredients):
+            continue
+        pattern_focus = diet_patterns.recipe_focus(pattern, dish) if pattern else []
+        if pattern and not pattern_focus:
             continue
         cooking = dish["cooking"]
         if prefs["maxMinutes"] is not None and (not cooking or cooking[1] > prefs["maxMinutes"]):
@@ -291,6 +295,7 @@ def _suggestions(prefs, targets, remaining):
         rank, grams, nutrients, covered = choice
         available = [raw["name"] for raw in ingredients if _matches(pantry, raw["keys"])]
         rank += .35 * len(available) / len(ingredients)
+        rank += min(.24, .08 * len(pattern_focus))
         price = round(unit_price * grams / 100, 2) if unit_price is not None else None
         candidate = dict(
             id=dish["id"], name=dish["name"], grams=grams, nutrients=nutrients, covered=covered,
@@ -298,13 +303,15 @@ def _suggestions(prefs, targets, remaining):
             cookingMinutes=list(cooking[:2]) if cooking else None,
             equipment=EQUIPMENT.get(cooking[2]) if cooking else None,
             price=price, pricePer100g=unit_price, source=dish["source"]["name"],
+            allergen_info=dish["allergen_info"], patternFocus=pattern_focus,
         )
         price_unknown = prefs["budget"] is not None and unit_price is None
         options.append((price_unknown, -rank, dish["id"], candidate))
     return [candidate for _, _, _, candidate in sorted(options)[:5]]
 
 
-def recommend(db, uid, selected, meals):
+def recommend(db, uid, selected, meals, pattern_id=None):
+    pattern = diet_patterns.select(pattern_id)
     prefs = preferences(db, uid)
     targets = dated_targets(db, uid, selected)
     intake = _intake(meals, selected)
@@ -320,7 +327,8 @@ def recommend(db, uid, selected, meals):
     elif remaining["kcal"] <= 0 or not any(remaining[k] for k in MACROS):
         status = "target_reached"
     else:
-        suggestions = _suggestions(prefs, targets, remaining)
+        recipe_filter = pattern if pattern and pattern["recommendation_mode"] == "meal_filter" else None
+        suggestions = _suggestions(prefs, targets, remaining, recipe_filter)
         if not suggestions:
             status = "no_match"
     slots = {meal["name"] for meal in meals if meal["date"] == selected}
@@ -328,4 +336,6 @@ def recommend(db, uid, selected, meals):
                  else "午餐" if {"早餐", "早饭"} & slots else "早餐")
     return dict(date=selected, targets=targets, intake=intake, remaining=remaining,
                 preferences=prefs, equipmentOptions=EQUIPMENT, suggestions=suggestions,
-                status=status, mealName=meal_name)
+                status=status, mealName=meal_name, selected_pattern=None if pattern is None else {
+                    key: pattern[key] for key in ("id", "title", "recommendation_mode")
+                })

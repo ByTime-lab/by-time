@@ -43,6 +43,10 @@ class DishReferenceTests(unittest.TestCase):
         reference = next(row for row in state["dishReferences"] if row["id"] == self.beef_reference)
         self.assertEqual(reference["source"]["kind"], "dish-recipe")
         self.assertEqual(reference["kcal"], 183.2)
+        self.assertIn("大豆", reference["allergen_info"]["possible"])
+        self.assertIn("麸质谷物", reference["allergen_info"]["possible"])
+        self.assertEqual(reference["allergen_info"]["contains"], [])
+        self.assertTrue(reference["allergen_info"]["unknown"])
         self.assertNotIn(self.beef_reference, {row["id"] for row in state["foods"]})
 
         reopened = Store(self.path)
@@ -54,6 +58,7 @@ class DishReferenceTests(unittest.TestCase):
         self.assertEqual(dish["portionGrams"], 150)
         self.assertTrue(dish["totalsKnown"])
         self.assertEqual(dish["totals"]["kcal"], 274.8)
+        self.assertEqual(dish["allergen_info"], reference["allergen_info"])
 
     def test_invalid_reference_cannot_overwrite_existing_meal(self):
         valid = {"name": "红烧牛肉", "portionGrams": 150, "referenceDishId": self.beef_reference}

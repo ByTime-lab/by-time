@@ -9,6 +9,7 @@ import secrets
 from unicodedata import category
 
 from . import mealmedia, modelservice
+from .allergens import classify_allergens
 from .catalog_reference import photo_lookup_key, photo_reference_lookup
 from .formulas import ingredient_ratio_total
 from .store import REFERENCE_FOODS
@@ -130,6 +131,8 @@ def recognize(db,uid,mime,body,confirm,token):
         ]},
     ]
     dishes=_decode(modelservice.complete_vision(connection,messages))
+    for dish in dishes:
+        dish["allergen_info"] = classify_allergens(dish["name"], dish["ingredients"], recipe_reference=True)
     notice=("请核对照片估计及每百克参考值。未匹配食材可手动选择。" if dishes
             else "没有从这张照片认出菜品。可换一张照片，或手动记录。")
     return {"dishes":dishes,"message":notice}

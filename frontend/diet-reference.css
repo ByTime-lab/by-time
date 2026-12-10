@@ -1,0 +1,41 @@
+.fx-dialog.diet-reference-dialog { width: min(710px,calc(100vw - 28px)); }
+.diet-patterns { display: grid; gap: 8px; }
+.diet-pattern { background: var(--fx-bg); }
+.diet-pattern summary strong { margin-inline: 5px 8px; }
+.diet-mode,.diet-evidence-title span {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid var(--fx-border);
+  border-radius: 5px;
+  color: var(--fx-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.diet-pattern p,.diet-pattern dd { line-height: 1.65; overflow-wrap: anywhere; }
+.diet-pattern-facts { display: grid; gap: 8px; margin: 10px 0 14px; }
+.diet-pattern dt { color: var(--fx-accent); font-weight: 650; }
+.diet-pattern dd { margin: 3px 0 0; color: var(--fx-muted); }
+.diet-evidence { display: grid; gap: 7px; list-style: none; margin: 0; padding: 0; }
+.diet-evidence li { display: grid; gap: 4px; padding: 9px; border-radius: 7px; background: var(--fx-input); }
+.diet-evidence-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.diet-evidence-source a { color: var(--fx-accent); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.diet-evidence-source a:focus-visible { outline: 2px solid var(--fx-accent); outline-offset: 3px; }
+.diet-reference-action { justify-self: start; }
+
+.diet-allergens {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-inline-start: 2px solid var(--diet-warn,#e0a96f);
+  border-radius: 4px;
+  background: var(--fx-input);
+  color: var(--fx-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+[data-theme="light"] .diet-allergens { --diet-warn: #a35e29; }
+.diet-allergens b { color: var(--fx-text); font-size: inherit; }
+.diet-allergens p { margin: 0; }
+.dish-form-entry [data-dish-allergens]:empty,.dish-component [data-ingredient-allergens]:empty { display: none; }
+.fx-draft-row .diet-allergens { margin-top: 4px; }

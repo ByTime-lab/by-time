@@ -146,6 +146,15 @@ try {
     }));
   })()`);
   assert.ok(coaching.every(part => part.status === 200), JSON.stringify(coaching));
+  await evaluate(`document.querySelector('[data-action="next-meal"]').click()`);
+  await waitFor(() => evaluate(`!!document.querySelector('dialog [data-nm-reference]')`), '桌面窗口没有加载下一餐模式。');
+  await evaluate(`document.querySelector('dialog [data-nm-reference]').click()`);
+  const library = await waitFor(() => evaluate(`document.querySelector('dialog .diet-patterns')?.textContent`),
+    '桌面窗口未能读取本机饮食模式。');
+  assert.match(library, /地中海膳食/);
+  assert.match(library, /生酮膳食/);
+  assert.match(await evaluate(`document.querySelector('dialog.diet-reference-dialog').textContent`), /不构成正式/);
+  await evaluate(`document.querySelector('dialog.diet-reference-dialog [data-close]').click()`);
   const recognized = await evaluate(`(async () => {
     const {FilesetResolver, PoseLandmarker} = await import('/vendor/pose/vision_bundle.mjs');
     const files = await FilesetResolver.forVisionTasks('/vendor/pose/wasm');
@@ -189,7 +198,7 @@ try {
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
   await quitWindow();
-  console.log('桌面程序和窗口图标、托盘隐藏与恢复、后台退出、离线模型和重开后的数据均验证成功。');
+  console.log('桌面图标、托盘、离线饮食资料库、姿态模型及重开后的数据均验证成功。');
 } catch (error) {
   const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
   if (log) console.error(log);

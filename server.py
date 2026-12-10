@@ -19,7 +19,7 @@ from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, EXERCISES, day
 from backend import journal, mealmedia, performance, planning, workout_import
-from backend import next_meal, next_training, training_plan_model, training_planner
+from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
@@ -198,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
             uid=1 if mode=="demo" else 2
             selected=day(q.get("date",date.today().isoformat()))
             route=path[len("/api/"):].rstrip("/")
+            if route=="diet-patterns" and method=="GET":
+                self.json_out(200,diet_patterns.library());return
             if route=="photo":
                 if method=="GET":
                     self.json_out(200,{"configured":False,"photo":False,"message":"图片留在本机，尚未配置图像识别服务。"})
@@ -241,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN")
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
-                        self.json_out(200,next_meal.recommend(db,uid,selected,meals));return
+                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern")));return
                     if route=="next-training":
                         self.json_out(200,next_training.preview(self.store.state(db,uid,selected),selected));return
                     if route=="training-planner":

@@ -4,6 +4,7 @@ import json
 import math
 from unicodedata import normalize
 
+from .allergens import classify_allergens
 from .catalog_reference import MAX_FOOD_ID
 from .formulas import NUTRIENTS
 
@@ -66,8 +67,10 @@ def load_dish_references(path, *, research=False, with_ingredients=False):
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= (1000 if nutrient == "kcal" else 100):
                 raise ValueError("菜品参考数值无效。")
         context = {field: row[field] for field in ("preparation", "note") if row.get(field)}
-        if with_ingredients and not research:
-            context.update(_recipe_details(row))
+        recipe = _recipe_details(row) if not research else {}
+        if with_ingredients:
+            context.update(recipe)
+        context["allergen_info"] = classify_allergens(name, recipe.get("ingredients"), recipe_reference=True)
         foods[identifier] = dict(id=identifier, name=name, aliases=aliases, category=row["category"],
                                  source=dict(source, kind="research-recipe" if research else "dish-recipe"),
                                  **context, **values)
