@@ -20,7 +20,7 @@ from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, EXERCISES, day
-from backend import journal, mealmedia, performance, planning, workout_import
+from backend import journal, mealmedia, performance, planning, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
 ROOT=Path(__file__).resolve().parent
@@ -222,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         token=self.headers.get("X-Photo-Token","")
         self.json_out(200,foodvision.recognize(db,uid,mime,photo,approved,token))
 
-    def data(self):
+    def data(self, limit=160_000):
         if self.command == "DELETE" and not self.headers.get("Content-Length"):
             return {}
         if self.headers.get_content_type()!="application/json":
@@ -231,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get("Content-Length","0"))
         except ValueError:
             raise Problem(400,"请求大小无效。")
-        if n<0 or n>160_000:
+        if n<0 or n>limit:
             raise Problem(413,"提交内容过大。")
         try:
             val=json.loads(self.rfile.read(n)) if n else {}
@@ -288,6 +288,24 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route=="workout-sets":
+                    if method=="GET":
+                        exercise=q.get("exerciseId","")
+                        edit=q.get("editId")
+                        if (not re.fullmatch(r"[1-9][0-9]{0,14}",exercise)
+                                or (edit is not None and not re.fullmatch(r"[1-9][0-9]{0,14}",edit))):
+                            raise Problem(400,"请选择有效的训练动作或记录。")
+                        db.execute("BEGIN")
+                        self.json_out(200,workout_sets.preview(self.store,db,uid,selected,int(exercise),
+                                                               q.get("kind","record"),int(edit) if edit else None));return
+                    if method=="POST":
+                        data=self.data(384*1024)
+                        db.execute("BEGIN IMMEDIATE")
+                        result=workout_sets.save(self.store,db,uid,data)
+                        db.commit();self.json_out(200,result);return
+                    raise Problem(405,"操作方式不受支持。")
+                if route=="workout-sets/classify" and method=="POST":
+                    self.json_out(200,{"phases":workout_sets.classify(self.data().get("rows"))});return
                 if route=="training-planner/model-preview" and method=="GET":
                     db.execute("BEGIN")
                     state=self.store.state(db,uid,selected)
@@ -454,6 +472,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json_out(exc.status,{"error":exc.message})
         except Missing as exc:
             self.json_out(404,{"error":str(exc)})
+        except workout_sets.StaleWorkout as exc:
+            self.json_out(409,{"error":str(exc)})
         except (ValueError,OverflowError) as exc:
             msg=str(exc)
             self.json_out(400,{"error":msg if any("\u4e00"<=c<="\u9fff" for c in msg) else "提交内容无效。"})

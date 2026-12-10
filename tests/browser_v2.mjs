@@ -18,7 +18,7 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
   await click('.training-card [data-action=library]');await wait(()=>exists('[data-bt-exercise="1"]'),'训练卡片未打开动作库');
   assert.ok(await js('document.querySelectorAll(".bt-ex-list [data-bt-exercise]").length')>=50,'动作库应能直接浏览扩充后的动作');
   await fill('[data-ex-search]','深蹲');assert.ok(await js('document.querySelector(".bt-ex-list").innerText.includes("深蹲")'));
-  await click('[data-bt-exercise="1"]');assert.ok(await exists('dialog [name=completedSets]'),'选择动作后进入实际记录');await close();
+  await click('[data-bt-exercise="1"]');await wait(()=>exists('dialog [data-workout-set]'),'选择动作后应进入逐组记录');await close();
   await click('[data-action=review]');await wait(()=>visibleText('公斤'),'训练后复盘未就绪');await language('训练复盘');await close();
   const beforeWork=state.workouts.length,beforeTarget=state.profile.energyTarget;
   await click('[data-view-mode=goal]');await wait(()=>visibleText('目标规划'),'未切换至目标模式');

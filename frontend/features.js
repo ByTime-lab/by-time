@@ -618,12 +618,6 @@
       if(dishes.some(d=>!estimateDish(d).complete))return "餐食已保存，待补的热量暂未计入当天摄入。";
     });
   }
-  function workoutDialog(ctx,w=null){
-    const s=ctx.state, ex=s.exercises.map(x=>[x.id,x.name]);
-    const extra='<details class="fx-details"><summary>训练感受与其他指标</summary><div class="fx-fieldgrid">'+reqNum("主观强度（一级至十级）","effort",w?.effort??"",1,10,.1,false)+reqNum("剩余次数","reserve",w?.reserve??"",0,10,1,false)+reqNum("组间休息（秒）","rest",w?.rest??"",0,3600,1,false)+reqNum("训练时长（分钟）","minutes",w?.minutes??"",0,1440,1,false)+reqNum("疲劳程度（一级至十级）","fatigue",w?.fatigue??"",1,10,1,false)+field("疼痛或不适","pain",w?.pain||"",{placeholder:"选填"})+'</div></details>';
-    const m=layer(w?"编辑训练":"添加训练","训练计划",'<form class="fx-form" novalidate><div class="fx-fieldgrid">'+field("训练动作","exerciseId",w?.exerciseId||ex[0]?.[0],{choices:ex,required:true})+dateField(w?.date||s.today)+reqNum("组数","sets",w?.sets??3,1,100)+reqNum("每组次数","reps",w?.reps??8,1,500)+reqNum("负重（公斤）","weight",w?.weight??0,0,1200,.1)+field("完成状态","done",w?.done?"1":"0",{choices:[["0","待完成"],["1","已完成"]]})+'</div>'+extra+saveButton("保存训练")+'</form>');
-    submit(m,ctx,qs(m.body,"form"),async v=>{const body={exerciseId:Number(v.exerciseId),date:v.date,sets:Number(v.sets),reps:Number(v.reps),weight:Number(v.weight),done:v.done==="1",pain:v.pain.trim()};for(const k of ["effort","reserve","rest","minutes","fatigue"]){if(v[k]!=="")body[k]=Number(v[k]);else if(w&&w[k]!=null)body[k]=null}await api(ctx,w?"workouts/"+w.id:"workouts",w?"PUT":"POST",body)});
-  }
   function metricDialog(ctx,entry=null){
     const data=[["体重（公斤）","weight",20,450,.1],["睡眠（小时）","sleep",0,24,.1],["睡眠质量（一级至十级）","sleepQuality",1,10,1],["疲劳程度（一级至十级）","fatigue",1,10,1],["体脂率（百分比）","bodyFat",1,75,.1],["腰围（厘米）","waist",30,300,.1],["肌肉酸痛（一级至十级）","soreness",1,10,1],["训练意愿（一级至十级）","motivation",1,10,1],["静息心率（每分钟次数）","pulse",20,240,1]];
     const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",'<form class="fx-form" novalidate><p class="fx-note">可只填写一项。主观感受数值越高，代表感受越强。</p><div class="fx-fieldgrid">'+dateField(entry?.date||ctx.state.today)+data.map(([l,k,min,max,step])=>reqNum(l,k,entry?.[k]??"",min,max,step,false)).join("")+'</div>'+saveButton("保存记录")+'</form>');
@@ -649,14 +643,13 @@
   }
   function open(action,ctx,id){
     if(!ctx?.state)return false;const s=ctx.state;
-    if(['library','plan-library','goal-settings','review','service-settings','training','workout'].includes(action)&&window.ByTimeTraining){
+    if(['library','plan-library','goal-settings','review','service-settings','training','workout','edit-workout'].includes(action)&&window.ByTimeTraining){
       return window.ByTimeTraining.open(action==='workout'||action==='training'?(ctx.viewMode==='goal'?'plan-library':'library'):action,ctx,id);
     }
     switch(action){
       case "meal":case "nutrition":mealDialog(ctx);break;case "photo":mealDialog(ctx,"photo");break;
       case "suggested-meal":mealDialog(ctx,"manual",null,id);break;
       case "edit-meal":{const meal=s.meals.find(m=>m.id===id);if(meal)mealDialog(ctx,"manual",meal);break}
-      case "training":case "workout":workoutDialog(ctx);break;case "edit-workout":workoutDialog(ctx,s.workouts.find(w=>w.id===id));break;
       case "metrics":case "metric":metricDialog(ctx);break;case "edit-metric":metricDialog(ctx,s.metrics.find(m=>m.id===id));break;
       case "weekly":weeklyDialog(ctx);break;case "profile":profileDialog(ctx);break;case "coach":coachDialog(ctx);break;case "motion":case "video":window.ByTimeSquat?.open(ctx);break;
       case "tutorial":window.ByTimeTutorial?.open(ctx);break;

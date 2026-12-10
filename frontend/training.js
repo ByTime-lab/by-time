@@ -7,7 +7,6 @@
   const $=(r,q)=>r.querySelector(q);
   const icon=(n,size=18)=>window.btIcon?window.btIcon(n,size):'';
   const motion=x=>window.ByTimeExerciseMotion?.icon(x)||'';
-  const motionPlayer=x=>window.ByTimeExerciseMotion?.player(x)||'';
   const list=x=>Array.isArray(x)?x:x?[x]:[];
   const GOALS=['减脂','增肌','提升力量','维持体重','提升爆发力','提升耐力','改善运动技术'];
   const OPTIONS=ctx=>ctx.state.goalOptions||GOALS;
@@ -23,7 +22,6 @@
   const none=(title,text)=>'<div class="bt-empty"><b>'+esc(title)+'</b><span>'+esc(text)+'</span></div>';
   const field=(l,k,v='',o={})=>'<label class="fx-field"><span>'+esc(l)+'</span><input name="'+esc(k)+'" type="'+(o.type||'text')+'" value="'+esc(v)+'"'+(o.required?' required':'')+(o.min!==undefined?' min="'+o.min+'"':'')+(o.max!==undefined?' max="'+o.max+'"':'')+(o.step?' step="'+o.step+'"':'')+(o.placeholder?' placeholder="'+esc(o.placeholder)+'"':'')+(o.autocomplete?' autocomplete="'+o.autocomplete+'"':'')+'></label>';
   const num=(l,k,v,lo,hi,step=1,required=true)=>field(l,k,v,{type:'number',min:lo,max:hi,step,required});
-  const choice=(title,name,values,selected)=>'<label class="fx-field"><span>'+esc(title)+'</span><select name="'+name+'">'+values.map(([value,label])=>'<option value="'+value+'"'+(selected===value?' selected':'')+'>'+label+'</option>').join('')+'</select></label>';
   const textList=arr=>arr?.length?'<ul class="bt-bullets">'+arr.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'';
   const closeMark='<span aria-hidden="true">×</span>';
   let active=null,dlgId=0;
@@ -168,53 +166,8 @@
     $(m.body,'[data-ex-search]').focus({preventScroll:true});
   }
   function recordForm(ctx,x,kind='record',old=null){
-    const p=kind==='plan',today=ctx.entryDate||ctx.state.today;
-    const last=[...ctx.state.workouts].filter(w=>w.exerciseId===x.id&&done(w)).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id)[0];
-    const preset=k=>old?.[k]??last?.[k]??({sets:3,reps:8,weight:0}[k]??'');
-    const mobility=x.kind==='活动度', measure=old?.measure??(old?'reps':mobility?'activity':last?.measure??'reps');
-    const phase=old?.phase??(mobility?'mobility':'work');
-    const body='<form novalidate class="fx-form"><div class="bt-selected"><span data-motion-player-host>'+motionPlayer(x)+'</span><div><b>'+esc(x.name)+'</b><small>'+esc([x.kind,area(x),eq(x)].filter(Boolean).join(' · '))+'</small></div></div>'
-    +(old?'<label class="fx-field"><span>训练动作</span><select name="exerciseId">'+ctx.state.exercises.map(v=>'<option value="'+v.id+'"'+(v.id===x.id?' selected':'')+'>'+esc(v.name)+'</option>').join('')+'</select></label>':'')
-    +(last?'<p class="fx-note">最近记录于 '+esc(short(last.date))+' · '+esc(info(last))+'</p>':'')
-    +'<div class="fx-fieldgrid">'+field('训练日期','date',old?.date||today,{required:true,placeholder:'例如 2026-12-08'})
-    +choice('计量方式','measure',[['reps','按次数'],['seconds','按秒计时'],['activity','活动记录']],measure)
-    +choice('训练阶段','phase',[['work','正式训练'],['warmup','热身'],['mobility','活动度']],phase)
-    +num('计划组数','sets',preset('sets'),1,100)+num('每组次数','reps',preset('reps'),1,500)
-    +num('负重（公斤）','weight',preset('weight'),0,1200,.1)+num('已完成组数','completedSets',old?completed(old):p?0:preset('sets'),0,preset('sets'))
-    +num('时长（秒）','durationSeconds',old?.durationSeconds??'','0.01',86400,.01,false)
-    +num('距离（米）','distanceMeters',old?.distanceMeters??'','0.01',200000,.01,false)+'</div>'
-    +'<div class="bt-record-flags"><label><input name="perSide" type="checkbox"'+(old?.perSide?' checked':'')+'> 每侧分别完成</label>'
-    +'<label'+(p?' hidden':'')+'><input name="failed" type="checkbox"'+(old?.failed?' checked':'')+'> 本项尝试未完成</label></div>'
-    +'<details class="fx-details"'+(old?.notes||old?.rest!=null?' open':'')+'><summary>组间休息、训练感受与备注</summary><div class="fx-fieldgrid">'+num('组间休息（秒）','rest',old?.rest??'',0,3600,1,false)+num('训练时长（分钟）','minutes',old?.minutes??'',0,1440,1,false)+num('主观强度（一级至十级）','effort',old?.effort??'',1,10,.1,false)+num('剩余次数','reserve',old?.reserve??'',0,10,1,false)+num('主观疲劳（一级至十级）','fatigue',old?.fatigue??'',1,10,1,false)+field('疼痛或不适','pain',old?.pain||'',{placeholder:'选填'})+'</div><label class="fx-field"><span>训练备注</span><textarea name="notes" rows="2" maxlength="500">'+esc(old?.notes||'')+'</textarea></label></details>'+submit(old?'保存修改':p?'保存计划':'保存训练记录')+'</form>';
-    const m=dialog(old?'编辑训练':p?'制定动作计划':'记录训练',old?'训练详情':'已选择动作',body);
-    const f=$(m.body,'form'),sets=f.elements.sets,c=f.elements.completedSets;let previous=Number(sets.value);
-    sets.oninput=()=>{const count=Number(sets.value);if(count>=1){c.max=count;if(!c.disabled&&((!p&&Number(c.value)===previous)||Number(c.value)>count))c.value=count;previous=count}};
-    const syncMeasure=()=>{
-      const mode=f.elements.measure.value,reps=f.elements.reps,duration=f.elements.durationSeconds;
-      reps.closest('label').hidden=mode!=='reps';reps.disabled=mode!=='reps';
-      duration.required=mode==='seconds';
-      $(duration.closest('label'),'span').textContent=mode==='seconds'?'每组时长（秒）':'计时成绩（秒，可选）';
-    };
-    const syncFailure=()=>{c.disabled=f.elements.failed.checked;if(c.disabled)c.value=0};
-    f.elements.measure.onchange=syncMeasure;syncMeasure();
-    f.elements.failed.onchange=syncFailure;syncFailure();
-    m.body.addEventListener('click',e=>{const play=e.target.closest('[data-bt-motion-player]');if(play)window.ByTimeExerciseMotion?.play(play)});
-    if(old)f.elements.exerciseId.onchange=()=>{
-      const v=ctx.state.exercises.find(option=>option.id===Number(f.elements.exerciseId.value));
-      if(!v)return;
-      $(m.body,'[data-motion-player-host]').innerHTML=motionPlayer(v);
-      $(m.body,'.bt-selected b').textContent=v.name;
-      $(m.body,'.bt-selected small').textContent=[v.kind,area(v),eq(v)].filter(Boolean).join(' · ');
-    };
-    onSubmit(m,f,async v=>{
-      const data={date:v.date,exerciseId:old?Number(v.exerciseId):x.id,pain:v.pain.trim(),notes:v.notes.trim(),phase:v.phase,measure:v.measure,
-        perSide:f.elements.perSide.checked,failed:f.elements.failed.checked};
-      for(const k of ['sets','weight','effort','reserve','rest','minutes','fatigue','durationSeconds','distanceMeters'])data[k]=v[k]===''?null:Number(v[k]);
-      data.reps=v.measure==='reps'?Number(v.reps):1;
-      data.completedSets=data.failed?0:Number(v.completedSets);
-      await api(ctx,old?'workouts/'+old.id:'workouts',old?'PUT':'POST',data);
-      await finishSave(ctx,m,data.failed?'未完成尝试已记录':data.completedSets?'训练已记录，可查看当日复盘':p?'计划已保存':'修改已保存');
-    });
+    close();
+    window.ByTimeWorkoutSets.open(ctx,x,kind,old);
   }
   function status(w){return w.failed?'尝试未完成':done(w)?completed(w)===Number(w.sets)?'已完成':'部分完成':'待完成'}
   function info(w){
@@ -234,14 +187,51 @@
       +timings.map(rep=>'<li>'+ (Object.entries(labels).filter(([key])=>rep[key]!=null)
         .map(([key,name])=>name+' '+fmt(rep[key],2)+' 秒').join(' · ')||'这次未填写节奏')+'</li>').join('')+'</ol></details>';
   }
+  function groupSets(records){
+    const groups=new Map();
+    for(const row of records){
+      const key=row.setGroup==null?'record:'+row.id:'group:'+row.setGroup;
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(row);
+    }
+    return [...groups.values()].map(rows=>rows.sort((a,b)=>(a.setIndex||1)-(b.setIndex||1)||a.id-b.id));
+  }
+  function setInfo(w){
+    const activity=w.measure==='activity',suffix=w.perSide?'／侧':'';
+    const amount=w.measure==='seconds'?fmt(w.durationSeconds,2)+' 秒'+suffix:activity?'':fmt(w.reps)+' 次'+suffix;
+    return [w.phase==='warmup'?'热身':w.phase==='mobility'?'活动度':'正式',
+      !activity||w.weight>0?fmt(w.weight)+' 公斤':'',amount,
+      w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
+      w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
+      w.rest!=null?'休息 '+fmt(w.rest)+' 秒':''].filter(Boolean).join(' · ');
+  }
+  function groupedRecord(rows,showDate){
+    const first=rows[0],count=totalSets(rows),failed=rows.filter(w=>w.failed).length;
+    const pending=rows.find(w=>!recorded(w));
+    const detail='<details class="bt-set-details"><summary>组次明细</summary><ol>'+rows.map(w=>{
+      return '<li data-bt-set-index="'+w.setIndex+'"><div class="bt-set-summary"><b>第 '+w.setIndex+' 组</b><span>'+esc(setInfo(w))+'</span></div>'
+        +'<div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
+        +(!recorded(w)?button('完成','complete','secondary','check',w.id):'')
+        +button('删除本组','delete-workout','secondary','',w.id)+'</div>'
+        +(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+'</li>';
+    }).join('')+'</ol></details>';
+    return '<div class="bt-record bt-set-group" data-bt-set-group="'+first.setGroup+'">'+motion(first)
+      +'<div class="bt-rec-main"><strong>'+esc(first.name)+'</strong><small>'
+      +(showDate?esc(short(first.date))+' · ':'')+fmt(count)+'／'+fmt(rows.length)+' 组'
+      +(failed?' · '+fmt(failed)+' 组未完成':'')+'</small></div>'
+      +'<div class="bt-record-actions">'+(pending?button('完成下一组','complete','secondary','check',pending.id):'')
+      +button('编辑','edit-workout','secondary','',first.id)+'</div>'+detail+'</div>';
+  }
   function exerciseRows(ctx,records,showDate=false){
-    const row=w=>'<div class="bt-record">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
+    const legacy=w=>'<div class="bt-record">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
       +(!w.failed&&completed(w)<w.sets?button('完成','complete','secondary','check',w.id):'')+button('编辑','edit-workout','secondary','',w.id)+button('删除','delete-workout','secondary','',w.id)+'</div></div>';
-    return records.slice(0,6).map(row).join('')+(records.length>6?'<details class="fx-more"><summary>查看其余 '+fmt(records.length-6)+' 项</summary>'+records.slice(6).map(row).join('')+'</details>':'');
+    const groups=groupSets(records),row=rows=>rows[0].setGroup!=null?groupedRecord(rows,showDate):legacy(rows[0]);
+    return groups.slice(0,6).map(row).join('')+(groups.length>6?'<details class="fx-more"><summary>查看其余 '+fmt(groups.length-6)+' 项</summary>'+groups.slice(6).map(row).join('')+'</details>':'');
   }
   function removeWorkout(ctx,id){const w=ctx.state.workouts.find(w=>w.id===id);if(!w)return;
-    const m=dialog('删除训练','记录管理','<p class="fx-copy">将删除 '+esc(short(w.date))+' 的「'+esc(w.name)+'」。对应的训练量和复盘会随之更新。</p><div class="fx-form-foot">'+button('保留记录','back')+button('确认删除','confirm-remove','danger')+'</div>');
-    $(m.body,'[data-bt=back]').onclick=m.finish;$(m.body,'[data-bt=confirm-remove]').onclick=watch(m,async()=>{await api(ctx,'workouts/'+id,'DELETE');await finishSave(ctx,m,'训练已删除')});
+    const grouped=w.setGroup!=null;
+    const m=dialog(grouped?'删除训练组':'删除训练','记录管理','<p class="fx-copy">将删除 '+esc(short(w.date))+' 的「'+esc(w.name)+'」'+(grouped?'第 '+fmt(w.setIndex)+' 组':'')+'。</p><div class="fx-form-foot">'+button('保留记录','back')+button('确认删除','confirm-remove','danger')+'</div>');
+    $(m.body,'[data-bt=back]').onclick=m.finish;$(m.body,'[data-bt=confirm-remove]').onclick=watch(m,async()=>{await api(ctx,'workouts/'+id,'DELETE');await finishSave(ctx,m,grouped?'训练组已删除':'训练已删除')});
   }
   const weekdayNames=['一','二','三','四','五','六','日'];
   const dateStamp=iso=>new Date(iso+'T00:00:00Z');
@@ -278,7 +268,7 @@
   const totalVolume=records=>records.reduce((total,w)=>total+Number(w.volume||0),0);
   const totalSets=records=>records.reduce((total,w)=>total+completed(w),0);
   const weightRecords=records=>records.filter(w=>done(w)&&!w.failed&&(!w.phase||w.phase==='work')&&(!w.measure||w.measure==='reps')&&Number(w.weight)>0);
-  const dayText=(date,actual,pending)=>short(date)+'，'+(actual.length?('训练记录 '+actual.length+' 项，'+[...new Set(actual.map(w=>w.name))].join('、')+'。'):'无训练记录。')+(pending?'待完成 '+pending+' 项。':'');
+  const dayText=(date,names,count,pending)=>short(date)+'，'+(count?('训练记录 '+count+' 项，'+names.join('、')+'。'):'无训练记录。')+(pending?'待完成 '+pending+' 项。':'');
   const diaryPreferences=new Map();
   let trainingTab='',tabKey='';
   const trainingKey=ctx=>ctx.mode+'-'+ctx.viewMode;
@@ -299,10 +289,10 @@
   function dayCell(date,pref,byDay,today){
     const records=byDay.get(date)||[];
     const actual=records.filter(recorded);
-    const pending=records.length-actual.length;
+    const count=groupSets(actual).length,pending=groupSets(records.filter(w=>!recorded(w))).length;
     const names=[...new Set(actual.map(w=>w.name))];
-    const mark=actual.length?'已记 '+actual.length+' 项':pending?'计划 '+pending+' 项':'';
-    return '<button type="button" class="bt-calendar-day'+(names.length?' is-logged':pending?' is-pending':'')+'" data-bt-day="'+date+'" aria-pressed="'+String(date===pref.selected)+'"'+(date===today?' aria-current="date"':'')+' aria-label="'+esc(dayText(date,actual,pending))+'">'
+    const mark=count?'已记 '+count+' 项':pending?'计划 '+pending+' 项':'';
+    return '<button type="button" class="bt-calendar-day'+(names.length?' is-logged':pending?' is-pending':'')+'" data-bt-day="'+date+'" aria-pressed="'+String(date===pref.selected)+'"'+(date===today?' aria-current="date"':'')+' aria-label="'+esc(dayText(date,names,count,pending))+'">'
       +'<span class="bt-day-number">'+dayNumber(date)+(date===today?'<small>今</small>':'')+'</span>'
       +(mark?'<small class="bt-day-count">'+mark+'</small>':'')
       +(names.length?'<span class="bt-day-names">'+names.slice(0,2).map(name=>'<span>'+esc(name)+'</span>').join('')+(names.length>2?'<small>另有 '+(names.length-2)+' 项</small>':'')+'</span>':'')
@@ -316,7 +306,7 @@
       const names=[...new Set(actual.map(w=>w.name))];
       return '<button type="button" data-bt-week-day="'+date+'" aria-pressed="'+String(date===pref.selected)+'">'
         +'<time datetime="'+date+'">'+short(date)+'</time><span>'
-        +(names.length?names.map(name=>esc(name)).join('、'):'含 '+records.length+' 项待完成计划')+'</span></button>';
+        +(names.length?names.map(name=>esc(name)).join('、'):'含 '+groupSets(records).length+' 项待完成计划')+'</span></button>';
     }).join('');
     return '<div class="bt-week-agenda"><h3>本周训练</h3>'+ (chips||'<p class="fx-note">本周暂无训练或计划。</p>')+'</div>';
   }
@@ -337,7 +327,11 @@
   }
   function selectedDay(ctx,date,records){
     const ordered=[...records].sort((a,b)=>a.id-b.id);
-    const actual=ordered.filter(done),failed=ordered.filter(w=>w.failed),pending=ordered.filter(w=>!recorded(w));
+    const actual=[],failed=[],pending=[];
+    for(const rows of groupSets(ordered)){
+      const section=rows.some(done)?actual:rows.every(w=>w.failed)?failed:pending;
+      section.push(...rows);
+    }
     const meals=ctx.state.meals.filter(meal=>meal.date===date);
     const hasUnknown=meals.some(meal=>meal.totalsKnown===false);
     const energy=meals.reduce((sum,meal)=>sum+Number(meal.totals?.kcal||0),0);
@@ -349,7 +343,7 @@
     }
     const shared='<button type="button" class="fx-btn fx-secondary" data-share-period="day" data-share-date="'+date+'">分享当日</button>'
       +'<button type="button" class="fx-btn fx-secondary" data-notebook-export="'+date+'">导出文本</button>';
-    const daily=actual.length?stats([['实际动作',actual.length,'项'],['完成组数',totalSets(actual),'组'],['负重训练量',totalVolume(actual),'公斤']]) :'';
+    const daily=actual.length?stats([['实际动作',groupSets(actual).length,'项'],['完成组数',totalSets(actual),'组'],['负重训练量',totalVolume(actual),'公斤']]) :'';
     const actions=button('添加训练','day-library','primary','plus',date)+importButton(date,'actual')+(actual.length?button('训练复盘','review','secondary','spark',date):'')+shared;
     const pendingBlock=pending.length?'<div class="bt-diary-list"><h3>待完成计划</h3>'+exerciseRows(ctx,pending)+'</div>':'';
     return '<section class="fx-card bt-selected-day" tabindex="-1" aria-label="当日训练"><header class="fx-card-head"><div><h2>'+short(date)+'的训练</h2></div>'
@@ -412,7 +406,7 @@
     const sorted=[...s.workouts].sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
     const byDay=groupDays(sorted),days=monthDays(pref.selected);
     const today=byDay.get(s.today)||[],completedToday=today.filter(done);
-    const summary=stats([['今日实做动作',completedToday.length,'项'],['实际完成组数',totalSets(completedToday),'组'],['实际训练量',totalVolume(completedToday),'公斤']]);
+    const summary=stats([['今日实做动作',groupSets(completedToday).length,'项'],['实际完成组数',totalSets(completedToday),'组'],['实际训练量',totalVolume(completedToday),'公斤']]);
     const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+'</div>';
     const head='<header class="fx-head"><div><div class="fx-kicker"><i></i>训练管理<span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+button('记录训练','library','primary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="next-training">下一练</button><button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
     const plans=sorted.filter(w=>!w.failed&&completed(w)<w.sets),todayPlans=plans.filter(w=>w.date===s.today).sort((a,b)=>a.id-b.id);
@@ -594,5 +588,5 @@
       default:return false;
     }return true;
   }
-  window.ByTimeTraining=Object.freeze({open,render,recommendations,bindRecommendations,close,selectDate});
+  window.ByTimeTraining=Object.freeze({open,render,recommendations,bindRecommendations,close,selectDate,groupSets});
 })();

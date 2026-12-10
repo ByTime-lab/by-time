@@ -16,6 +16,7 @@ from . import journal
 from . import mealmedia
 from . import next_meal
 from . import performance
+from . import workout_sets
 
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
@@ -306,7 +307,8 @@ class Store:
         self.path.parent.mkdir(parents=True,exist_ok=True)
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA+next_meal.SCHEMA)
+            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
+                              +next_meal.SCHEMA+workout_sets.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -377,7 +379,13 @@ class Store:
         params = (uid, *(day(v) for _,v in bounds))
         if bounds and first and last and first>last:
             raise ValueError("开始日期不能晚于结束日期。")
-        rows = db.execute(f"SELECT * FROM {table}"+where+" ORDER BY date,id",params).fetchall()
+        if kind == "workouts":
+            rows = db.execute(
+                "SELECT w.*, m.session_id, m.position, m.phase_override FROM (SELECT * FROM workouts"
+                + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id ORDER BY w.date,w.id", params,
+            ).fetchall()
+        else:
+            rows = db.execute(f"SELECT * FROM {table}"+where+" ORDER BY date,id",params).fetchall()
         out=[]
         if kind=="meals":
             # One joined read also handles a history larger than SQLite's bind limit.
@@ -423,6 +431,8 @@ class Store:
             for r in rows:
                 v = {**json.loads(r["data"]), "id":r["id"],"date":r["date"]}
                 if kind=="workouts":
+                    if r["session_id"] is not None:
+                        v.update(setGroup=r["session_id"],setIndex=r["position"],phaseOverride=r["phase_override"])
                     v.setdefault("completedSets",v["sets"] if v["done"] else 0)
                     working = (v["completedSets"] > 0 and not v.get("failed")
                                and v.get("phase", "work") == "work" and v.get("measure", "reps") == "reps")
@@ -510,10 +520,14 @@ class Store:
                 old=db.execute("SELECT * FROM body_metrics WHERE user_id=? AND date=?",(uid,d)).fetchone()
                 if old:
                     rec=old["id"]
-            v=(prepare_metric if kind=="metrics" else prepare_workout)(data,json.loads(old["data"]) if old else {})
+            previous=json.loads(old["data"]) if old else {}
+            v=(prepare_metric if kind=="metrics" else prepare_workout)(data,previous)
             try:
                 if old:
                     db.execute(f"UPDATE {table} SET date=?,data=? WHERE id=?",(v["date"],pack(v),rec))
+                    if kind=="workouts" and (v["date"]!=old["date"] or v["exerciseId"]!=previous["exerciseId"]
+                                              or v["sets"]!=1):
+                        db.execute("DELETE FROM workout_set_members WHERE workout_id=?",(rec,))
                 else:
                     rec=db.execute(f"INSERT INTO {table}(user_id,date,data) VALUES(?,?,?)",(uid,v["date"],pack(v))).lastrowid
             except sqlite3.IntegrityError:
