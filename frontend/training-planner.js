@@ -3,7 +3,8 @@
   const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
   const fmt=value=>Number(value).toLocaleString('zh-CN',{maximumFractionDigits:2});
   const short=day=>Number(day.slice(5,7))+'月'+Number(day.slice(8,10))+'日';
-  const options=(items,selected)=>items.map(([value,label])=>'<option value="'+esc(value)+'"'+(String(value)===String(selected)?' selected':'')+'>'+esc(label)+'</option>').join('');
+  const options=(items,selected)=>items.map(([value,label,disabled])=>'<option value="'+esc(value)+'"'+
+    (String(value)===String(selected)?' selected':'')+(disabled?' disabled':'')+'>'+esc(label)+'</option>').join('');
   const btn=(label,action,primary=false)=>'<button type="button" class="fx-btn fx-'+(primary?'primary':'secondary')+'" data-tp="'+action+'">'+label+'</button>';
   const field=(label,content)=>'<label class="fx-field"><span>'+label+'</span>'+content+'</label>';
   const perGoal=goals=>{
@@ -58,11 +59,14 @@
         options(list.map(row=>[row.id,row.name]),pending.goal)+'</optgroup>').join('');
       const custom=pending.split==='custom';
       const sequence=custom?pending.customDays:pending.splitDays?.[pending.split]||split?.days||[];
+      const primaryParts=new Set(sequence.map(day=>day[0]));
+      const duplicatePrimary=!custom&&primaryParts.size!==sequence.length;
       const rows=sequence.map((day,i)=>custom?'<fieldset class="tp-custom-day"><legend>第 '+(i+1)+' 练</legend><div class="tp-chips">'+
         catalog.bodyParts.map(part=>'<label><input type="checkbox" data-tp-part="'+esc(part.id)+'" data-tp-day="'+i+'"'+(day.includes(part.id)?' checked':'')+'> '+esc(part.name)+'</label>').join('')+
         '</div>'+(sequence.length>1?'<button type="button" class="tp-link" data-tp="remove-day" data-tp-index="'+i+'">删除这天</button>':'')+'</fieldset>':
         '<li><fieldset class="tp-preset-day"><legend>第 '+(i+1)+' 练</legend>'+
-        field('主要部位','<select data-tp-primary="'+i+'">'+options(catalog.bodyParts.map(row=>[row.id,row.name]),day[0])+'</select>')+
+        field('主要部位','<select data-tp-primary="'+i+'">'+
+          options(catalog.bodyParts.map(({id,name})=>[id,name,id!==day[0]&&primaryParts.has(id)]),day[0])+'</select>')+
         '<details><summary>辅助部位'+(day.length>1?' · '+(day.length-1)+' 项':'')+'</summary><div class="tp-chips">'+
         catalog.bodyParts.filter(row=>row.id!==day[0]).map(part=>'<label><input type="checkbox" data-tp-secondary="'+esc(part.id)+'" data-tp-day="'+i+'"'+(day.includes(part.id)?' checked':'')+'> '+esc(part.name)+'</label>').join('')+
         '</div></details></fieldset></li>').join('');
@@ -75,6 +79,7 @@
         field('主要训练目标','<select data-tp-setting="goal">'+options([['','沿用档案的优先目标']],pending.goal||'')+groups+'</select>')+'</div>'+
         (specialty?field('专项动作','<select data-tp-setting="specialtyExerciseId">'+options([['','请选择动作']],pending.specialtyExerciseId||'')+exerciseOptions+'</select>'):'')+
         presets+(rows?custom?'<div class="tp-custom">'+rows+(sequence.length<7?btn('增加一天','add-day'):'')+'</div>':'<ol class="tp-sequence" aria-label="分化部位安排">'+rows+'</ol>':'')+
+        (duplicatePrimary?'<p class="fx-note" role="status">请为重复的主要部位重新选择。</p>':'')+
         (!custom&&pending.splitDays?.[pending.split]?'<button type="button" class="tp-link" data-tp="reset-split">恢复此分化的默认部位</button>':'')+
         '<div class="tp-actions"><p class="fx-note" data-tp-save-hint></p>'+btn('保存设置并更新推荐','save',true)+'</div></section>';
     }
@@ -164,8 +169,11 @@
         draw();
         get('[data-tp-setting="'+key+'"]').focus({preventScroll:true});
       }else if(target.hasAttribute('data-tp-primary')){
-        const i=Number(target.dataset.tpPrimary);
-        editableDays()[i]=[target.value];
+        const i=Number(target.dataset.tpPrimary), option=target.selectedOptions[0];
+        const [previous,...helpers]=(pending.splitDays?.[pending.split]||selectedSplit().days)[i];
+        if(!option||option.disabled){target.value=previous;return}
+        if(option.value===previous)return;
+        editableDays()[i]=[option.value,...helpers.filter(part=>part!==option.value)];
         arming=false;
         draw();
         get('[data-tp-primary="'+i+'"]').focus({preventScroll:true});

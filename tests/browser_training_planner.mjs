@@ -37,7 +37,17 @@ try{
     assert.ok(template!=null,'三分化应提供胸肩背模板');
     await click('dialog [data-tp=preset][data-tp-index="'+template+'"]');
     assert.deepEqual(await js('[...document.querySelectorAll("dialog [data-tp-primary]")].map(select=>select.value)'),['chest','shoulders','back']);
+    const optionDisabled=(day,part)=>js(`document.querySelector('dialog [data-tp-primary="${day}"] option[value="${part}"]').disabled`);
+    assert.equal(await optionDisabled(2,'chest'),true);
+    assert.equal(await optionDisabled(2,'shoulders'),true);
+    assert.equal(await optionDisabled(2,'back'),false);
+    await fill('dialog [data-tp-primary="2"]','chest');
+    assert.equal(await js('document.querySelector(\'dialog [data-tp-primary="2"]\').value'),'back');
     await fill('dialog [data-tp-primary="2"]','glutes');
+    assert.equal(await optionDisabled(0,'back'),false);
+    assert.equal(await optionDisabled(0,'glutes'),true);
+    await click('dialog .tp-sequence li:nth-child(3) summary');
+    await click('dialog [data-tp-secondary=chest][data-tp-day="2"]');
     await click('dialog [data-tp=save]');
     await wait(async()=>{
       const plan=await api('training-planner');
@@ -55,7 +65,7 @@ try{
     },'未生成自定义分化草案');
     const local=await api('training-planner');
     assert.deepEqual(local.settings.customDays,[['quadriceps'],['core']]);
-    assert.equal(local.settings.splitDays['push-pull-legs'][2][0],'glutes');
+    assert.deepEqual(local.settings.splitDays['push-pull-legs'][2],['glutes','biceps','forearms','chest']);
     assert.equal(local.settings.specialtyExerciseId,27);
     assert.equal(local.draft.days.length,2);
     assert.equal((await api('state')).workouts.length,0);

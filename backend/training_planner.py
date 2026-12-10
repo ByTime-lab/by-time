@@ -87,7 +87,8 @@ def update_settings(profile, data, exercise_ids):
     fields = DEFAULT_SETTINGS.keys()
     if not isinstance(data, dict) or not data or any(key not in fields for key in data):
         raise ValueError("训练规划设置格式有误。")
-    updated = {**settings(profile), **data}
+    current = settings(profile)
+    updated = {**current, **data}
     split = updated["split"]
     picked = updated["goal"]
     specialty = updated["specialtyExerciseId"]
@@ -112,6 +113,9 @@ def update_settings(profile, data, exercise_ids):
         if not isinstance(days,list) or len(days)!=len(SPLITS[key][1]):
             raise ValueError("分化部位日数需要与所选分化一致。")
         _validate_day_parts(days)
+        # Preserve previously saved layouts until the user edits that split.
+        if len({day[0] for day in days}) != len(days) and days != current["splitDays"].get(key):
+            raise ValueError(f"{SPLITS[key][0]}的主要部位不能重复。")
     return updated
 
 

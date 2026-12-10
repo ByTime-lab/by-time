@@ -1,3 +1,4 @@
+import json
 import unittest
 from contextlib import closing
 from datetime import date, timedelta
@@ -112,6 +113,27 @@ class TrainingPlannerTests(unittest.TestCase):
         self.setting({"splitDays":{"upper-lower":two}})
         self.assertNotIn("push-pull-legs",self.recommendation()["settings"]["splitDays"])
         self.assertEqual(self.recommendation(1)["settings"]["splitDays"],{})
+
+    def test_preset_primary_parts_are_unique_and_helpers_can_overlap(self):
+        valid = [["chest", "back"], ["back", "chest"], ["shoulders", "back"]]
+        self.setting({"split": "push-pull-legs", "splitDays": {"push-pull-legs": valid}})
+        invalid = [["chest", "back"], ["chest", "triceps"], ["shoulders"]]
+        with self.assertRaisesRegex(ValueError, "三分化的主要部位不能重复"):
+            self.setting({"splitDays": {"push-pull-legs": invalid}})
+        self.assertEqual(self.recommendation()["settings"]["splitDays"]["push-pull-legs"], valid)
+
+    def test_legacy_duplicate_primary_parts_can_be_saved_unchanged_or_reassigned(self):
+        legacy = [["chest", "triceps"], ["chest", "back"]]
+        profile = self.store.read_profile(self.db, 2)
+        profile["trainingPlanner"] = {"split": "upper-lower", "splitDays": {"upper-lower": legacy}}
+        self.db.execute("UPDATE user_profiles SET data=? WHERE user_id=?", (json.dumps(profile), 2))
+        self.db.commit()
+        original = self.recommendation()["settings"]
+        self.assertEqual(original["splitDays"]["upper-lower"], legacy)
+        self.setting({**original, "goal": "relative-strength"})
+        revised = [["chest", "triceps"], ["quadriceps", "back"]]
+        self.setting({"splitDays": {"upper-lower": revised}})
+        self.assertEqual(self.recommendation()["settings"]["splitDays"]["upper-lower"], revised)
 
     def test_no_frequency_requires_preset_setup_but_custom_days_are_explicit(self):
         self.setting({"split":"push-pull-legs","goal":"powerlifting"})
