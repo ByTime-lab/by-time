@@ -155,6 +155,20 @@ try {
   assert.match(library, /生酮膳食/);
   assert.match(await evaluate(`document.querySelector('dialog.diet-reference-dialog').textContent`), /不构成正式/);
   await evaluate(`document.querySelector('dialog.diet-reference-dialog [data-close]').click()`);
+  await evaluate(`document.querySelector('[data-action="next-training"]').click()`);
+  await waitFor(() => evaluate(`!!document.querySelector('dialog [data-next-training-ready]')`),
+    '桌面窗口没有加载下一练。');
+  const recognizedConditions = await evaluate(`(async () => {
+    const response = await fetch('/api/next-training/parse?mode=personal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: '训练30分钟，疲劳7级'}),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const {preferences} = await response.json();
+    return {minutes: preferences.minutes, fatigue: preferences.fatigue};
+  })()`);
+  assert.deepEqual(recognizedConditions, {minutes: 30, fatigue: 7}, '桌面包未加载训练文字识别。');
+  await evaluate(`document.querySelector('dialog.nt-dialog [data-close]').click()`);
   const recognized = await evaluate(`(async () => {
     const {FilesetResolver, PoseLandmarker} = await import('/vendor/pose/vision_bundle.mjs');
     const files = await FilesetResolver.forVisionTasks('/vendor/pose/wasm');

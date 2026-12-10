@@ -35,3 +35,7 @@ jobs:
         run: node tests/browser_foodvision.mjs
       - name: 检查深蹲视频的浏览器本机分析
         run: node tests/browser_squat.mjs
+      - name: 检查训练分化与主要部位互斥
+        run: node tests/browser_training_planner.mjs
+      - name: 检查下一练的恢复记录和采纳流程
+        run: node tests/browser_coach_loop.mjs

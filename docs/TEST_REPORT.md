@@ -40,7 +40,7 @@
 
 浏览器回归在独立 Chrome 会话中运行。
 
-`node tests/browser_next_meal.mjs` 和 `node tests/browser_coach_loop.mjs` 覆盖下一餐筛选、可改分量、确认后重算、偏好持久化、深蹲实际节奏保存和下一练采纳，验证打开建议时保持零写入。
+`node tests/browser_next_meal.mjs` 和 `node tests/browser_coach_loop.mjs` 覆盖下一餐筛选、可改分量、确认后重算、偏好持久化、深蹲实际节奏保存和下一练采纳。下一练检查按天展示恢复数据、编辑文字提取结果、约束草案以及确认前保持零写入。
 
 饮食模式与过敏原的回归使用独立临时档案。后端核对证据字段、选菜模式、当天目标、科普模式零写入、参考配方和照片的保守标注。浏览器核对饮食与教程入口、证据链接、模式筛选及配料提示。用例覆盖提示行为和数据来源，实际过敏风险需根据实物或餐厅配料确认。
 
@@ -59,7 +59,7 @@
 - `node tests/browser_performance.mjs` 验证六个能力维度、项目归属、同条件训练联动、力量举性别和体重量级切换、公开榜单与本人记录隔离、手动实测增改删和窄屏布局。
 - `node tests/browser_exercise_motion.mjs` 验证动作库示意、播放控制和减少动态效果设置。
 - `node tests/browser_body_heatmap.mjs` 验证冷热区间、零值、部位键盘交互和手机布局。
-- `node tests/browser_training_planner.mjs` 验证分类目标、可修改三分化、每日自定义、透过本机模拟文字模型预览和逐次授权，以及草案采纳。
+- `node tests/browser_training_planner.mjs` 验证分类目标、预设分化主要部位互斥、每日自定义、透过本机模拟文字模型预览和逐次授权，以及草案采纳。
 - `node tests/browser_squat.mjs` 验证浏览器内真实姿态模型能运行、无人片段走空结果。另以公开侧拍片段验证识别一次完整深蹲及点击逐次结果回看。
 - `node tests/browser_tutorial.mjs` 验证首次经验选择、新手可跳过或完成、刷新及「我的」再次查看。
 - `./scripts/test.ps1 -Browser` 执行后端回归和上述浏览器检查。截图存于 `test-results`。

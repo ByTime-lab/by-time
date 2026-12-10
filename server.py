@@ -379,6 +379,12 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200, state["coach"] if route=="coach" else weekly(state) if route=="weekly" else state)
                     return
                 data=self.data()
+                if method=="POST" and route=="next-training/parse":
+                    self.json_out(200,next_training.parse_preferences(data.get("text")));return
+                if method=="POST" and route=="next-training/preview":
+                    db.execute("BEGIN")
+                    result=next_training.preview(self.store.state(db,uid,selected),selected,data.get("preferences"))
+                    self.json_out(200,result);return
                 if method=="PUT" and route=="next-meal/preferences":
                     db.execute("BEGIN IMMEDIATE")
                     result=next_meal.save_preferences(db,uid,data)

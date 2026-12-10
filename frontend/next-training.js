@@ -6,6 +6,7 @@
   const format = value => Number(value).toLocaleString('zh-CN', {maximumFractionDigits:2});
   const dayLabel = value => value.replace(/^(\d{4})-(\d{2})-(\d{2})$/, (_, year, month, day) =>
     year + '年' + Number(month) + '月' + Number(day) + '日');
+  const dayShort = value => dayLabel(value).replace(/^\d{4}年/, '');
   const unit = (value, label) => value == null ? null : format(value) + ' ' + label;
   const line = values => values.filter(Boolean).join(' · ');
   const button = (text, selector, variant='secondary') =>
@@ -16,84 +17,250 @@
       row.durationSeconds == null ? unit(row.weight, '公斤') : null]);
   }
 
-  function evidence(readiness, available) {
+  function metrics(items) {
+    return '<dl class="nt-metrics">' + items.map(([name, value, measure]) =>
+      '<div><dt>' + name + '</dt><dd>' + unit(value, measure) + '</dd></div>').join('') + '</dl>';
+  }
+
+  function evidence(readiness, context) {
     const labels = {soreness:'肌肉酸痛', motivation:'训练意愿', fatigue:'当天疲劳'};
-    const reasons = readiness.reasons.map(reason => '<li>' + escape(reason) + '</li>').join('');
-    const details = [
-      ...readiness.evidence.sessions.map(row => [row.date, '实际完成 ' + unit(row.completedSets, '组'),
-        row.effort == null ? null : '主观强度 ' + unit(row.effort, '级'),
-        row.fatigue == null ? null : '主观疲劳 ' + unit(row.fatigue, '级')]),
-      ...readiness.evidence.sleep.map(row => [row.date, row.hours == null ? null : '睡眠 ' + unit(row.hours, '小时'),
-        row.quality == null ? null : '睡眠质量 ' + unit(row.quality, '级')]),
-      ...readiness.evidence.signals.map(row => [row.date, labels[row.kind] + ' ' + unit(row.value, '级')])
-    ].sort((left, right) => right[0].localeCompare(left[0]));
-    const rows = details.map(([date, ...names]) => '<li><b>' + dayLabel(date) + '</b><span>' + escape(line(names)) + '</span></li>').join('');
-    const headline = reasons ? available ? '这次建议减量' : '近期恢复记录' : readiness.status === 'unknown' ? '还缺训练感受或睡眠数据' : '按现有记录安排';
-    return '<section class="nt-evidence" data-next-training-evidence><h3>' + headline + '</h3>'
-      + (reasons ? '<ul class="nt-reasons">' + reasons + '</ul>' : '')
-      + (rows ? '<details class="fx-details"' + (reasons ? ' open' : '') + '><summary>查看对应的训练与恢复记录</summary>'
-        + '<ul class="nt-history">' + rows + '</ul></details>'
-        : '<p class="fx-note">实际记录会用于之后的草案。</p>') + '</section>';
+    const {sessions, sleep, signals} = readiness.evidence;
+    const byDay = new Map();
+    const exercisesByDate = new Map(context.recentSessions.map(row => [row.date, row.exercises]));
+    const add = (date, items) => {
+      const recorded = items.filter(([, value]) => value != null);
+      if (recorded.length) byDay.set(date, [...(byDay.get(date) || []), ...recorded]);
+    };
+    for (const row of sessions) {
+      add(row.date, [['完成组数', row.completedSets, '组'], ['训练强度', row.effort, '级'], ['训练疲劳', row.fatigue, '级']]);
+    }
+    for (const row of sleep) {
+      add(row.date, [['睡眠', row.hours, '小时'], ['睡眠质量', row.quality, '级']]);
+    }
+    for (const row of signals) {
+      if (Object.hasOwn(labels, row.kind)) add(row.date, [[labels[row.kind], row.value, '级']]);
+    }
+    const dates = [...byDay.keys()].sort().reverse();
+    const warnings = readiness.reasons.map(reason => '<li>' + escape(reason) + '</li>').join('');
+    const headline = readiness.status === 'cautious' ? '近期恢复需留意' :
+      readiness.status === 'unknown' ? '恢复记录不足' : '按现有记录安排';
+    const summary = [
+      ['最近一次完成', sessions[0]?.completedSets, '组'],
+      ['平均睡眠', readiness.avgSleepHours, '小时'],
+      ['平均训练强度', readiness.avgEffort, '级'],
+      ['当天疲劳', readiness.latestBodyFatigue, '级'],
+      ['肌肉酸痛', readiness.latestSoreness, '级'],
+      ['训练意愿', readiness.latestMotivation, '级'],
+      ['平均睡眠质量', readiness.avgSleepQuality, '级'],
+      ['平均训练疲劳', readiness.avgWorkoutFatigue, '级']
+    ].filter(([, value]) => value != null).slice(0, 3);
+    const history = dates.map(date => {
+      const exercises = exercisesByDate.get(date);
+      return '<li><time datetime="' + escape(date) + '" title="' + escape(dayLabel(date)) + '">'
+        + escape(dayShort(date)) + '</time><div>' + metrics(byDay.get(date))
+        + (exercises?.length ? '<p class="nt-exercises">' + escape(exercises.join('、')) + '</p>' : '') + '</div></li>';
+    }).join('');
+    const goal = context.goal ? line([context.goal.name, context.goal.specialtyExerciseName]) : '尚未设置';
+    return '<section class="nt-evidence" data-next-training-evidence><div class="nt-section-head"><h3>近期训练与目标</h3>'
+      + '<span class="nt-readiness" data-status="' + escape(readiness.status) + '">' + headline + '</span></div>'
+      + '<p class="nt-goal">训练目标 <strong>' + escape(goal) + '</strong></p>'
+      + (summary.length ? '<div class="nt-overview">' + metrics(summary) + '</div>' : '<p class="fx-note">暂无近期训练或恢复记录</p>')
+      + (warnings ? '<ul class="nt-reasons">' + warnings + '</ul>' : '')
+      + (history ? '<details class="nt-history-detail"><summary>查看 ' + format(dates.length) + ' 天的训练与恢复记录</summary>'
+        + '<ul class="nt-history">' + history + '</ul></details>' : '') + '</section>';
   }
 
   function option(row) {
-    const facts = [['原定计划', row.planned ? prescription(row.planned) : '尚未安排'],
-      ['上次实际', row.actual ? dayLabel(row.actual.date) + ' · ' + prescription(row.actual) : '近期没有这个动作的完成记录'],
-      ['这次建议', prescription(row.proposal)]];
+    const facts = [];
+    if (row.planned) facts.push(['原定', prescription(row.planned)]);
+    if (row.actual) facts.push(['上次', dayShort(row.actual.date) + ' · ' + prescription(row.actual)]);
     const choices = row.canApply ? '<label class="nt-choice"><input type="checkbox" value="' + escape(row.key)
-      + '" aria-label="选用' + escape(row.name) + '建议" data-next-training-choose> 选用这项建议</label>' : '<span class="nt-unchanged">沿用已安排</span>';
-    return '<li data-next-training-item><div class="nt-item-head"><h4>' + escape(row.name) + '</h4>' + choices + '</div>'
-      + '<dl class="nt-comparison">' + facts.map(([title, value]) => '<div><dt>' + title + '</dt><dd>' + escape(value) + '</dd></div>').join('')
-      + '</dl><p class="fx-note">' + escape(row.reasons.join(' ')) + '</p></li>';
+      + '" aria-label="选用' + escape(row.name) + '建议" data-next-training-choose> 选用</label>' : '<span class="nt-unchanged">沿用已安排</span>';
+    return '<li data-next-training-item><div class="nt-item-head"><div class="nt-option-main"><h4>' + escape(row.name)
+      + '</h4><p class="nt-prescription">' + escape(prescription(row.proposal)) + '</p></div>' + choices + '</div>'
+      + (facts.length || row.reasons.length ? '<details class="nt-option-detail"><summary>安排依据</summary>'
+        + (facts.length ? '<dl class="nt-comparison">' + facts.map(([title, value]) => '<div><dt>' + title + '</dt><dd>'
+          + escape(value) + '</dd></div>').join('') + '</dl>' : '')
+        + (row.reasons.length ? '<p class="fx-note">' + escape(row.reasons.join(' ')) + '</p>' : '') + '</details>' : '') + '</li>';
+  }
+
+  function conditions(options) {
+    const parts = options.map(({id, name}) => '<label><input type="checkbox" name="part" value="' + escape(id)
+      + '"><span>' + escape(name) + '</span></label>').join('');
+    return '<section class="nt-today"><div class="nt-section-head"><h3>这次想怎么练</h3><span>选填</span></div>'
+      + '<form class="nt-form" data-next-training-form novalidate>'
+      + '<div class="fx-tabs nt-mode" role="group" aria-label="输入方式">'
+      + '<button type="button" class="is-selected" aria-pressed="true" data-next-training-mode="form">快捷填写</button>'
+      + '<button type="button" aria-pressed="false" data-next-training-mode="text">文字描述</button></div>'
+      + '<div class="nt-inputs" data-nt-inputs="form"><fieldset class="nt-parts"><legend>想练的部位</legend>'
+      + '<div>' + parts + '</div></fieldset>'
+      + '<div class="nt-numbers"><label class="fx-field"><span>疲劳程度（1 至 10）</span>'
+      + '<input type="number" name="fatigue" inputmode="numeric" min="1" max="10" step="1" placeholder="按近期记录"></label>'
+      + '<label class="fx-field"><span>可用时间（分钟）</span>'
+      + '<input type="number" name="minutes" inputmode="numeric" min="5" max="180" step="1" placeholder="不限"></label></div></div>'
+      + '<div class="nt-inputs" data-nt-inputs="text" hidden><label class="fx-field"><span>今天准备怎么练</span>'
+      + '<textarea name="description" rows="3" maxlength="300" placeholder="例如：今天练胸和背，疲劳 4 分，有 40 分钟"></textarea></label></div>'
+      + '<p class="nt-form-note fx-note" data-next-training-message role="status" tabindex="-1"></p><div class="nt-actions">'
+      + '<button type="button" class="fx-btn fx-secondary" data-next-training-parse hidden>识别并填入</button>'
+      + '<button type="submit" class="fx-btn fx-primary" data-next-training-generate>生成训练计划</button></div></form></section>';
+  }
+
+  function resultMarkup(draft, available) {
+    const schedule = draft.scheduleNote?.replace(/\d{4}-\d{2}-\d{2}/g, dayShort);
+    const estimate = draft.estimatedMinutes == null ? '' : '<span>预计 ' + unit(draft.estimatedMinutes, '分钟') + '</span>';
+    return '<section class="nt-result"><header class="nt-session"><h3 class="nt-session-title">'
+      + escape(dayLabel(draft.date)) + '的训练草案</h3>' + (estimate || schedule ? '<p class="fx-note nt-session-meta">'
+        + (schedule ? '<span>' + escape(estimate ? schedule.replace(/。$/, '') : schedule) + '</span>' : '')
+        + estimate + '</p>' : '') + '</header>'
+      + (draft.sessionReasons?.length ? '<ul class="nt-reasons">' + draft.sessionReasons.map(reason => '<li>' + escape(reason) + '</li>').join('') + '</ul>' : '')
+      + (draft.items.length ? '<ul class="nt-options">' + draft.items.map(option).join('') + '</ul>'
+        : '<p class="fx-note">当前条件下没有可安排的动作。</p>' + button('检查训练设置', 'data-action="training-planner"'))
+      + (available ? '<footer class="nt-actions">' + button('保存选中的训练安排', 'data-next-training-apply disabled', 'primary') + '</footer>' : '')
+      + '</section>';
   }
 
   async function open(ctx) {
-    const modal = window.ByTimeFeatures.layer('下一练', '训练与恢复', '<div data-next-training-host aria-live="polite"><p class="fx-note">正在读取训练草案…</p></div>');
+    const modal = window.ByTimeFeatures.layer('下一练', '训练计划', '<div data-next-training-host><p class="fx-note" role="status">正在读取近期记录…</p></div>');
     modal.dialog.classList.add('nt-dialog');
     const host = modal.body.querySelector('[data-next-training-host]');
-    let sending = false;
+    const post = (path, body) => ctx.api('next-training/' + path, {method:'POST', body:JSON.stringify(body)});
 
-    async function load() {
-      modal.error('');
-      host.textContent = '正在读取训练草案…';
-      try {
-        const draft = await ctx.api('next-training');
-        if (!host.isConnected) return;
-        const available = draft.items.some(row => row.canApply);
-        host.innerHTML = '<div data-next-training-ready><h3 class="nt-session-title">' + dayLabel(draft.date) + '的训练</h3>'
-          + (draft.scheduleNote ? '<p class="fx-note">' + escape(draft.scheduleNote.replace(/\d{4}-\d{2}-\d{2}/g, dayLabel)) + '</p>' : '')
-          + evidence(draft.readiness, available)
-          + (draft.items.length ? '<h3 class="nt-session-title">本次安排</h3><ul class="nt-options">' + draft.items.map(option).join('') + '</ul>'
-            : '<p class="fx-note">还没有可用的训练草案。可以先选择目标、每周训练天数和可用器材。</p>'
-              + button('检查训练设置', 'data-action="training-planner"'))
-          + '<footer class="nt-actions">' + button('重新读取', 'data-next-training-reload')
-          + (available ? button('保存选中的训练安排', 'data-next-training-apply disabled', 'primary') : '') + '</footer></div>';
-        host.querySelector('[data-next-training-reload]').onclick = load;
-        const apply = host.querySelector('[data-next-training-apply]');
+    function display(data) {
+      host.innerHTML = '<div data-next-training-ready>' + evidence(data.readiness, data.context) + conditions(data.partOptions)
+        + '<div data-next-training-result></div></div>';
+      const form = host.querySelector('[data-next-training-form]');
+      const result = host.querySelector('[data-next-training-result]');
+      const notice = form.querySelector('[data-next-training-message]');
+      const parse = form.querySelector('[data-next-training-parse]');
+      const generate = form.querySelector('[data-next-training-generate]');
+      const parts = [...form.querySelectorAll('[name="part"]')];
+      const {fatigue, minutes, description} = form.elements;
+      const tabs = [...form.querySelectorAll('[data-next-training-mode]')];
+      let inputMode = 'form';
+      let busy = false;
+
+      function switchMode(mode) {
+        inputMode = mode;
+        for (const tab of tabs) {
+          const active = tab.dataset.nextTrainingMode === mode;
+          tab.classList.toggle('is-selected', active);
+          tab.setAttribute('aria-pressed', String(active));
+        }
+        for (const panel of form.querySelectorAll('[data-nt-inputs]')) panel.hidden = panel.dataset.ntInputs !== mode;
+        parse.hidden = mode !== 'text';
+        generate.hidden = mode !== 'form';
+        notice.textContent = '';
+      }
+
+      function setBusy(value) {
+        busy = value;
+        for (const control of form.elements) control.disabled = value;
+      }
+
+      function showDraft(draft) {
+        result.innerHTML = resultMarkup(draft, draft.items.some(row => row.canApply));
+        const apply = result.querySelector('[data-next-training-apply]');
         if (!apply) return;
-        const all = [...host.querySelectorAll('[data-next-training-choose]')];
+        const choices = [...result.querySelectorAll('[data-next-training-choose]')];
         const requestId = crypto.randomUUID();
-        const selected = () => all.filter(input => input.checked).map(input => input.value);
-        host.onchange = () => { apply.disabled = sending || !selected().length; };
+        const selected = () => choices.filter(input => input.checked).map(input => input.value);
+        result.onchange = () => { apply.disabled = busy || !selected().length; };
         apply.onclick = async () => {
-          if (sending || !selected().length) return;
-          sending = true;
           const items = selected();
-          host.querySelectorAll('button,input').forEach(control => { control.disabled = true; });
+          if (busy || !items.length) return;
+          setBusy(true);
+          for (const control of [...choices, apply]) control.disabled = true;
           modal.error('');
           try {
-            await ctx.api('next-training/apply', {method:'POST', body:JSON.stringify({confirm:true, token:draft.token, items, requestId})});
+            await post('apply', {confirm:true, token:draft.token, preferences:draft.preferences, items, requestId});
             modal.finish();
             await ctx.refresh();
             ctx.toast?.('已保存 ' + format(items.length) + ' 项训练安排。');
           } catch (error) {
-            if (!host.isConnected) return;
-            modal.error(error.message);
-            host.querySelectorAll('button,input').forEach(control => { control.disabled = false; });
+            if (host.isConnected) {
+              modal.error(error.message);
+              for (const control of [...choices, apply]) control.disabled = false;
+            }
           } finally {
-            sending = false;
+            setBusy(false);
           }
         };
+      }
+
+      for (const tab of tabs) tab.onclick = () => switchMode(tab.dataset.nextTrainingMode);
+      form.oninput = () => {
+        result.replaceChildren();
+        notice.textContent = '';
+      };
+      parse.onclick = async () => {
+        const text = description.value.trim();
+        if (busy) return;
+        if (!text) {
+          notice.textContent = '请先填写今天的训练想法。';
+          description.focus();
+          return;
+        }
+        setBusy(true);
+        modal.error('');
+        try {
+          const {preferences, unparsed} = await post('parse', {text});
+          if (!host.isConnected) return;
+          if (!preferences.parts.length && preferences.fatigue == null && preferences.minutes == null) {
+            notice.textContent = '没找到可用的训练条件，可以修改文字或切换为快捷填写。';
+            return;
+          }
+          for (const part of parts) part.checked = preferences.parts.includes(part.value);
+          fatigue.value = preferences.fatigue ?? '';
+          minutes.value = preferences.minutes ?? '';
+          result.replaceChildren();
+          switchMode('form');
+          notice.textContent = unparsed ? '已填入识别到的条件，仍有部分文字未识别。请核对。' : '已填入，可修改后生成计划。';
+        } catch (error) {
+          if (host.isConnected) notice.textContent = error.message;
+        } finally {
+          setBusy(false);
+          if (host.isConnected && inputMode === 'form') notice.focus();
+        }
+      };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (busy || inputMode !== 'form') return;
+        modal.error('');
+        const invalid = !fatigue.validity.valid ? fatigue : !minutes.validity.valid ? minutes : null;
+        if (invalid) {
+          notice.textContent = invalid === fatigue ? '疲劳程度请填 1 至 10 的整数。' : '可用时间请填 5 至 180 分钟的整数。';
+          invalid.focus();
+          return;
+        }
+        const preferences = {parts:parts.filter(part => part.checked).map(part => part.value),
+          fatigue:fatigue.value === '' ? null : fatigue.valueAsNumber, minutes:minutes.value === '' ? null : minutes.valueAsNumber};
+        result.replaceChildren();
+        notice.textContent = '正在生成训练草案…';
+        setBusy(true);
+        try {
+          const draft = await post('preview', {preferences});
+          if (host.isConnected) {
+            showDraft(draft);
+            notice.textContent = '';
+            const heading = result.querySelector('h3');
+            heading.tabIndex = -1;
+            heading.focus();
+          }
+        } catch (error) {
+          if (host.isConnected) notice.textContent = error.message;
+        } finally {
+          setBusy(false);
+        }
+      };
+      showDraft(data);
+    }
+
+    async function load() {
+      modal.error('');
+      host.textContent = '正在读取近期记录…';
+      try {
+        const data = await ctx.api('next-training');
+        if (host.isConnected) display(data);
       } catch (error) {
         if (host.isConnected) {
           host.innerHTML = button('重新读取', 'data-next-training-reload');

@@ -31,7 +31,7 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `/api/model`、`/api/model/test` | 管理当前档案的文字服务配置，按次授权测试 |
 | `/api/training-planner` | 读取训练分化、目标目录和草案，保存当前档案的分化与目标 |
 | `/api/training-planner/model-preview`、`/api/training-planner/model-generate` | 预览接收方及发送摘要，经逐次确认后生成建议草案 |
-| `/api/next-training`、`/api/next-training/apply` | 对照实际训练及恢复记录生成草案。只有确认后的动作才写入计划 |
+| `/api/next-training`、`/api/next-training/parse`、`/api/next-training/preview`、`/api/next-training/apply` | 按档案目标、实际训练、恢复和单次条件生成草案。文字在本机提取为可编辑的结构化条件。只有确认后的动作才写入计划 |
 | `/api/food-vision` | 逐次确认后调用已配置的饮食照片识别服务，返回待核对的菜品和分量 |
 | `/api/training-video/confirm` | 复核深蹲数据后，将这一组与逐次节奏写入实际训练 |
 | `/api/body-heatmap` | 只读汇总最近 7 天或 28 天按部位记录的正式完成组 |
