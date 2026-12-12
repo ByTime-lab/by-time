@@ -9,7 +9,8 @@ from unicodedata import category
 from .allergens import classify_allergens
 from .catalog_reference import MAX_FOOD_ID, load_reference_foods
 from .dish_reference import dish_name_key, load_dish_references
-from .formulas import NUTRIENTS, ingredient_ratio_total, ingredient_weights, meal_totals, number, training_stats
+from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingredient_weights, meal_totals,
+                       number, training_stats)
 from .planning import GOALS
 from . import fitnessmedia
 from . import journal
@@ -254,6 +255,10 @@ def clean_meal(data):
                 portion=number(portion,"菜品分量",0.1,10000)
             raw_ingredients = dish.get("ingredients")
             reference = dish.get("referenceDishId")
+            batch = None
+            cooked = dish.get("yieldGrams")
+            if cooked is not None and (reference is not None or raw_ingredients is not None):
+                raise ValueError("整锅分餐仅用于按克数填写的实际食材。")
             if reference is not None:
                 reference = number(reference, "菜品参考编号", 1, MAX_FOOD_ID, True)
                 match = DISH_REFERENCES.get(reference)
@@ -269,15 +274,23 @@ def clean_meal(data):
             else:
                 ingredients = None
                 items = clean_items(dish.get("items", []))
+                if cooked is not None:
+                    cooked = number(cooked, "成品总重", .1, 100000)
+                    if not items or portion is None:
+                        raise ValueError("分餐时请填写整锅食材和实际吃下的分量。")
+                    if portion > cooked:
+                        raise ValueError("吃下的分量不能超过成品总重。")
+                    batch = {"yieldGrams": cooked, "items": [{"foodId": i, "grams": g} for i,g in items]}
+                    items = divided_recipe(items, portion, cooked)
             source = next_meal.amount_source(dish.get("amountSource"), reference is not None, raw_ingredients is not None)
-            prepared.append((dish_name, items, portion, ingredients, source))
-        if sum(len(items) if ingredients is None else len(ingredients) for _,items,_,ingredients,_ in prepared)>100:
+            prepared.append((dish_name, items, portion, ingredients, source, batch))
+        if sum(len(items) if ingredients is None else len(ingredients) for _,items,_,ingredients,_,_ in prepared)>100:
             raise ValueError("每餐最多添加一百项食材。")
     else:
         items=clean_items(data.get("items"))
         if not items:
             raise ValueError("请填写菜品或添加食材。")
-        prepared=[(None,items,None,None,None)]
+        prepared=[(None,items,None,None,None,None)]
     return day(data.get("date",date.today().isoformat())),name,prepared
 
 
@@ -319,6 +332,8 @@ class Store:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN ingredients_json TEXT")
             if "amount_source" not in dish_columns:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN amount_source TEXT")
+            if "batch_json" not in dish_columns:
+                con.execute("ALTER TABLE meal_dishes ADD COLUMN batch_json TEXT")
             for uid,mode in [(1,"demo"),(2,"personal")]:
                 fresh=not con.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone()
                 if fresh:
@@ -402,6 +417,7 @@ class Store:
                 dish=dish_items.get(r["id"],[])
                 portion = r["portion_grams"]
                 parts = json.loads(r["ingredients_json"]) if r["ingredients_json"] is not None else None
+                batch = json.loads(r["batch_json"]) if r["batch_json"] is not None else None
                 known = bool(dish)
                 if parts is not None:
                     known = known and ingredient_ratio_total(parts) == 10000 and all(
@@ -417,6 +433,7 @@ class Store:
                     name=r["name"], portionGrams=portion, items=dish, ingredients=ingredients,
                     totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None, amountSource=r["amount_source"],
                     allergen_info=allergy,
+                    **({"batch": batch} if batch else {}),
                     **({"referenceDishId":reference} if reference is not None else {})
                 ))
             for r in rows:
@@ -505,13 +522,13 @@ class Store:
                 db.execute("DELETE FROM meal_dishes WHERE meal_id=?",(rec,))
             else:
                 rec=db.execute("INSERT INTO meals(user_id,date,name) VALUES(?,?,?)",(uid,d,name)).lastrowid
-            for dish,items,portion,ingredients,source in dishes:
+            for dish,items,portion,ingredients,source,batch in dishes:
                 dish_id = None
                 if dish:
                     stored_ingredients = pack(ingredients) if ingredients is not None else None
                     dish_id = db.execute(
-                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json,amount_source) VALUES(?,?,?,?,?)",
-                        (rec,dish,portion,stored_ingredients,source),
+                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json,amount_source,batch_json) VALUES(?,?,?,?,?,?)",
+                        (rec,dish,portion,stored_ingredients,source,pack(batch) if batch else None),
                     ).lastrowid
                 db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
         else:

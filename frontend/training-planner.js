@@ -17,6 +17,34 @@
   };
   const send=(ctx,path,method,body)=>ctx.api(path,{method,body:JSON.stringify(body)});
 
+  const study=(pmid,label)=>Number.isSafeInteger(pmid)?'<a target="_blank" rel="noreferrer noopener" href="https://pubmed.ncbi.nlm.nih.gov/'+pmid+'/">'+label+' ↗</a>':'';
+  function evidence(row,withHeading=true){
+    if(!row)return '';
+    const heading=withHeading?'<header><b>'+esc(row.name)+'</b><span>证据'+esc(row.grade)+'</span></header>':'';
+    return '<article class="tp-study" data-tp-study="'+esc(row.id)+'">'+heading+'<strong>'+esc(row.outcome)+'</strong>'+
+      '<p>'+esc(row.trial)+'</p><p>'+esc(row.finding)+'</p><p class="tp-limit">'+esc(row.caveat)+'</p>'+
+      '<footer>'+study(row.primary,'原始试验')+study(row.review,'研究综述')+'</footer></article>';
+  }
+  function methodCard(method, catalog=null){
+    if(!method)return '';
+    const guide=method.guide;
+    const grade=guide&&method.active!=='base'?'<small>证据'+esc(guide.grade)+'</small>':'';
+    const extra=catalog?[catalog.splitEvidence,...catalog.methods.filter(row=>row.id!==guide?.id)]:[];
+    return '<section class="tp-method" data-method="'+esc(method.active)+'"><header><b>'+esc(method.name)+'</b>'+grade+'</header>'+
+      '<p>'+esc(method.reason)+'</p>'+(guide||extra.length?'<details><summary>'+
+      (guide?(method.active==='base'?esc(guide.name)+'的研究依据':'研究依据'):'训练方法与研究依据')+'</summary>'+
+      '<p>等级只针对所列研究结局。课表可调整，不构成正式推荐。</p>'+
+      evidence(guide,method.active==='base')+(extra.length?'<details class="tp-studies"><summary>比较其他训练方法与分化</summary>'+
+        extra.map(row=>evidence(row)).join('')+'</details>':'')+'</details>':'')+'</section>';
+  }
+
+  function quantity(row){
+    const dose=row.durationSeconds||row.minutes?
+      (row.sets>1?row.sets+' 组 × ':'')+fmt((row.durationSeconds||row.minutes*60)/60)+' 分钟':
+      row.sets+' 组 × '+row.reps+' 次'+(row.weight>0?' · '+fmt(row.weight)+' 公斤':'');
+    return dose+(row.rest&&row.sets>1?' · 休 '+fmt(row.rest)+' 秒':'');
+  }
+
   function profile(container,ctx){
     const host=container.querySelector('[data-training-goal-overview]');
     if(!host)return;
@@ -84,9 +112,10 @@
         '<button type="button" class="fx-btn fx-secondary" data-tp="preset" data-tp-index="'+index+'">'+esc(preset.name)+'</button>').join('')+'</div>':'';
       const specialty=pending.goal==='movement-specialty';
       const exerciseOptions=options(ctx.state.exercises.map(row=>[row.id,row.name]),pending.specialtyExerciseId);
-      return '<section class="tp-settings"><div class="fx-fieldgrid">'+
+      return '<section class="tp-settings"><div class="fx-fieldgrid tp-config-fields">'+
         field('训练分化','<select data-tp-setting="split">'+options(catalog.splits.map(row=>[row.id,row.name]),pending.split)+'</select>')+
-        field('主要训练目标','<select data-tp-setting="goal">'+options([['','沿用档案的优先目标']],pending.goal||'')+groups+'</select>')+'</div>'+
+        field('主要训练目标','<select data-tp-setting="goal">'+options([['','沿用档案的优先目标']],pending.goal||'')+groups+'</select>')+
+        field('训练方法','<select data-tp-setting="method">'+options([['auto','按目标与恢复匹配'],...catalog.methods.map(row=>[row.id,row.name])],pending.method)+'</select>')+'</div>'+
         (specialty?field('专项动作','<select data-tp-setting="specialtyExerciseId">'+options([['','请选择动作']],pending.specialtyExerciseId||'')+exerciseOptions+'</select>'):'')+
         presets+(rows?custom?'<div class="tp-custom">'+rows+(sequence.length<7?btn('增加一天','add-day'):'')+'</div>':'<ol class="tp-sequence" aria-label="分化部位安排">'+rows+'</ol>':'')+
         (duplicatePrimary?'<p class="fx-note" role="status">请为重复的主要部位重新选择。</p>':'')+
@@ -109,9 +138,9 @@
       workouts.forEach((row,index)=>{
         if(!days.has(row.date))days.set(row.date,[]);
         const taken=existing.has(row.date+'|'+row.exerciseId);
-        const quantity=row.minutes?fmt(row.minutes)+' 分钟':row.sets+' 组 × '+row.reps+' 次'+(row.weight>0?' · '+fmt(row.weight)+' 公斤':'');
         const role=row.role?'<small class="tp-workout-role">'+esc(row.role)+'</small>':'';
-        const facts='<span><b>'+esc(row.name)+role+'</b><small>'+esc(quantity)+(taken?' · 已安排':'')+'</small>'+
+        const facts='<span><b>'+esc(row.name)+role+'</b><small>'+esc(quantity(row))+(taken?' · 已安排':'')+'</small>'+
+          (model&&row.expectedSets!=null?'<small class="tp-forecast">日记估计 · 可能完成 '+fmt(row.expectedSets)+' 组</small>':'')+
           (row.reason?'<small>'+esc(row.reason)+'</small>':'')+'</span>';
         days.get(row.date).push(preview?'<div class="tp-workout tp-preview-workout">'+facts+'</div>':
           '<label class="tp-workout"><input type="checkbox" data-tp-workout="'+index+'"'+(taken?' disabled':'')+'>'+facts+'</label>');
@@ -135,9 +164,12 @@
       const workouts=model?ai.workouts:local.workouts;
       const schedule=local.days||[];
       const title=preview?'本地训练预览':model?'模型建议草案':'本地训练草案';
-      return readiness(local)+'<section class="tp-draft"'+(preview?' data-tp-preview="ready"':'')+'><header class="tp-heading"><div><h3>'+title+'</h3>'+
+      return methodCard(local.method,state.catalog)+readiness(local)+'<section class="tp-draft"'+(preview?' data-tp-preview="ready"':'')+'><header class="tp-heading"><div><h3>'+title+'</h3>'+
         '<p class="fx-note">'+(preview?'保存设置后可将推荐动作加入训练日历。':'勾选动作后可加入训练日历。')+'</p></div>'+
-        (preview?'<span class="tp-preview-tag" role="status">未保存</span>':btn(model?'查看本地草案':'让模型判断',model?'local':'model-preview'))+'</header>'+
+        (preview?'<span class="tp-preview-tag" role="status">未保存</span>':model?btn('查看本地草案','local'):
+          '<div class="tp-model-options">'+btn('日记对照','diary-preview')+btn('让模型判断','model-preview')+'</div>')+'</header>'+
+        (model&&ai.diary?'<p class="tp-model-note">'+(workouts.some(row=>row.expectedSets!=null)?
+          '日记估计只预测下一次可能完成的组数，不改变课表。':'暂无可比估计。需要同一负重动作近六周至少两次正式训练，且样本足够。')+'</p>':'')+
         (preview?'':'<div data-tp-consent></div>')+(model&&ai.goalName?'<div class="tp-suggested-goal"><div><b>建议目标 · '+esc(ai.goalName)+'</b><p class="fx-note">'+esc(ai.goalReason)+'</p></div>'+btn('采用建议目标','save-model-goal')+'</div>':'')+
         (workouts.length||!model&&schedule.length?'<div data-tp-workouts>'+draftRows(workouts,schedule,model)+'</div>':
           '<p class="fx-note">'+esc(model?'模型没有选出可加入的动作，可继续使用本地草案。':local.notes?.at(-1)||'当前设置暂无可用动作。')+'</p>')+
@@ -148,7 +180,7 @@
       const changed=dirty();
       get('[data-tp-save-hint]').textContent=changed?'有待保存的设置。':'按已保存的分化和目标推荐。';
       for(const control of host.querySelectorAll('.tp-settings :is(button,select,input)'))control.disabled=busy;
-      for(const action of ['apply','model-preview','check-all','save-model-goal']){
+      for(const action of ['apply','model-preview','diary-preview','check-all','save-model-goal']){
         const button=get('[data-tp="'+action+'"]');
         if(button)button.disabled=changed||busy;
       }
@@ -274,15 +306,18 @@
         const rows=active==='model'?ai.workouts:state.draft.workouts;
         const workouts=[...host.querySelectorAll('[data-tp-workout]:checked')].map(box=>rows[Number(box.dataset.tpWorkout)]);
         if(!workouts.length)return;
-        const result=await send(ctx,'plan/apply','POST',{confirm:true,workouts});
+        const result=await send(ctx,'plan/apply','POST',{confirm:true,workouts:workouts.map(({expectedSets,...plan})=>plan)});
         modal.finish();
         window.ByTimeTraining?.selectDate(ctx,workouts[0].date);
         ctx.navigate('training');
         try { await ctx.refresh();ctx.toast('已加入 '+result.created+' 项训练安排'); }
         catch { ctx.toast('训练安排已保存，请刷新查看。'); }
       });
-      if(action==='model-preview')return run(button,async()=>{
-        const bound=await ctx.api('training-planner/model-preview'+today);
+      if(action==='model-preview'||action==='diary-preview')return run(button,async()=>{
+        const diary=action==='diary-preview';
+        const query=today+(diary?'&engine=diary':'');
+        arming=false;
+        const bound=await ctx.api('training-planner/model-preview'+query);
         const consent=get('[data-tp-consent]');
         if(!consent||!modal.dialog.isConnected)return;
         arming=true;
@@ -291,14 +326,15 @@
           return;
         }
         const privateEngine=bound.destination.kind==='local-training';
-        const purpose=privateEngine?'本机服务根据以下训练与恢复数据调整候选草案。':'用途为判断训练目标和安排。发送内容如下，模型服务可能计费。';
+        const purpose=diary?'本机服务根据训练与恢复记录复核课表。另用近期正式组数对照公开日记，试验估计仅供查看，不用于训练模型。':
+          privateEngine?'本机服务根据以下训练与恢复数据调整候选草案。':'用途为判断训练目标和安排。发送内容如下，模型服务可能计费。';
         consent.innerHTML='<div class="tp-consent"><b>确认发送本次规划摘要</b><p>接收方 '+esc(bound.destination.baseUrl)+' · '+esc(bound.destination.model)+'</p>'+
           '<p>'+purpose+'</p><pre>'+esc(bound.outboundSummary)+'</pre>'+btn('确认发送并生成草案','model-generate',true)+'</div>';
         const confirm=consent.querySelector('[data-tp=model-generate]');
         confirm.onclick=()=>{
           if(!arming||dirty())return;
           return run(confirm,async()=>{
-            ai=await send(ctx,'training-planner/model-generate'+today,'POST',{confirm:true,previewToken:bound.previewToken});
+            ai=await send(ctx,'training-planner/model-generate'+query,'POST',{confirm:true,previewToken:bound.previewToken});
             active='model';
             arming=false;
             if(modal.dialog.isConnected)draw();
@@ -327,5 +363,5 @@
     });
   }
 
-  window.ByTimeTrainingPlanner=Object.freeze({open,profile});
+  window.ByTimeTrainingPlanner=Object.freeze({open,profile,methodCard,quantity});
 })();

@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from statistics import mean, median
 
-from . import planning
+from . import planning, training_methods
 from .body_heatmap import REGIONS, exercise_regions
 
 
@@ -66,7 +66,7 @@ GOALS = (
 )
 GOAL_BY_ID = {item["id"]: item for item in GOALS}
 GOAL_BY_LEGACY = {item["legacy"]: item for item in GOALS if item["legacy"]}
-DEFAULT_SETTINGS = dict(split="legacy", customDays=[], splitDays={}, goal=None, specialtyExerciseId=None)
+DEFAULT_SETTINGS = dict(split="legacy", customDays=[], splitDays={}, goal=None, specialtyExerciseId=None, method="auto")
 CARDIO = {"有氧", "恢复"}
 
 # Ordered variants of the principal training patterns. These are local program
@@ -111,6 +111,8 @@ def update_settings(profile, data, exercise_ids):
     custom = updated["customDays"]
     if not isinstance(split, str) or split not in SPLITS:
         raise ValueError("请选择有效的训练分化。")
+    if not isinstance(updated["method"], str) or updated["method"] not in training_methods.OPTIONS:
+        raise ValueError("请选择有效的训练方法。")
     if picked is not None and (not isinstance(picked, str) or picked not in GOAL_BY_ID):
         raise ValueError("请选择有效的训练目标。")
     if specialty is not None and (type(specialty) is not int or specialty not in exercise_ids):
@@ -149,6 +151,7 @@ def catalog():
                    for key,(label,days) in SPLITS.items()],
         "bodyParts": [{"id": key, "name": label} for key,label in BODY_PARTS.items()],
         "goals": list(GOALS),
+        **training_methods.catalog(),
     }
 
 
@@ -273,7 +276,7 @@ def _prescription(exercise, goal_kind, seasoned, history, cautious):
     return max(1,sets), reps, weight, None
 
 
-def recommend(state, selected):
+def recommend(state, selected, *, manual_fatigue=False):
     profile = state["profile"]
     config = settings(profile)
     exercises = state["exercises"]
@@ -295,6 +298,9 @@ def recommend(state, selected):
               "draft":{**legacy,"goal":selected_goal,"explicitGoals":declared_goals,
                        "workouts":[],"days":[],"readiness":recovery}}
     draft = result["draft"]
+    seasoned = planning.has_experience(profile.get("experience",""))
+    draft["method"] = training_methods.choose(config["method"], selected_goal, seasoned, active, recovery,
+                                              manual_fatigue=manual_fatigue)
     draft["notes"] = [note for note in legacy["notes"] if not note.startswith("起步草案")]
     if not frequency:
         return result
@@ -307,13 +313,14 @@ def recommend(state, selected):
     if frequency>count:
         draft["notes"].append("本次最多安排六个训练日，保留至少一天机动。")
     available = planning.available_equipment(profile.get("equipment",""),exercises)
-    seasoned = planning.has_experience(profile.get("experience",""))
     candidates = [exercise for exercise in exercises if exercise["equipment"] in available]
     parts = {exercise["id"]:_parts_for(exercise) for exercise in exercises}
     first_group = 0 if custom else _resume_cycle(groups,active,parts,scope)
     if first_group:
         draft["notes"].append("根据上次完成训练的主要部位，从分化的下一组开始。")
     preferred = [config["specialtyExerciseId"]] if config["specialtyExerciseId"] else selected_goal["focusExerciseIds"]
+    if not preferred and draft["method"]["active"] in ("block","interval"):
+        preferred = [eid for eid in (10,52,54) if training_methods.has_endurance(active, eid, draft["method"]["active"])]
     historical = {row["exerciseId"] for row in active}
     goal_kind = selected_goal["kind"]
     priorities = ([selected_goal["legacy"]] if selected_goal["legacy"] else []) + declared_goals
@@ -401,4 +408,5 @@ def recommend(state, selected):
         draft["notes"].append("所选专项在现有器材或分化中没有适合的安排，可补充器材或调整训练部位。")
     if any(len(item["bodyPartIds"])>6 for item in days):
         draft["notes"].append("单次优先安排顺序靠前的部位，最多六个动作。")
+    training_methods.adapt(draft, {exercise["id"]: exercise for exercise in exercises}, active)
     return result

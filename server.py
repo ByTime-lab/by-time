@@ -19,8 +19,9 @@ from backend import body_heatmap
 from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
-from backend.store import Store, Missing, FOODS, EXERCISES, day
-from backend import journal, mealmedia, performance, planning, workout_import, workout_sets
+from backend.store import Store, Missing, FOODS, DISH_REFERENCES, EXERCISES, day
+from backend import companion, meal_preview, recipe_text
+from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
 ROOT=Path(__file__).resolve().parent
@@ -310,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN")
                     state=self.store.state(db,uid,selected)
                     plan=training_planner.recommend(state,selected)
-                    preview=training_plan_model.preview(db,uid,selected,plan,state)
+                    preview=training_plan_model.preview(db,uid,selected,plan,state,engine=q.get("engine"))
                     self.json_out(200,{key:value for key,value in preview.items() if not key.startswith("_")});return
                 if route=="body-heatmap" and method=="GET":
                     span=int(q.get("days","7"))
@@ -334,6 +335,13 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="GET":
                     db.execute("BEGIN")
+                    if route=="companion":
+                        today=date.today().isoformat()
+                        local={"today":today, "profile":self.store.read_profile(db,uid),
+                               "workouts":self.store.records(db,uid,"workouts",last=today),
+                               "metrics":self.store.records(db,uid,"metrics",last=today)}
+                        current=companion.summarize(local,current_only=True)["current"]
+                        self.json_out(200,{"appearance":current["appearance"]});return
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
                         self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern")));return
@@ -357,14 +365,15 @@ class Handler(BaseHTTPRequestHandler):
                     if route not in ("state","export","coach","weekly","review","plan","report"):
                         raise Problem(404,"未找到这项内容。")
                     state=self.store.state(db,uid,selected)
+                    if route == "state":
+                        state["companion"] = companion.summarize(state)
                     if route=="report":
                         from backend.reports import build_report
                         self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return
                     if route=="review":
                         self.json_out(200,modelservice.bind_review(db,uid,journal.review(state)));return
                     if route=="plan":
-                        draft = (training_planner.recommend(state,selected)["draft"] if state["profile"].get("trainingPlanner")
-                                 else planning.suggest(state["profile"],state["exercises"],state["workouts"],selected))
+                        draft = training_planner.recommend(state,selected)["draft"]
                         self.json_out(200,draft);return
                     models=modelservice.settings(db,uid)
                     state["ai"].update(configured=models["configured"],photo=models.get("visionConfigured",False),
@@ -379,6 +388,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200, state["coach"] if route=="coach" else weekly(state) if route=="weekly" else state)
                     return
                 data=self.data()
+                if method=="POST" and route=="meals/preview":
+                    self.json_out(200,meal_preview.estimate(data));return
+                if method=="POST" and route=="recipes/parse":
+                    self.json_out(200,recipe_text.parse_recipe(data.get("text"), FOODS, DISH_REFERENCES.values()));return
                 if method=="POST" and route=="next-training/parse":
                     self.json_out(200,next_training.parse_preferences(data.get("text")));return
                 if method=="POST" and route=="next-training/preview":
@@ -407,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN")
                     state=self.store.state(db,uid,selected)
                     plan=training_planner.recommend(state,selected)
-                    model_plan=training_plan_model.preview(db,uid,selected,plan,state)
+                    model_plan=training_plan_model.preview(db,uid,selected,plan,state,engine=q.get("engine"))
                     db.commit()
                     self.json_out(200,training_plan_model.generate(model_plan["_connection"],data,model_plan));return
                 if method=="POST" and route=="workout-import/preview":
@@ -506,7 +519,7 @@ def main():
     temporary.mkdir(parents=True,exist_ok=True)
     for variable in ("TMPDIR","TEMP","TMP"):
         os.environ[variable]=str(temporary)
-    server=ThreadingHTTPServer(("127.0.0.1",args.port),partial(Handler,store=Store(args.db)))
+    server=LocalHTTPServer(("127.0.0.1",args.port),partial(Handler,store=Store(args.db)))
     print(f"本地访问地址 http://127.0.0.1:{server.server_port}",flush=True)
     try:
         server.serve_forever()
@@ -514,6 +527,11 @@ def main():
         pass
     finally:
         server.server_close()
+
+
+class LocalHTTPServer(ThreadingHTTPServer):
+    # The dashboard opens several local stylesheet/script connections together.
+    request_queue_size = 64
 
 
 if __name__=="__main__":

@@ -7,7 +7,8 @@ logger = logging.getLogger(__name__)
 
 
 class WindowsTray:
-    def __init__(self, form, forms):
+    def __init__(self, form, forms, companion=None):
+        self.companion = companion
         self.form = form
         self.forms = forms
         self.restore_state = form.WindowState
@@ -24,6 +25,8 @@ class WindowsTray:
             self.icon.Text = "步时"
             self.icon.ContextMenuStrip = self.menu
             self.menu.Items.Add("打开步时").Click += self.restore
+            if self.companion is not None:
+                self.companion.attach(self)
             self.menu.Items.Add("退出步时").Click += self.quit
             self.icon.MouseDoubleClick += self.on_double_click
             self.icon.Visible = True
@@ -80,15 +83,20 @@ class WindowsTray:
 
     def dispose(self):
         self.active = False
+        if self.companion is not None:
+            try:
+                self.companion.dispose()
+            except Exception:
+                logger.warning("关闭桌宠时发生错误。", exc_info=True)
         if self.icon is not None:
             self.icon.Dispose()
         self.menu.Dispose()
 
 
-def attach_tray(window):
+def attach_tray(window, companion=None):
     try:
         from System.Windows import Forms
 
-        WindowsTray(window.native, Forms).attach()
+        WindowsTray(window.native, Forms, companion).attach()
     except Exception:
         logger.warning("未能打开步时系统托盘，窗口保持常规最小化和关闭。", exc_info=True)

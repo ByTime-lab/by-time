@@ -114,7 +114,8 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   await fill('dialog[open] [data-food]',String(beef.id));
   await fill('dialog[open] [data-amount]','120');
   await click('dialog[open] [data-fx=add-food]');
-  assert.match(await textOf('dialog[open] [data-summary]'),/276 千卡/);
+  const expectedEnergy=async(selector,pattern)=>wait(async()=>pattern.test(await textOf(selector)),'本机热量预览未更新 '+pattern);
+  await expectedEnergy('dialog[open] [data-summary]',/276 千卡/);
   await submit();
   await wait(async()=>await meter()==='450','补齐食材以后首页能量未更新');
   assert.equal(await textOf(pending),undefined,'热量补齐后仍提示待补');
@@ -125,7 +126,7 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   await fill(dishName,'红烧牛肉');
   assert.match(await textOf(dishStatus),/183\.2 千卡／百克/);
   await fill(portion,'150');
-  assert.match(await textOf(dishStatus),/274\.8 千卡/);
+  await expectedEnergy(dishStatus,/274\.8 千卡/);
   await submit();
   await wait(async()=>await meter()==='724.8','红烧牛肉的整菜估算未计入首页');
   const braisedBeef=await findMeal('红烧牛肉');
@@ -141,7 +142,7 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   const studyChoice=state.dishReferences.find(row=>row.name==='糖醋里脊'&&row.category==='鲁菜');
   assert.ok(studyChoice,'缺少糖醋里脊鲁菜配方');
   await fill(reference,String(studyChoice.id));
-  assert.match(await textOf(dishStatus),/339\.22 千卡/);
+  await expectedEnergy(dishStatus,/339\.22 千卡/);
   await submit();
   const sweetSour=await findMeal('糖醋里脊');
   assert.equal(sweetSour.dishes[0].referenceDishId,studyChoice.id);
@@ -150,7 +151,7 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   await click('#mobile-nav [href="#nutrition"]');
   await click('[data-fx="edit-meal"][data-mid="'+braisedBeef.id+'"]');
   await fill(portion,'200');
-  assert.match(await textOf(dishStatus),/366\.4 千卡/);
+  await expectedEnergy(dishStatus,/366\.4 千卡/);
   await submit();
   const editedBeef=await findMeal('红烧牛肉');
   assert.equal(editedBeef.id,braisedBeef.id);
@@ -161,7 +162,7 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   await fill('dialog[open] [data-food]',String(beef.id));
   await fill('dialog[open] [data-amount]','120');
   await click('dialog[open] [data-fx=add-food]');
-  assert.match(await textOf('dialog[open] [data-summary]'),/全餐约 276 千卡/);
+  await expectedEnergy('dialog[open] [data-summary]',/全餐约 276 千卡/);
   await submit();
   const customBeef=await findMeal('红烧牛肉');
   assert.equal(customBeef.dishes[0].referenceDishId,undefined);
