@@ -9,6 +9,7 @@ from unicodedata import category, normalize
 from . import diet_patterns, meal_micronutrients
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
+from .formulas import portion_nutrients
 
 MACROS = ("protein", "carbs", "fat")
 NUTRIENTS = ("kcal", *MACROS)
@@ -70,7 +71,7 @@ def amount_source(raw, reference=False, ratio=False):
     if raw is not None and (not isinstance(raw, str) or (raw and raw not in AMOUNT_SOURCES)):
         raise ValueError("请选择有效的菜品分量来源。")
     if reference:
-        return "recipe"
+        return "photo" if raw == "photo" else "recipe"
     if ratio:
         return "photo" if raw == "photo" else "estimate"
     return raw or None
@@ -280,7 +281,7 @@ def _best_portion(dish, targets, remaining, desired_shares, unit_price, budget):
     before = sum((remaining[key] / targets[key]) ** 2 for key in NUTRIENTS)
     candidates = []
     for grams in portions:
-        nutrients = {k: round(dish[k] * grams / 100, 2) for k in NUTRIENTS}
+        nutrients = portion_nutrients(dish, grams, NUTRIENTS)
         if any(nutrients[key] > limits[key] for key in MACROS):
             continue
         covered = {k: round(min(remaining[k], nutrients[k]), 2) for k in NUTRIENTS}

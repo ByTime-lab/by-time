@@ -14,6 +14,7 @@ from threading import Thread
 import traceback
 
 from backend.store import Store
+from desktop_companion import Companion
 from desktop_tray import attach_tray
 from server import Handler, WEB
 
@@ -91,6 +92,7 @@ class DesktopHandler(Handler):
 
 
 class DesktopHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
     allow_reuse_address = False
     daemon_threads = False
 
@@ -151,7 +153,9 @@ def show_window(paths, port):
     with desktop_service(paths, port) as url:
         window = webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
                                       background_color="#111312", text_select=True)
-        window.events.before_show += attach_tray
+        companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
+        window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status)
+        window.events.before_show += lambda: attach_tray(window, companion)
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(paths.webview_profile),
                       icon=str(icon) if icon.is_file() else None)
 

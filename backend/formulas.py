@@ -1,6 +1,8 @@
 """本地确定性算法。能量以千卡计，重量以千克计，食物分量以克计。"""
 import math
 import re
+from decimal import Decimal, ROUND_HALF_UP
+from functools import lru_cache
 
 NUTRIENTS = ("kcal", "protein", "carbs", "fat", "fiber")
 
@@ -18,9 +20,32 @@ def number(value, label, low, high, integer=False):
     return int(v) if integer else round(v, 2)
 
 
+@lru_cache(maxsize=8192)
+def _decimal(value):
+    return Decimal(str(value))
+
+
+def _hundredths(value):
+    return float(value.quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
+
+
 def meal_totals(items, foods):
-    return {k: round(math.fsum(foods[i["foodId"]][k] * i["grams"] / 100 for i in items), 2)
+    """Add unrounded contributions. Never infer label energy from macros."""
+    rows = [(foods[i["foodId"]], Decimal(str(i["grams"])) / 100) for i in items]
+    return {k: _hundredths(sum((_decimal(food[k]) * scale for food, scale in rows), Decimal(0)))
             for k in NUTRIENTS}
+
+
+def portion_nutrients(food, grams, keys=NUTRIENTS):
+    scale = Decimal(str(grams)) / 100
+    return {key: _hundredths(_decimal(food[key]) * scale) for key in keys}
+
+
+def divided_recipe(items, portion, cooked):
+    """Apportion the whole recipe by its measured edible cooked weight."""
+    share = Decimal(str(portion)) / Decimal(str(cooked))
+    return [(fid, float((Decimal(str(grams)) * share).quantize(Decimal(".00000001"), rounding=ROUND_HALF_UP)))
+            for fid, grams in items]
 
 
 def ingredient_ratio_total(ingredients):

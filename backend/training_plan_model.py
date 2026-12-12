@@ -23,19 +23,22 @@ def _text(value):
     return value.strip()[:200] if isinstance(value, str) else ""
 
 
-def preview(db, uid, selected, plan, state=None):
+def preview(db, uid, selected, plan, state=None, *, engine=None):
+    if engine not in (None, "diary") or engine == "diary" and state is None:
+        raise ValueError("请选择可用的训练服务。")
+    diary = engine == "diary"
     settings, catalog, draft = (plan[key] for key in ("settings", "catalog", "draft"))
     goal_lookup = {item["id"]: item["name"] for item in catalog["goals"]
                    if item["id"] != "movement-specialty" or settings.get("specialtyExerciseId")}
     candidate_rows = draft["workouts"][:32]
-    port = training_engine.port()
+    port = training_engine.port() or (8776 if diary else None)
     if port is not None and state is not None:
-        payload = training_engine.payload(db, uid, state, selected, draft, candidate_rows)
+        payload = training_engine.payload(db, uid, state, selected, draft, candidate_rows, diary=diary)
         material = json.dumps(["private-training-1", uid, port, selected, payload], ensure_ascii=False,
                               allow_nan=False, sort_keys=True).encode("utf-8")
         return {
             "destination": {"configured": True, "baseUrl": f"http://127.0.0.1:{port}",
-                            "model": "本机个性化训练服务", "kind": "local-training"},
+                            "model": "本机日记模型（试验）" if diary else "本机个性化训练服务", "kind": "local-training"},
             "outboundSummary": training_engine.describe(payload, goal_lookup),
             "previewToken": sha256(material).hexdigest(),
             "_goals": goal_lookup, "_candidates": candidate_rows, "_connection": None, "_engine": (port, payload),
@@ -106,6 +109,9 @@ def parse_answer(answer, bound):
     if not isinstance(choices, list) or len(choices) > len(candidates):
         raise ValueError(error)
     seen, workouts = set(), []
+    service = bound.get("_engine")
+    diary = bool(service and service[1]["schemaVersion"] == 2)
+    eligible = {r["exerciseId"] for r in service[1]["signals"]["exerciseHistory"] if r["recentSets"]} if diary else set()
     for choice in choices:
         if not isinstance(choice, dict):
             raise ValueError(error)
@@ -116,9 +122,23 @@ def parse_answer(answer, bound):
         if type(sets) is not int or not 1 <= sets <= row["sets"]:
             raise ValueError(error)
         seen.add(index)
-        workouts.append({**row, "sets":sets, "reason":_text(choice.get("reason")) or row.get("reason", "")})
+        workout = {**row, "sets":sets, "reason":_text(choice.get("reason")) or row.get("reason", "")}
+        expected = choice.get("expectedSets")
+        if diary and expected is not None:
+            if (type(expected) is not int or not 1 <= expected <= 6 or row["exerciseId"] not in eligible
+                    or row.get("minutes") or not 1 <= (row.get("reps") or 0) <= 30 or not (row.get("weight") or 0) > 0):
+                raise ValueError(error)
+            workout["expectedSets"] = expected
+        workouts.append(workout)
+    workouts.sort(key=lambda row:row["date"])
+    if diary:
+        # Only the next exposure is estimated, never extrapolate a whole week.
+        for row in workouts:
+            if row["exerciseId"] not in eligible:
+                row.pop("expectedSets", None)
+            eligible.discard(row["exerciseId"])
     return {"goalId":goal, "goalName":bound["_goals"].get(goal), "goalReason":_text(result.get("goalReason")),
-            "workouts":sorted(workouts, key=lambda row:row["date"])}
+            "workouts":workouts, **({"diary": True} if diary else {})}
 
 
 _SIGNALS = {

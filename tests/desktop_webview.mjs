@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
+const source = process.argv[2] === '--source';
 const artifacts = join(project, '.cache', 'desktop-tests');
 const app = resolve(process.argv[2] ?? join(project, '.cache', 'desktop-release', 'ByTime', 'ByTime.exe'));
 const helper = fileURLToPath(new URL('./desktop_win32.py', import.meta.url));
@@ -84,7 +85,8 @@ async function evaluate(expression, awaitPromise = true) {
 
 async function openWindow() {
   const debugPort = await freePort();
-  child = spawn(app, ['--port', String(port), '--db', database, '--cache-dir', cache], {
+  const launcher=source?['-B',join(project,'desktop.py')]:[];
+  child = spawn(source?'python':app, [...launcher,'--port', String(port), '--db', database, '--cache-dir', cache], {
     cwd: fixture, windowsHide: true, stdio: 'ignore',
     env: { ...environment, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}` },
   });
@@ -134,10 +136,29 @@ async function quitWindow() {
 }
 
 try {
-  assert.equal(await native('icon', app, join(project, 'frontend', 'brand.ico')), true);
+  if(!source)assert.equal(await native('icon', app, join(project, 'frontend', 'brand.ico')), true);
   await openWindow();
   const nativeWindow = await waitFor(() => native('status', child.pid), '未找到步时原生窗口。');
   assert.equal(nativeWindow.icon, true, '原生窗口缺少图标。');
+  const pet = await waitFor(async()=>{const v=await native('pet',child.pid);return v?.visible&&v},'透明桌宠未显示。',9000);
+  assert.deepEqual(pet,{visible:true,topmost:true,layered:true});
+  await evaluate(`document.querySelector('[data-intro-experience="experienced"]')?.click()`);
+  const shortcut = action=>evaluate(`window.dispatchEvent(new CustomEvent('bytime-pet-open',{detail:${JSON.stringify(action)}}))`);
+  await shortcut('growth');
+  await waitFor(()=>evaluate('!!document.querySelector(".step-dialog[open]")'),'桌宠未打开成长记录。');
+  await evaluate(`document.querySelector('[data-step-style="ponytail"]').click()`);
+  assert.equal(await evaluate(`document.querySelector('[data-step-style="ponytail"]').getAttribute('aria-pressed')`),'true');
+  assert.equal(await evaluate(`(()=>{const b=document.querySelector('[data-step-play]');b.click();return b.dataset.active})()`),'1');
+  await waitFor(()=>evaluate(`!document.querySelector('[data-step-play]').dataset.active`),'运动员未结束弯举。');
+  await shortcut('meal');
+  assert.equal(await evaluate('document.querySelectorAll("dialog[open]").length'),1,'桌宠不应打开重复窗口。');
+  assert.equal(await evaluate('!!document.querySelector(".step-dialog[open]")'),true);
+  await evaluate('document.querySelector(".step-dialog [data-close]").click()');
+  await evaluate(`document.querySelector('[data-step-toggle]').click()`);
+  await waitFor(async()=>!(await native('pet',child.pid))?.visible,'收起桌宠失败。',5000);
+  await native('menu',child.pid);
+  await waitFor(()=>native('summon',child.pid),'无法从托盘召唤。',8000);
+  await waitFor(()=>evaluate(`document.querySelector('[data-step-toggle]').textContent==='收起桌宠'`),'桌宠状态未同步。');
   const coaching = await evaluate(`(async () => {
     const paths = ['/next-meal.js', '/next-training.js', '/api/next-meal?mode=demo', '/api/next-training?mode=demo'];
     return Promise.all(paths.map(async path => {
@@ -169,7 +190,7 @@ try {
     return suggestions.find(dish => dish.macroShares && dish.micronutrients?.sources.length)?.micronutrients.sources[0];
   })()`);
   assert.match(mealReference?.nutrients[0]?.sourceUrl ?? '', /^https:\/\/fdc\.nal\.usda\.gov\/food-details\//);
-  await evaluate(`document.querySelector('[data-action="next-meal"]').click()`);
+  await shortcut('meal');
   await waitFor(() => evaluate(`!!document.querySelector('dialog [data-nm-reference]')`), '桌面窗口没有加载下一餐模式。');
   await evaluate(`document.querySelector('dialog [data-nm-reference]').click()`);
   const library = await waitFor(() => evaluate(`document.querySelector('dialog .diet-patterns')?.textContent`),
@@ -178,7 +199,7 @@ try {
   assert.match(library, /生酮膳食/);
   assert.match(await evaluate(`document.querySelector('dialog.diet-reference-dialog').textContent`), /不构成正式/);
   await evaluate(`document.querySelector('dialog.diet-reference-dialog [data-close]').click()`);
-  await evaluate(`document.querySelector('[data-action="next-training"]').click()`);
+  await shortcut('training');
   await waitFor(() => evaluate(`!!document.querySelector('dialog [data-next-training-ready]')`),
     '桌面窗口没有加载下一练。');
   const recognizedConditions = await evaluate(`(async () => {
@@ -256,13 +277,24 @@ try {
   })()`);
   assert.deepEqual(session, [[20, 'warmup', 0, 1], [60, 'work', 300, 2], [60, 'work', 300, 3]]);
   await hideWindow('minimize', nativeWindow.handle);
+  assert.equal((await native('pet',child.pid))?.visible,true,'最小化主窗口不应隐藏桌宠');
   await restoreWindow(nativeWindow.handle);
   await hideWindow('close', nativeWindow.handle);
   await restoreWindow(nativeWindow.handle);
   await hideWindow('close', nativeWindow.handle);
+  assert.equal((await native('pet',child.pid))?.visible,true);
+  await native('menu',child.pid);
+  await waitFor(()=>native('hide-pet',child.pid),'托盘收起桌宠失败。',8000);
+  await waitFor(async()=>!(await native('pet',child.pid))?.visible,'仍显示桌宠。');
   await quitWindow();
   assert.ok((await readdir(join(cache, 'desktop-webview'))).length, '桌面浏览器配置没有写到指定目录。');
   await openWindow();
+  await waitFor(()=>evaluate(`document.querySelector('[data-step-toggle]')?.textContent==='显示桌宠'`),'重开后桌宠偏好丢失。');
+  await shortcut('growth');
+  await waitFor(()=>evaluate(`document.querySelector('[data-step-style="ponytail"]')?.getAttribute('aria-pressed')==='true'`),'重开后运动员造型丢失。');
+  await evaluate('document.querySelector(".step-dialog [data-close]").click()');
+  assert.equal(await evaluate('window.pywebview.api.pet_toggle(true)'),true);
+  assert.equal((await native('pet',child.pid))?.visible,true);
   assert.equal(await evaluate("localStorage.getItem('bytime-theme')"), 'light');
   const persisted = await evaluate(`(async () => {
     const state = await (await fetch('/api/state?mode=personal')).json();
@@ -270,7 +302,7 @@ try {
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
   await quitWindow();
-  console.log('桌面图标、托盘、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
+  console.log('桌面图标、独立透明桌宠、托盘、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
 } catch (error) {
   const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
   if (log) console.error(log);
