@@ -140,6 +140,7 @@
       const parts = [...form.querySelectorAll('[name="part"]')];
       const {fatigue, minutes, description} = form.elements;
       const tabs = [...form.querySelectorAll('[data-next-training-mode]')];
+      if(data.preferences.minutes)minutes.value=data.preferences.minutes;
       let inputMode = 'form';
       let busy = false;
 
@@ -272,7 +273,9 @@
       modal.error('');
       host.textContent = '正在读取近期记录…';
       try {
-        const data = await ctx.api('next-training');
+        const schedule=ctx.state.schedule;
+        const data = schedule?.defaultDuration||schedule?.customDuration&&ctx.state.agenda.exercise
+          ?await post('preview',{preferences:{minutes:schedule.minutes}}):await ctx.api('next-training');
         if (host.isConnected) display(data);
       } catch (error) {
         if (host.isConnected) {

@@ -276,7 +276,21 @@ try {
     return records.items.map(row => [row.weight, row.phase, row.volume, row.setIndex]);
   })()`);
   assert.deepEqual(session, [[20, 'warmup', 0, 1], [60, 'work', 300, 2], [60, 'work', 300, 3]]);
+  // Only this isolated test database gets a due reminder. The visible page stays in demo mode.
+  assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal')`),true,'桌面提醒未连接本机档案。');
   await hideWindow('minimize', nativeWindow.handle);
+  const agendaUrl=url+'api/schedule?mode=personal';
+  const setAgenda=async body=>{
+    const r=await fetchLocal(agendaUrl,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.equal(r.status,200,await r.text());
+  };
+  const clock=new Date().toTimeString().slice(0,5);
+  await setAgenda({notifyMeal:true,breakfast:clock,lunch:clock<'12:00'?'14:00':'09:00',dinner:clock<'12:00'?'17:00':'10:00',quietFrom:'00:00',quietTo:'00:00'});
+  await waitFor(async()=>{
+    const {events}=await (await fetchLocal(agendaUrl)).json();
+    return events.some(event=>event.task==='breakfast'&&event.status==='sent');
+  },'最小化后系统托盘没有接管提醒。',35000);
+  await setAgenda({notifyMeal:false});
   assert.equal((await native('pet',child.pid))?.visible,true,'最小化主窗口不应隐藏桌宠');
   await restoreWindow(nativeWindow.handle);
   await hideWindow('close', nativeWindow.handle);
@@ -302,7 +316,7 @@ try {
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
   await quitWindow();
-  console.log('桌面图标、独立透明桌宠、托盘、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
+  console.log('桌面图标、独立透明桌宠、托盘及后台提醒、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
 } catch (error) {
   const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
   if (log) console.error(log);

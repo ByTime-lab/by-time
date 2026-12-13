@@ -35,12 +35,14 @@
     }else if(task.key==='recovery'){
       detail=metric?.sleep==null?'睡眠时长 · 睡眠质量 · 疲劳程度':`睡眠 ${metric.sleep} 小时`;
     }else detail='体重 · 腰围 · 体脂率';
+    const conflict=training&&ctx.state.schedule?.conflict;
+    if(conflict){detail=`${task.time} 与忙碌时段或训练窗口冲突`;action='调整时段'}
     const meta=task?`${task.time}　${training&&w?'今日训练':labels[task.status]}`:'今日回顾';
     return `<section class="task-stage" data-current-task="${task?.key||'review'}" aria-label="当前任务">
       <div class="task-line"><span>${icon('clock',16)}${meta}</span>${button('goal','管理目标',esc(goals||'设置目标')+icon('chevron',14),'task-goal')}</div>
       <div class="task-center"><div><h2>${heading}</h2><p>${detail}</p>${training?extra:''}</div>
       ${art||`<span class="task-symbol">${icon(symbols[task?.key]||(task?'nutrition':'check'),58)}</span>`}</div>
-      <div class="task-actions">${button('execute',action,(training&&w?icon('play',16):'')+action,'task-primary')}${training||!task?'':extra}
+      <div class="task-actions">${button(conflict?'schedule':'execute',action,(training&&w&&!conflict?icon('play',16):'')+action,'task-primary')}${conflict?button('execute',w?'按原计划开始':'选择训练',w?'仍然开始':'选择训练','task-secondary'):''}${training||!task?'':extra}
       ${pinned?button('auto','恢复按时间显示','自动','task-secondary'):''}</div></section>`;
   }
   function render(ctx){
@@ -55,7 +57,7 @@
         ${button('options',`${title}操作`,icon('more',19),'task-options')}</li>`;
     }).join('');
     return `<div class="task-layout"><div class="task-lead">${panel(ctx,task)}<div data-task-links></div></div>
-      <section class="day-list" aria-label="今日计划"><header><h2>今日计划</h2>${window.ByTimeSchedule?button('schedule','日程与提醒',icon('adjust',18)):`<span>${a.items.filter(t=>t.status==='done').length} / ${a.items.length} 项</span>`}</header><ol>${items}</ol></section></div>`;
+      <section class="day-list" aria-label="今日计划"><header><h2>今日计划</h2>${window.ByTimeSchedule?button('schedule','日程与提醒',icon('adjust',18)):`<span>${a.items.filter(t=>t.status==='done').length} / ${a.items.length} 项</span>`}</header>${s.schedule?.conflict?button('schedule','处理训练时段冲突',`${s.schedule.clock} 训练 · 时段冲突，查看空档`,'ag-issue'):''}<ol>${items}</ol></section></div>`;
   }
   function execute(ctx,t,manual=false){
     const {agenda:a}=ctx.state;

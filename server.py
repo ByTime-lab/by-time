@@ -20,7 +20,7 @@ from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, DISH_REFERENCES, EXERCISES, day
-from backend import daily_tasks, companion, meal_preview, recipe_text
+from backend import daily_tasks, local_agenda, companion, meal_preview, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
@@ -282,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
+                if route.split("/")[0] in ("schedule","devices","reminders"):
+                    data = self.data(2*1024*1024) if method != "GET" else {}
+                    self.json_out(200,local_agenda.dispatch(self.store,db,uid,selected,method,route,data));return
                 if route=="fitness-photos" or route.startswith("fitness-photos/"):
                     self.fitness_photo_request(db,uid,method,route,q,selected,raw_host);return
                 from backend import modelservice
@@ -372,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
                     state=self.store.state(db,uid,selected)
                     if route == "state":
                         state["companion"] = companion.summarize(state)
-                        state["agenda"] = daily_tasks.timeline(db,uid,state)
+                        local_agenda.attach(db,uid,state)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
                     if route=="report":
                         from backend.reports import build_report

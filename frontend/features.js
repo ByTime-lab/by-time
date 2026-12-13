@@ -765,7 +765,10 @@
     });
   }
   function metricDialog(ctx,entry=null){
-    const data=[["体重（公斤）","weight",20,450,.1],["睡眠（小时）","sleep",0,24,.1],["睡眠质量（一级至十级）","sleepQuality",1,10,1],["疲劳程度（一级至十级）","fatigue",1,10,1],["体脂率（百分比）","bodyFat",1,75,.1],["腰围（厘米）","waist",30,300,.1],["肌肉酸痛（一级至十级）","soreness",1,10,1],["训练意愿（一级至十级）","motivation",1,10,1],["静息心率（每分钟次数）","pulse",20,240,1]];
+    const data=[["体重（公斤）","weight",20,450,.1],["睡眠（小时）","sleep",0,24,.1],["睡眠质量（一级至十级）","sleepQuality",1,10,1],["疲劳程度（一级至十级）","fatigue",1,10,1],["体脂率（百分比）","bodyFat",1,75,.1],["腰围（厘米）","waist",30,300,.1],["肌肉酸痛（一级至十级）","soreness",1,10,1],["训练意愿（一级至十级）","motivation",1,10,1],["静息心率（每分钟次数）","pulse",20,240,1],
+      ["呼吸频率（次／分）","respiratoryRate",1,100,.01],["心率变异性（毫秒）","hrv",0,2000,.01],
+      ["日常步数（步）","steps",0,300000,1],["活动能量（千卡）","activeEnergy",0,30000,.01],
+      ["运动时长（分钟）","activeMinutes",0,1440,.01],["已完成运动（次）","completedWorkouts",0,100,1]];
     const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",'<form class="fx-form" novalidate><p class="fx-note">可只填写一项。主观感受数值越高，代表感受越强。</p><div class="fx-fieldgrid">'+dateField(entry?.date||ctx.state.today)+data.map(([l,k,min,max,step])=>reqNum(l,k,entry?.[k]??"",min,max,step,false)).join("")+'</div>'+saveButton("保存记录")+'</form>');
     submit(m,ctx,qs(m.body,"form"),async v=>{const body={date:v.date};let count=0;for(const [,k] of data)if(v[k]!==""){body[k]=Number(v[k]);count++}else if(entry&&entry[k]!=null){body[k]=null}if(!count)throw new Error("请至少填写一项身体或恢复数据。");await api(ctx,entry?"metrics/"+entry.id:"metrics",entry?"PUT":"POST",body)});
   }

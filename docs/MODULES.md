@@ -7,6 +7,10 @@
 | [recognition](https://github.com/ByTime-lab/recognition)（私有） | 饮食照片与训练视频输出契约、合成样例及离线评测。当前应用内的识别接入仍由主仓库交付。 |
 | [training-recommender](https://github.com/ByTime-lab/training-recommender)（私有） | 训练计划排序算法、模型实验和评测，通过本机服务向主应用提供候选建议。 |
 
+### 日程与健康数据
+
+主仓库在本机完成每日任务排序、逐组执行、日程解析、冲突改期、提醒和设备文件适配。文件来源与日历原文不进入训练推荐接口。设备汇总不创建实际训练组，原有模型调用仍需单次确认。格式、平台限制与后续接入边界见[本机导入说明](LOCAL_IMPORTS.md)。
+
 ### 营养资料
 
 主应用使用 `data/nutrition_reference_source.json` 固定的食材和菜品快照。该文件记录上游提交和各数据文件的校验和。运行时直接读取本地数据。

@@ -7,8 +7,9 @@ logger = logging.getLogger(__name__)
 
 
 class WindowsTray:
-    def __init__(self, form, forms, companion=None):
+    def __init__(self, form, forms, companion=None, reminders=None):
         self.companion = companion
+        self.reminders = reminders
         self.form = form
         self.forms = forms
         self.restore_state = form.WindowState
@@ -34,6 +35,11 @@ class WindowsTray:
             self.form.FormClosing += self.on_closing
             self.form.FormClosed += self.on_closed
             self.active = True
+            if self.reminders is not None:
+                try:
+                    self.reminders.attach(self)
+                except Exception:
+                    logger.warning("未能启用托盘提醒。",exc_info=True)
         except Exception:
             self.dispose()
             raise
@@ -83,6 +89,8 @@ class WindowsTray:
 
     def dispose(self):
         self.active = False
+        if self.reminders is not None:
+            self.reminders.dispose()
         if self.companion is not None:
             try:
                 self.companion.dispose()
@@ -93,10 +101,10 @@ class WindowsTray:
         self.menu.Dispose()
 
 
-def attach_tray(window, companion=None):
+def attach_tray(window, companion=None, reminders=None):
     try:
         from System.Windows import Forms
 
-        WindowsTray(window.native, Forms, companion).attach()
+        WindowsTray(window.native, Forms, companion, reminders).attach()
     except Exception:
         logger.warning("未能打开步时系统托盘，窗口保持常规最小化和关闭。", exc_info=True)
