@@ -1,0 +1,16 @@
+.focus-dialog{width:min(480px,calc(100% - 20px))}
+.focus-dialog .fx-dialog-body{display:grid;gap:16px;font-variant-numeric:tabular-nums}
+.focus-progress,.focus-exercise,.focus-dialog footer,.focus-buttons,.focus-counter>div{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.focus-progress,.focus-exercise p,.focus-counter label,.focus-rest span,.focus-dialog summary{color:var(--muted);font-size:13px}
+.focus-progress progress{flex:1;min-width:0;accent-color:var(--lime);height:7px}
+.focus-exercise{justify-content:flex-start}.focus-exercise h3,.focus-dialog h3{font-weight:600;font-size:clamp(20px,5vw,28px)}
+.focus-exercise strong{margin-left:5px;font-size:24px;font-weight:550;color:var(--text)}
+.focus-exercise .bt-motion-icon{--exercise-motion-size:clamp(74px,23vw,110px)}
+.focus-dialog form{display:grid;gap:12px}.focus-counter{text-align:center;padding:8px 10px;background:var(--inset);border-radius:12px}
+.focus-counter input{appearance:textfield;min-width:0;width:100%;text-align:center;background:none;border:none;font-weight:550;font-size:clamp(30px,8.6vw,46px);color:var(--text);line-height:1.3}
+.focus-counter input::-webkit-inner-spin-button{display:none}.focus-counter button{display:grid;place-items:center;min-width:48px;height:48px;border-radius:50%;background:var(--surface);border:1px solid var(--line)}
+.focus-dialog .fx-btn{min-height:44px}.focus-dialog .fx-primary{min-height:52px;font-size:16px;flex:1}
+.focus-dialog summary{cursor:pointer;line-height:44px}.focus-dialog summary:hover,.focus-counter button:hover{color:var(--lime)}
+.focus-dialog footer{border-top:1px solid var(--line);padding-top:6px}.focus-rest{text-align:center;padding:26px 0}
+.focus-rest strong{display:block;font-size:clamp(52px,19vw,90px);color:var(--lime);font-weight:550;line-height:1.4}
+@media(max-height:700px){.focus-dialog .fx-dialog-body,.focus-dialog form{gap:8px}.focus-exercise .bt-motion-icon{--exercise-motion-size:70px}.focus-counter{padding:4px 8px}}

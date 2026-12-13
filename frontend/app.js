@@ -32,7 +32,7 @@
     try{await api('profile',{method:'PUT',body:JSON.stringify({viewMode:view})});await refresh();navigate('home');window.scrollTo(0,0)}
     catch(e){toast(e.message)}finally{switching=false;buttons.forEach(b=>b.disabled=false)}
   }
-  async function refresh(){const call=++revision;const next=await api('state');if(call===revision){state=next;render()}}
+  async function refresh(){const call=++revision;const next=await api('state');if(call===revision){state=next;render();return next}}
   async function setMode(v){
     const prev=mode,next=v==='personal'?'personal':'demo';
     if(next!==prev&&document.querySelector('dialog.tp-dialog[open]'))window.ByTimeFeatures?.close();
@@ -92,7 +92,7 @@
     let weight=activity?'活动度':workout.weight==null?'未记录重量':
       workout.weight===0&&workout.notes?.startsWith('空杆')?'空杆，重量待补':n(workout.weight,1)+' 公斤';
     const amount=timed?n(workout.durationSeconds,2)+' 秒':n(workout.reps)+' 次';
-    let sets=activity?'仅记动作':n(workout.sets)+' 组 × '+amount+(workout.perSide?'／侧':'');
+    let sets=activity?'仅记动作':(workout.completedSets?workout.completedSets+' / ':'')+n(workout.sets)+' 组 × '+amount+(workout.perSide?'／侧':'');
     if(grouped){
       const working=rows.filter(w=>w.phase!=='warmup'&&w.measure!=='activity'&&w.weight!=null);
       const weights=(working.length?working:rows.filter(w=>w.measure!=='activity'&&w.weight!=null)).map(w=>w.weight);
@@ -266,14 +266,14 @@
     }
     if(b.dataset.work){
       const w=state.workouts.find(x=>x.id===Number(b.dataset.work));
-      if(!w||w.failed)return;
+      if(!w||w.failed||e.detail>1)return;
       b.disabled=true;
       try{
-        await api('workouts/'+w.id,{method:'PUT',body:JSON.stringify({done:!w.done})});
+        await window.ByTimeFocus.step(ctx,w,w.done?'undo':'complete');
         await refresh();
         const focus=w.setGroup==null?'[data-work="'+w.id+'"]':'[data-work-group="'+w.setGroup+'"] [data-work]';
         document.querySelector(focus)?.focus({preventScroll:true});
-        toast(w.done?'已标记为待完成':'已记录完成');
+        toast(w.done?'已撤销一组':'已完成一组');
       }catch(err){b.disabled=false;toast(err.message)}
       return;
     }

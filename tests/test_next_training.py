@@ -30,6 +30,16 @@ class NextTrainingTests(unittest.TestCase):
     def read(self, uid=2, preferences=None):
         return next_training.preview(self.store.state(self.db, uid, self.day()), self.day(), preferences)
 
+    def test_resume_today_keeps_partial_row_read_only(self):
+        ident = self.write_workout(0, 1, sets=3)
+        self.write_workout(1,0)
+        draft = self.read()
+        self.assertEqual(draft['date'],self.day())
+        self.assertTrue(draft['canStart'] and draft['inProgress'])
+        item = draft['items'][0]
+        self.assertEqual((item['recordId'],item['proposal']['sets'],item['canApply']), (ident,2,False))
+        self.assertEqual(self.store.records(self.db,2,'workouts')[0]['completedSets'],1)
+
     def remember_sleep(self, hours=5.2):
         self.store.write(self.db, 2, "metrics", "POST", None, {"date": self.day(), "sleep": hours})
 

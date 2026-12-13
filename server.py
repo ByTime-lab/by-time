@@ -289,6 +289,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route == "workout-step" and method == "POST":
+                    data = self.data()
+                    db.execute("BEGIN IMMEDIATE")
+                    result = workout_sets.step(self.store, db, uid, data)
+                    db.commit();self.json_out(200,result);return
                 if route=="workout-sets":
                     if method=="GET":
                         exercise=q.get("exerciseId","")
@@ -344,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,{"appearance":current["appearance"]});return
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
-                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern")));return
+                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern"),q.get("slot")));return
                     if route=="next-training":
                         self.json_out(200,next_training.preview(self.store.state(db,uid,selected),selected));return
                     if route=="training-planner":
@@ -368,6 +373,7 @@ class Handler(BaseHTTPRequestHandler):
                     if route == "state":
                         state["companion"] = companion.summarize(state)
                         state["agenda"] = daily_tasks.timeline(db,uid,state)
+                        state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
                     if route=="report":
                         from backend.reports import build_report
                         self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return

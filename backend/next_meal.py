@@ -7,6 +7,7 @@ from pathlib import Path
 from unicodedata import category, normalize
 
 from . import diet_patterns, meal_micronutrients
+from .allergens import ALLERGENS
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
 from .formulas import portion_nutrients
@@ -134,14 +135,14 @@ def _number(value, field, minimum, maximum):
 
 def preferences(db, uid):
     row = db.execute("SELECT data FROM meal_suggestion_preferences WHERE user_id=?", (uid,)).fetchone()
-    return json.loads(row[0]) if row else {
-        "dislikes": [], "pantry": [], "maxMinutes": None, "budget": None,
+    return {"allergens": [], **json.loads(row[0])} if row else {
+        "allergens": [], "dislikes": [], "pantry": [], "maxMinutes": None, "budget": None,
         "equipment": [], "prices": {},
     }
 
 
 def save_preferences(db, uid, data):
-    allowed = {"dislikes", "pantry", "maxMinutes", "budget", "equipment", "prices", "addDislike", "priceUpdate"}
+    allowed = {"allergens", "dislikes", "pantry", "maxMinutes", "budget", "equipment", "prices", "addDislike", "priceUpdate"}
     if not data.keys() <= allowed:
         raise ValueError("饮食偏好字段无效。")
     current = {**preferences(db, uid), **data}
@@ -174,7 +175,11 @@ def save_preferences(db, uid, data):
     for recipe_id, price in prices.items():
         if price is not None:
             parsed_prices[recipe_id] = _number(price, "每百克价格", 0, 1000)
+    excluded = current["allergens"]
+    if not isinstance(excluded, list) or any(name not in ALLERGENS for name in excluded):
+        raise ValueError("请选择已列出的过敏原。")
     result = {
+        "allergens": list(dict.fromkeys(excluded)),
         "dislikes": _labels(current["dislikes"], "不喜欢的食物"),
         "pantry": _labels(current["pantry"], "现有食材"),
         "maxMinutes": max_minutes,
@@ -302,6 +307,9 @@ def _suggestions(prefs, targets, remaining, pattern=None, meal_name=None):
     options = []
     for dish in _recipes():
         ingredients = dish["ingredients"]
+        info = dish["allergen_info"]
+        if set(prefs.get("allergens", ())).intersection(info["possible"] + info["contains"]):
+            continue
         if _matches(disliked, dish["keys"]) or any(_matches(disliked, raw["keys"]) for raw in ingredients):
             continue
         pattern_focus = diet_patterns.recipe_focus(pattern, dish) if pattern else []
@@ -348,7 +356,7 @@ def _suggestions(prefs, targets, remaining, pattern=None, meal_name=None):
     ]
 
 
-def recommend(db, uid, selected, meals, pattern_id=None):
+def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
     pattern = diet_patterns.select(pattern_id)
     prefs = preferences(db, uid)
     targets = dated_targets(db, uid, selected)
@@ -358,6 +366,8 @@ def recommend(db, uid, selected, meals, pattern_id=None):
     slots = {meal["name"] for meal in meals if meal["date"] == selected}
     meal_name = ("加餐" if "晚餐" in slots else "晚餐" if {"午餐", "中餐", "早午餐"} & slots
                  else "午餐" if {"早餐", "早饭"} & slots else "早餐")
+    if slot in ("早餐", "午餐", "晚餐", "加餐"):
+        meal_name = slot
     completed = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid, selected)).fetchone()
     status = "ready"
     suggestions = []
@@ -374,7 +384,7 @@ def recommend(db, uid, selected, meals, pattern_id=None):
             status = "no_match"
     return dict(date=selected, targets=targets, intake=intake, remaining=remaining,
                 targetShares=_share_percentages(_macro_shares(targets)),
-                preferences=prefs, equipmentOptions=EQUIPMENT, suggestions=suggestions,
+                preferences=prefs, allergenOptions=ALLERGENS, equipmentOptions=EQUIPMENT, suggestions=suggestions,
                 status=status, mealName=meal_name, selected_pattern=None if pattern is None else {
                     key: pattern[key] for key in ("id", "title", "recommendation_mode")
                 })

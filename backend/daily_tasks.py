@@ -50,6 +50,11 @@ def timeline(db, uid, state, now=None, clocks=None):
     readings = next((x for x in state['metrics'] if x['date'] == selected), {})
     meals = {m['name'] for m in state['meals'] if m['date'] == selected}
     rows = [w for w in state['workouts'] if w['date'] == selected and not w.get('failed')]
+    first = {}
+    for row in rows:
+        if 'setGroup' in row:
+            first.setdefault(row['setGroup'], row['id'])
+    rows.sort(key=lambda row:(first.get(row.get('setGroup'),row['id']),row.get('setIndex',0)))
     total = sum(w['sets'] for w in rows)
     done = sum(w['completedSets'] for w in rows)
     recorded = {'training': total > 0 and total == done,

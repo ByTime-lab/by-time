@@ -212,7 +212,7 @@
       return '<li data-bt-set-index="'+w.setIndex+'"><div class="bt-set-summary"><b>第 '+w.setIndex+' 组</b><span>'+esc(setInfo(w))+'</span></div>'
         +'<div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
         +(!recorded(w)?button('完成','complete','secondary','check',w.id):'')
-        +button('删除本组','delete-workout','secondary','',w.id)+'</div>'
+        +(completed(w)?button('撤销本组','undo','secondary','undo',w.id):'')+button('删除本组','delete-workout','secondary','',w.id)+'</div>'
         +(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+'</li>';
     }).join('')+'</ol></details>';
     return '<div class="bt-record bt-set-group" data-bt-set-group="'+first.setGroup+'">'+motion(first)
@@ -224,7 +224,7 @@
   }
   function exerciseRows(ctx,records,showDate=false){
     const legacy=w=>'<div class="bt-record">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
-      +(!w.failed&&completed(w)<w.sets?button('完成','complete','secondary','check',w.id):'')+button('编辑','edit-workout','secondary','',w.id)+button('删除','delete-workout','secondary','',w.id)+'</div></div>';
+      +(!w.failed&&completed(w)<w.sets?button('完成一组','complete','secondary','check',w.id):'')+(completed(w)?button('撤销一组','undo','secondary','undo',w.id):'')+button('编辑','edit-workout','secondary','',w.id)+button('删除','delete-workout','secondary','',w.id)+'</div></div>';
     const groups=groupSets(records),row=rows=>rows[0].setGroup!=null?groupedRecord(rows,showDate):legacy(rows[0]);
     return groups.slice(0,6).map(row).join('')+(groups.length>6?'<details class="fx-more"><summary>查看其余 '+fmt(groups.length-6)+' 项</summary>'+groups.slice(6).map(row).join('')+'</details>':'');
   }
@@ -409,7 +409,7 @@
     const summary=stats([['今日实做动作',groupSets(completedToday).length,'项'],['实际完成组数',totalSets(completedToday),'组'],['实际训练量',totalVolume(completedToday),'公斤']]);
     const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+
       (window.ByTimeBodyHeatmap?'<button type="button" data-bt-show-heatmap>全身训练热图</button>':'')+'</div>';
-    const head='<header class="fx-head"><div><div class="fx-kicker"><i></i><span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+button('记录训练','library','primary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="next-training">下一练</button><button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
+    const head='<header class="fx-head"><div><div class="fx-kicker"><i></i><span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+(today.some(w=>!w.failed&&!w.done)?button(completedToday.length?'继续训练':'开始训练','focus','primary','play'):'')+button('记录训练','library','secondary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="next-training">下一练</button><button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
     const plans=sorted.filter(w=>!w.failed&&completed(w)<w.sets),todayPlans=plans.filter(w=>w.date===s.today).sort((a,b)=>a.id-b.id);
     const pending=plans.filter(w=>w.date!==s.today).sort((a,b)=>(a.date>=s.today?0:1)-(b.date>=s.today?0:1)||(a.date>=s.today?a.date.localeCompare(b.date):b.date.localeCompare(a.date)));
     const content=isPlan
@@ -472,9 +472,12 @@
       }
       const a=b.dataset.bt,id=b.dataset.id;
       if(a==='day-library'){exerciseBrowser({...ctx,entryDate:id});return}
-      if(a==='complete'){
+      if(a==='focus'){window.ByTimeFocus.open(ctx);return}
+      if(a==='complete'||a==='undo'){
+        if(e.detail>1)return;
+        const workout=ctx.state.workouts.find(w=>w.id===Number(id));
         b.disabled=true;
-        try{await api(ctx,'workouts/'+Number(id),'PUT',{done:true});await ctx.refresh();ctx.toast?.('动作已完成，可查看当日复盘')}
+        try{await window.ByTimeFocus.step(ctx,workout,a);await ctx.refresh();ctx.toast?.(a==='undo'?'已撤销一组':'已完成一组')}
         catch(err){b.disabled=false;ctx.toast?.(err.message)}
         return;
       }

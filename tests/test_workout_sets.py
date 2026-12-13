@@ -44,6 +44,44 @@ class WorkoutSetTests(TestCase):
             return self.store.write(self.db, 2, "workouts", "POST", None,
                                     dict(dict(date=self.today, exerciseId=1, sets=3, reps=6, weight=80), **fields))["id"]
 
+    def perform(self, data):
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            return workout_sets.step(self.store, self.db, 2, data)
+
+    def operation(self, ident, action, key, **fields):
+        rev = workout_sets.revision(self.db, 2, self.store.records(self.db, 2, 'workouts'))
+        return dict(id=ident, date=self.today, action=action, requestId='operation'+key, revision=rev, **fields)
+
+    def test_one_set_at_a_time_stale_tabs_retry_and_bounds(self):
+        ident = self.legacy()
+        first = self.operation(ident, 'complete', '1')
+        self.assertFalse(self.perform(first)['alreadySaved'])
+        self.assertTrue(self.perform(first)['alreadySaved'])
+        with self.assertRaises(workout_sets.StaleWorkout):
+            self.perform(dict(first,requestId='another-key'))
+        self.assertEqual(self.store.records(self.db,2,'workouts')[0]['completedSets'],1)
+        for key in ['2','3']:
+            self.perform(self.operation(ident, 'complete', key))
+        with self.assertRaises(ValueError):
+            self.perform(self.operation(ident, 'complete', '4'))
+        self.perform(self.operation(ident,'undo','5'))
+        self.assertEqual(self.store.records(self.db,2,'workouts')[0]['completedSets'],2)
+
+    def test_change_only_current_set_and_replace_only_remaining(self):
+        ident = self.legacy(completedSets=1)
+        second = self.perform(self.operation(ident, 'complete', '1', weight=75, reps=5))['id']
+        rows = self.store.records(self.db,2,'workouts')
+        self.assertEqual([(w['weight'],w['completedSets']) for w in rows],[(80,1),(75,1),(80,0)])
+        self.perform(self.operation(second,'undo','2'))
+        self.perform(self.operation(second,'replace','3',exerciseId=2))
+        rows = self.store.records(self.db,2,'workouts')
+        self.assertEqual([(w['exerciseId'],w['weight']) for w in rows],[(1,80),(2,0),(2,0)])
+        self.assertEqual(rows[1]['setGroup'], rows[2]['setGroup'])
+        self.assertNotEqual(rows[0]['setGroup'], rows[1]['setGroup'])
+        self.perform(self.operation(second,'complete','4'))
+        self.assertEqual([w['completedSets'] for w in self.store.records(self.db,2,'workouts')],[1,1,0])
+
     def test_repeated_working_load_establishes_only_a_lighter_ascending_lead_in(self):
         self.assertEqual(workout_sets.classify([row(w) for w in (20, 60, 100, 100, 80)]),
                          ["warmup", "warmup", "work", "work", "work"])

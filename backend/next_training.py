@@ -373,10 +373,14 @@ def preview(state, selected, preferences=None):
         raise ValueError("下一练的起始日期应在未来九十天内。")
     active = training_planner.working_rows(state["workouts"], today.isoformat())
     last = max((date.fromisoformat(row["date"]) for row in active), default=None)
-    if last is not None:
+    pending_today = [row for row in state["workouts"] if row["date"] == state["today"]
+                     and row["completedSets"] < row["sets"] and not row.get("failed")]
+    if last is not None and not (pending_today and start == today):
         start = max(start, last + timedelta(days=1))
     upcoming = [row for row in state["workouts"] if row["date"] >= start.isoformat()
                 and not row["completedSets"] and not row.get("failed") and row.get("phase", "work") != "warmup"]
+    if start == today and pending_today:
+        upcoming = pending_today
     note = ""
     recovery = training_planner.readiness(active, state["metrics"], today.isoformat())
     seasoned = planning.has_experience(state["profile"].get("experience", ""))
@@ -412,7 +416,19 @@ def preview(state, selected, preferences=None):
     if parts:
         regions = _exercise_parts(state)
         options.sort(key=lambda option: min(parts.index(part) for part in regions[option["exerciseId"]] if part in parts))
+    started = {row["id"]: row for row in pending_today if row["completedSets"]}
+    for item in options:
+        prior = started.get(item["recordId"])
+        if prior:
+            item.update(proposal={**item["planned"], "sets": prior["sets"] - prior["completedSets"]},
+                        reasons=["仅列出剩余组，已完成的记录保持不变。"], canApply=False)
     options = _time_limit(options, preferences["minutes"])
+    regions = _exercise_parts(state)
+    for item in options:
+        if item["recordId"] in started:
+            item["canApply"] = False
+        item["parts"] = [training_planner.BODY_PARTS[k] for k in regions[item["exerciseId"]]]
+        item["restSeconds"] = item["proposal"].get("rest", 60 if item["proposal"].get("phase")=="mobility" else 90)
     if method and method["active"] in ("interval","block") and not any(
             item["proposal"].get("notes") and item["proposal"].get("durationSeconds",0)>=1200 for item in options):
         method = {**method, "name":"基础安排", "active":"base", "reason":"可用时长或项目不足，本次按平稳节奏安排。"}
@@ -424,6 +440,10 @@ def preview(state, selected, preferences=None):
         for option in options:
             if not option["planned"] and option["proposal"].pop("notes",None):
                 option["reasons"] = [method["reason"]]
+    reference = None
+    if upcoming and method is None and config.get("method"):
+        template = training_planner.recommend(state, target)["draft"]["method"]
+        reference = {**template, "reason": "仅供对照，已保存的计划优先。" + template["reason"]}
     if method and upcoming:
         method = {**method, "reason":"保留日历计划，仅对新增动作应用方法。"+method["reason"]}
     for option in options:
@@ -441,7 +461,9 @@ def preview(state, selected, preferences=None):
         session_reasons.append("总时长按动作、组间休息和换项估算。")
         if not options and candidates:
             session_reasons.append("可用时长不足以安排当前动作。")
-    result = {"mode": state["mode"], "date": target, "items": options, "readiness": recovery,
+    result = {"mode": state["mode"], "date": target, "items": options,
+              "methodReference": reference, "canStart": bool(pending_today and target == state["today"]),
+              "inProgress": any(w["completedSets"] for w in state["workouts"] if w["date"] == state["today"]), "readiness": recovery,
               "scheduleNote": note, "missing": missing, "context": context, "preferences": preferences, "method":method,
               "partOptions": PART_OPTIONS, "sessionReasons": session_reasons,
               "estimatedMinutes": sum(option["estimatedMinutes"] for option in options) if options else None}

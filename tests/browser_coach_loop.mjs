@@ -89,12 +89,13 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await openTraining();
   assert.ok(await visible('dialog[open] [data-next-training-item]'),'打开后应可直接查看默认草案');
   const evidence='dialog[open] [data-next-training-evidence]';
-  assert.match(await js(`document.querySelector('${evidence} .nt-goal').innerText`),/提升.*力量/);
-  assert.match(await js(`document.querySelector('${evidence}').innerText`),/睡眠质量较低|较高的主观疲劳/);
+  assert.match(await js(`document.querySelector('dialog .nt-warning').innerText`),/睡眠质量较低|较高的主观疲劳/);
   assert.equal(await js(`document.querySelector('${evidence} details').open`),false);
   await shot('next-training-mobile');
   await view(1280,900);
   await shot('next-training-desktop');
+  await click('dialog [data-nt-info]');
+  assert.match(await js(`document.querySelector('${evidence} .nt-goal').innerText`),/提升.*力量/);
   await click(evidence+' summary');
   assert.deepEqual(await js(`Array.from(document.querySelectorAll('${evidence} time'), time=>time.dateTime)`),[today,earlier]);
   const dateRow=await js(`document.querySelector('${evidence} time[datetime="${today}"]').closest('li').innerText`);
@@ -109,6 +110,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await language('确认实际记录后的下一练');
   const form='dialog[open] [data-next-training-form]';
   const proposal='dialog[open] [data-next-training-item]';
+  await click('dialog [data-nt-adjust]');
   await click(form+' [data-next-training-mode="text"]');
   await fill(form+' [name="description"]','今天练胸和背，疲劳 4 分，40 分钟');
   assert.equal(await visible(proposal),false,'修改本次条件后要撤下旧草案');
