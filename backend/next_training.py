@@ -249,6 +249,8 @@ def _latest_actual(history, exercise_id):
 def _option(row, actual, recovery, seasoned, reported_fatigue=False):
     record = row.get("id")
     baseline = {key: row[key] for key in PLAN_FIELDS if row.get(key) is not None}
+    if record is None and row.get("notes"):
+        baseline["notes"] = row["notes"]
     proposal = dict(baseline)
     reasons = [row["reason"]] if record is None else []
     if actual and actual["sets"] < proposal["sets"]:
@@ -298,13 +300,13 @@ def _exercise_parts(state):
     return {row["id"]: training_planner._parts_for(row) for row in state["exercises"]}
 
 
-def _session_candidates(state, target, planned, parts, config, effective_goal):
+def _session_candidates(state, target, planned, parts, config, effective_goal, manual_fatigue):
     regions = _exercise_parts(state)
     matching = [row for row in planned if any(part in regions[row["exerciseId"]] for part in parts)]
     covered = {part for row in matching for part in regions[row["exerciseId"]]}
     uncovered = [part for part in parts if part not in covered]
     if not uncovered:
-        return matching
+        return matching, None
     # Use the planner's normal equipment, goal, and working-history rules with a one-session split.
     one_session = {**config, "split": "custom", "customDays": [uncovered]}
     if not effective_goal:
@@ -312,9 +314,10 @@ def _session_candidates(state, target, planned, parts, config, effective_goal):
     session_profile = {**state["profile"], "trainingPlanner": one_session}
     occupied = {row["exerciseId"] for row in state["workouts"] if row["date"] == target
                 and row.get("phase", "work") != "warmup" and not row.get("failed")}
-    draft = training_planner.recommend({**state, "profile": session_profile}, target)["draft"]
+    draft = training_planner.recommend({**state, "profile": session_profile}, target,
+                                       manual_fatigue=manual_fatigue)["draft"]
     matching.extend(row for row in draft["workouts"] if row["date"] == target and row["exerciseId"] not in occupied)
-    return matching
+    return matching, draft["method"]
 
 
 def _estimated_minutes(proposal):
@@ -381,6 +384,7 @@ def preview(state, selected, preferences=None):
     context = _automatic_context(state, active, last, recovery, config)
     manual_fatigue = (preferences["fatigue"] or 0) >= FATIGUE_LIMIT
     parts = preferences["parts"]
+    method = None
     if upcoming:
         target = min(row["date"] for row in upcoming)
         candidates = [row for row in upcoming if row["date"] == target]
@@ -394,9 +398,10 @@ def preview(state, selected, preferences=None):
         target = start.isoformat()
         candidates, missing = [], []
     if parts:
-        candidates = _session_candidates(state, target, candidates, parts, config, context["goal"])
+        candidates, method = _session_candidates(state, target, candidates, parts, config, context["goal"], manual_fatigue)
     elif not upcoming:
-        draft = training_planner.recommend(state, target)["draft"]
+        draft = training_planner.recommend(state, target, manual_fatigue=manual_fatigue)["draft"]
+        method = draft["method"]
         existing = {(row["date"], row["exerciseId"]) for row in state["workouts"]}
         candidates = [row for row in draft["workouts"] if (row["date"], row["exerciseId"]) not in existing]
         if candidates:
@@ -408,6 +413,19 @@ def preview(state, selected, preferences=None):
         regions = _exercise_parts(state)
         options.sort(key=lambda option: min(parts.index(part) for part in regions[option["exerciseId"]] if part in parts))
     options = _time_limit(options, preferences["minutes"])
+    if method and method["active"] in ("interval","block") and not any(
+            item["proposal"].get("notes") and item["proposal"].get("durationSeconds",0)>=1200 for item in options):
+        method = {**method, "name":"基础安排", "active":"base", "reason":"可用时长或项目不足，本次按平稳节奏安排。"}
+        for option in options:
+            if not option["planned"] and option["proposal"].pop("notes",None):
+                option["reasons"] = [method["reason"]]
+    if method and method["active"]=="circuit" and sum(bool(x["proposal"].get("notes")) for x in options)<2:
+        method = {**method, "name":"基础安排", "active":"base", "reason":"本次未保留两项可轮换动作，改为常规分组。"}
+        for option in options:
+            if not option["planned"] and option["proposal"].pop("notes",None):
+                option["reasons"] = [method["reason"]]
+    if method and upcoming:
+        method = {**method, "reason":"保留日历计划，仅对新增动作应用方法。"+method["reason"]}
     for option in options:
         option["estimatedMinutes"] = _estimated_minutes(option["proposal"])
     session_reasons = []
@@ -424,7 +442,7 @@ def preview(state, selected, preferences=None):
         if not options and candidates:
             session_reasons.append("可用时长不足以安排当前动作。")
     result = {"mode": state["mode"], "date": target, "items": options, "readiness": recovery,
-              "scheduleNote": note, "missing": missing, "context": context, "preferences": preferences,
+              "scheduleNote": note, "missing": missing, "context": context, "preferences": preferences, "method":method,
               "partOptions": PART_OPTIONS, "sessionReasons": session_reasons,
               "estimatedMinutes": sum(option["estimatedMinutes"] for option in options) if options else None}
     return {**result, "token": _digest(result)}

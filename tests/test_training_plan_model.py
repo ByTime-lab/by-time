@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -110,3 +110,40 @@ class TrainingPlanModelTests(TestCase):
             external.assert_not_called()
         with patch.dict(os.environ, {training_engine.PORT_ENV: "https://example.org:8776"}):
             self.assertIsNone(training_engine.port())
+
+    def test_diary_preview_scopes_history_and_keeps_predictions_separate(self):
+        state = self.store.state(self.db, 2, self.date)
+        draft = training_planner.recommend(state, self.date)
+        example = dict(draft["draft"]["workouts"][0], exerciseId=4, sets=3, weight=65, reps=6, minutes=None)
+        draft["draft"]["workouts"] = [example, dict(example, date=(date.today()+timedelta(days=3)).isoformat())]
+        def row(ago, done, **extras):
+            return dict(example, date=(date.today() - timedelta(days=ago)).isoformat(),
+                        completedSets=done, notes="私人备注", **extras)
+        state["workouts"] = [row(56, 2), row(8, 3), row(3, 1), row(3, 1), row(3, 1, phase="warmup"),
+                             row(2, 0), row(-1, 1)]
+        before = self.db.total_changes
+        with patch.object(training_engine, "recommendation") as local, patch.object(modelservice,"complete_text") as remote:
+            preview = training_plan_model.preview(self.db, 2, self.date, draft, state, engine="diary")
+            self.assertEqual(preview["destination"]["baseUrl"], "http://127.0.0.1:8776")
+            self.assertNotIn("私人备注", str(preview["_engine"]))
+            self.assertIn("3、2", preview["outboundSummary"])
+            body = preview["_engine"][1]
+            self.assertEqual(body["schemaVersion"], 2)
+            self.assertEqual(body["signals"]["exerciseHistory"][0]["recentSets"], [3, 2])
+            wrong = self.bound()["previewToken"]
+            with self.assertRaises(ValueError):
+                training_plan_model.generate(None, {"previewToken":wrong, "confirm":True}, preview)
+            local.assert_not_called()
+            local.return_value = '{"choices":[{"candidate":1,"sets":3,"expectedSets":4},{"candidate":2,"sets":3,"expectedSets":4}]}'
+            result = training_plan_model.generate(None, {"previewToken":preview["previewToken"], "confirm":True}, preview)
+            self.assertTrue(result["diary"])
+            self.assertEqual([r["sets"] for r in result["workouts"]], [3, 3])
+            self.assertEqual([r.get("expectedSets") for r in result["workouts"]], [4, None])
+            self.assertEqual(self.db.total_changes, before)
+            remote.assert_not_called()
+        with self.assertRaises(ValueError):
+            training_plan_model.parse_answer('{"choices":[{"candidate":1,"sets":3,"expectedSets":7}]}', preview)
+        for extras in ({"failed":True}, {"weight":0}, {"reps":31}, {"weight":None}):
+            bad = [row(8, 2), {**row(3, 1), **extras}]
+            self.assertEqual(training_engine._exercise_history(bad, [4], self.date, diary=True)[0]["recentSets"], [])
+        self.assertNotIn("recentSets",training_engine._exercise_history(state["workouts"], [4], self.date)[0])

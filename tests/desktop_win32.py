@@ -83,7 +83,7 @@ def verify_executable_icon(executable, ico):
     raise AssertionError("桌面程序中的图标与步时图标源文件不一致。")
 
 
-def invoke_tray_quit(pid):
+def invoke_tray_item(pid, label):
     import clr
     from System import IntPtr
     from System.Runtime.InteropServices import RuntimeEnvironment
@@ -98,7 +98,7 @@ def invoke_tray_quit(pid):
             continue
         root = AutomationElement.FromHandle(IntPtr(handle))
         quit_item = root.FindFirst(TreeScope.Descendants,
-                                   PropertyCondition(AutomationElement.NameProperty, "退出步时"))
+                                   PropertyCondition(AutomationElement.NameProperty, label))
         if quit_item is not None:
             quit_item.GetCurrentPattern(InvokePattern.Pattern).Invoke()
             return True
@@ -114,6 +114,13 @@ def main():
     if not window:
         return None
     handle, thread, _, _ = window
+    if operation == "pet":
+        pet = next((row for row in windows(pid) if row[2] == "小步 · 训练伙伴"), None)
+        if pet is None:
+            return None
+        ex = user.GetWindowLongW(wintypes.HWND(pet[0]), -20)
+        return {"visible": bool(user.IsWindowVisible(pet[0])), "topmost": bool(ex & 8),
+                "layered": bool(ex & 0x80000)}
     if operation == "status":
         return {"handle": handle, "visible": bool(user.IsWindowVisible(handle)), "minimized": bool(user.IsIconic(handle)),
                 "icon": bool(user.SendMessageW(handle, 0x007F, 1, 0))}  # WM_GETICON / ICON_BIG
@@ -128,7 +135,11 @@ def main():
         notify(pid, thread, handle, 0x0205)  # WM_RBUTTONUP
         return True
     if operation == "quit":
-        return invoke_tray_quit(pid)
+        return invoke_tray_item(pid, "退出步时")
+    if operation == "summon":
+        return invoke_tray_item(pid, "显示桌宠")
+    if operation == "hide-pet":
+        return invoke_tray_item(pid, "收起桌宠")
     raise ValueError(operation)
 
 

@@ -12,7 +12,8 @@ from . import mealmedia, modelservice
 from .allergens import classify_allergens
 from .catalog_reference import photo_lookup_key, photo_reference_lookup
 from .formulas import ingredient_ratio_total
-from .store import REFERENCE_FOODS
+from .dish_reference import dish_name_key
+from .store import DISH_REFERENCES, REFERENCE_FOODS
 
 
 _PREVIEW_SECRET = secrets.token_bytes(32)
@@ -20,9 +21,12 @@ _MAX_DISHES = 12
 _MAX_INGREDIENTS = 12
 _SCHEMA_FIELDS = ("grams", "minGrams", "maxGrams")
 _REFERENCE_LOOKUP = photo_reference_lookup(REFERENCE_FOODS)
+_DISH_KEYS = {dish_name_key(alias) for row in DISH_REFERENCES.values() for alias in (row["name"], *row["aliases"])}
 _SYSTEM = (
     "你是简体中文餐食照片识别助手。只识别可见的成品菜、主食、水果或饮料。"
     "保留每道菜，并拆分成能辨认的单独食材。依据可食成品的重量估算每项比例，比例合计不得超过 100。"
+    "菜名用常见名称，分量和餐具不要写进菜名。不要把同一份主食既算在盖饭里又作为单独一碗。"
+    "按实际可见的可食部分估重，排除餐具、骨头和果皮。不要把熟重当生重。"
     "有依据时写明食材的生熟与烹调方式，例如熟白米饭、水煮西兰花、烤鸡胸肉。"
     "不要把肉片猜成具体部位，不要推断看不到的油、调料、食材或个人身份。"
     "无法判断的食材或比例可留空。不要为了凑够百分之一百而编造食材或比例。"
@@ -55,6 +59,10 @@ def _portion(row):
     values=[row.get(key) for key in _SCHEMA_FIELDS]
     if values==[None,None,None]:
         return dict.fromkeys(_SCHEMA_FIELDS)
+    # A single estimate is still useful. Keep its uncertainty explicitly unknown.
+    if (values[1:]==[None,None] and type(values[0]) in (float,int)
+            and 1<=values[0]<=10000 and math.isfinite(values[0])):
+        return {"grams":round(values[0],1), "minGrams":None, "maxGrams":None}
     if not all(type(v) in (float,int) and 1<=v<=10000 and math.isfinite(v) for v in values):
         raise ValueError("模型返回了无效分量，请手动填写或重新识别。")
     grams,low,high=values
@@ -132,6 +140,12 @@ def recognize(db,uid,mime,body,confirm,token):
     ]
     dishes=_decode(modelservice.complete_vision(connection,messages))
     for dish in dishes:
+        # A stand-alone item that the provider did not split can still be
+        # matched to one reviewed food. Never infer a raw or cooked alias.
+        if not dish["ingredients"] and dish_name_key(dish["name"]) not in _DISH_KEYS:
+            food_id = _REFERENCE_LOOKUP.get(photo_lookup_key(dish["name"]))
+            if food_id:
+                dish["ingredients"] = [{"name":dish["name"], "foodId":food_id, "ratio":100}]
         dish["allergen_info"] = classify_allergens(dish["name"], dish["ingredients"], recipe_reference=True)
     notice=("请核对照片估计及每百克参考值。未匹配食材可手动选择。" if dishes
             else "没有从这张照片认出菜品。可换一张照片，或手动记录。")

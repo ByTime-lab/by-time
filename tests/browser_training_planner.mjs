@@ -104,8 +104,12 @@ try{
     assert.equal((await api('state')).workouts.length,0);
     await language('个性化训练草案手机布局');
     await shot('training-personalization');
+    await click('dialog [data-tp=diary-preview]');
+    await wait(()=>js('document.querySelector(".tp-consent")?.textContent.includes("本机日记模型")'),'本机日记对照没有显示单次确认');
+    assert.equal(called,0,'日记对照预览不能向文字模型发送数据');
+    assert.match(await js('document.querySelector(".tp-consent pre").textContent'),/接口版本 2/);
     await click('dialog [data-tp=model-preview]');
-    await wait(()=>js('!!document.querySelector("[data-tp=model-generate]")'),'缺少调用模型的确认');
+    await wait(()=>js('!!document.querySelector("[data-tp=model-generate]")&&!document.querySelector(".tp-consent").textContent.includes("本机日记模型")'),'缺少调用模型的确认');
     assert.equal(called,0,'查看摘要不得给模型发请求');
     const disclosed=await js('document.querySelector(".tp-consent pre").textContent');
     await click('[data-tp=model-generate]');

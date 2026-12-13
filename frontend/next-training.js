@@ -14,7 +14,8 @@
 
   function prescription(row) {
     return line([unit(row.sets, '组'), row.durationSeconds == null ? unit(row.reps, '次／组') : unit(row.durationSeconds, '秒／组'),
-      row.durationSeconds == null ? unit(row.weight, '公斤') : null]);
+      row.durationSeconds == null && row.weight>0 ? unit(row.weight, '公斤') : null,
+      row.sets>1&&row.rest?'休 '+unit(row.rest,'秒'):null]);
   }
 
   function metrics(items) {
@@ -112,6 +113,7 @@
       + escape(dayLabel(draft.date)) + '的训练草案</h3>' + (estimate || schedule ? '<p class="fx-note nt-session-meta">'
         + (schedule ? '<span>' + escape(estimate ? schedule.replace(/。$/, '') : schedule) + '</span>' : '')
         + estimate + '</p>' : '') + '</header>'
+      + window.ByTimeTrainingPlanner.methodCard(draft.method)
       + (draft.sessionReasons?.length ? '<ul class="nt-reasons">' + draft.sessionReasons.map(reason => '<li>' + escape(reason) + '</li>').join('') + '</ul>' : '')
       + (draft.items.length ? '<ul class="nt-options">' + draft.items.map(option).join('') + '</ul>'
         : '<p class="fx-note">当前条件下没有可安排的动作。</p>' + button('检查训练设置', 'data-action="training-planner"'))

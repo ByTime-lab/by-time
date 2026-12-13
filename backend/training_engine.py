@@ -52,7 +52,22 @@ def _vital(metrics, field, cutoff, lower, upper):
     return latest, round(median(baseline), 1) if len(baseline) >= 3 else None
 
 
-def _exercise_history(workouts, candidate_ids, cutoff):
+def _recent_sets(sessions, dates):
+    """Only comparable completed, weighted work. No timestamps or free text."""
+    counts = []
+    for day in dates[:4]:
+        rows = sessions[day]
+        if any(row.get("failed") or not (row.get("weight") or 0) > 0
+               or not 1 <= (row.get("reps") or 0) <= 30 for row in rows):
+            break
+        complete = sum(row["completedSets"] for row in rows)
+        if not 1 <= complete <= 6:
+            break
+        counts.append(complete)
+    return list(reversed(counts)) if len(counts) >= 2 else []
+
+
+def _exercise_history(workouts, candidate_ids, cutoff, *, diary=False):
     first = (date.fromisoformat(cutoff) - timedelta(days=42)).isoformat()
     history = {exercise: {} for exercise in candidate_ids}
     for row in workouts:
@@ -75,6 +90,7 @@ def _exercise_history(workouts, candidate_ids, cutoff):
         change = round((estimates[0] / estimates[1] - 1) * 100, 1) if len(estimates) >= 2 else None
         result.append({
             "exerciseId": exercise,
+            **({"recentSets": _recent_sets(sessions, dates)} if diary else {}),
             "plannedSets": _within(sum(row["sets"] for row in last), 0, 100),
             "completedSets": _within(sum(row["completedSets"] for row in last if not row.get("failed")), 0, 100),
             "topWeight": _within(max((row["weight"] for row in last
@@ -84,7 +100,7 @@ def _exercise_history(workouts, candidate_ids, cutoff):
     return result
 
 
-def payload(db, uid, state, cutoff, draft, candidates):
+def payload(db, uid, state, cutoff, draft, candidates, *, diary=False):
     cutoff = min(cutoff, state["today"])
     scope = {row["exerciseId"] for row in candidates}
     recent_energy = journal.energy_days(db, uid, state["meals"], cutoff, 7)
@@ -95,7 +111,7 @@ def payload(db, uid, state, cutoff, draft, candidates):
     recovery = draft["readiness"]
     goals = [draft["goal"]["id"]] if draft.get("goal") else []
     return {
-        "schemaVersion": 1, "goals": goals,
+        "schemaVersion": 2 if diary else 1, "goals": goals,
         "candidates": [{"candidate": i, "exerciseId": row["exerciseId"], "sets": row["sets"],
                         "reps": row.get("reps") or 0, "weight": row.get("weight") or 0,
                         "minutes": row.get("minutes")} for i, row in enumerate(candidates, 1)],
@@ -106,7 +122,7 @@ def payload(db, uid, state, cutoff, draft, candidates):
             "energyAdequacy": _within(round(mean(ratios), 3), 0, 3) if ratios else None,
             "restingHeartRate": heart, "restingHeartRateBaseline": heart_baseline,
             "respiratoryRate": respiration, "respiratoryRateBaseline": respiration_baseline,
-            "exerciseHistory": _exercise_history(state["workouts"], scope, cutoff),
+            "exerciseHistory": _exercise_history(state["workouts"], scope, cutoff, diary=diary),
         },
     }
 
@@ -126,6 +142,9 @@ def describe(body, goals):
         values = "，".join(f"{label} {row[key]:g}" if row[key] is not None else f"{label} 暂无"
                          for key, label in history_labels.items())
         lines.append(f"动作 {row['exerciseId']}，{values}。")
+        if "recentSets" in row:
+            shown = "、".join(str(n) for n in row["recentSets"]) or "暂无可比记录"
+            lines.append(f"近期实际正式组数（由早至晚） {shown}。")
     if not signals["exerciseHistory"]:
         lines.append("暂无可比记录。")
     lines.append("候选训练")
@@ -144,7 +163,8 @@ def recommendation(port_number, body):
     connection = HTTPConnection("127.0.0.1", port_number, timeout=4)
     failure = "本机训练推荐服务暂不可用，可继续使用本地训练草案。"
     try:
-        connection.request("POST", "/v1/recommend", json.dumps(body, allow_nan=False).encode("utf-8"),
+        path = "/v2/recommend" if body["schemaVersion"] == 2 else "/v1/recommend"
+        connection.request("POST", path, json.dumps(body, allow_nan=False).encode("utf-8"),
                            {"Content-Type": "application/json", "Accept": "application/json"})
         response = connection.getresponse()
         if response.status != 200 or response.headers.get_content_type() != "application/json":

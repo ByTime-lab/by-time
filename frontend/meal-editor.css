@@ -1,0 +1,86 @@
+.meal-dialog{width:min(918px,calc(100vw - 28px));max-height:min(870px,calc(100dvh - 32px));font-variant-numeric:tabular-nums}
+.meal-dialog [hidden]{display:none!important}
+.meal-dialog .fx-dialog-head{border:0;margin-bottom:17px;padding:0}
+.meal-dialog .fx-dialog-head>div{display:flex;gap:12px;align-items:center;flex-direction:row-reverse}
+.meal-dialog .fx-mini{font-size:11px;letter-spacing:.02em;border:1px solid var(--line);padding:1px 7px;border-radius:5px}
+.meal-dialog .dish-form{grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);align-items:start;gap:12px 22px}
+.meal-dialog .fx-dialog-body,.meal-dialog .fx-form,.meal-dialog .dish-form-entry,.meal-dialog .fx-pick,.meal-dialog .fx-draft-row,.meal-dialog .dish-nutrition,.meal-dialog [data-items]{min-width:0}
+.meal-dialog .meal-main{min-width:0;display:grid;gap:14px}
+.meal-dialog .meal-input-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.meal-input-options>.recipe-entry[open],.meal-input-options>[data-meal-attachment]:has(details[open]){grid-column:1/-1;grid-row:2}
+.meal-input-options>.recipe-entry[open]+[data-meal-attachment]:has(details[open]){grid-row:3}
+.meal-dialog .meal-input-options>*,.meal-dialog .meal-input-options details{min-width:0}
+.meal-dialog .meal-input-options details{margin:0;padding:10px 12px;border-radius:10px;background:var(--inset)}
+.meal-dialog .meal-input-options summary{display:flex;align-items:center;gap:6px;line-height:20px;color:var(--lime);font-size:13px;font-weight:600}
+.meal-dialog .meal-input-options summary::after{content:"＋";margin-inline-start:auto;color:var(--muted)}
+.meal-dialog .meal-input-options [open]>summary::after{content:"−"}
+.meal-dialog .meal-input-options summary svg{width:16px;height:16px}
+.meal-dialog .recipe-entry[open]>*+*{margin-top:10px}
+.meal-dialog .recipe-entry :is(p,div):empty,.meal-dialog .meal-photo-picker p:empty{display:none}
+.recipe-example,.recipe-controls,.recipe-read-row,.recipe-item-review,.dish-source-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.recipe-read-row,.recipe-item-review{margin-top:5px;justify-content:space-between;overflow-wrap:anywhere}
+.recipe-read-row strong{color:var(--text);font-size:13px}
+.recipe-item-review select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px;max-width:60%;font-size:12px;color:var(--text)}
+.recipe-example button,.dish-edit-link,[data-dish-similar] button,[data-part-hints] button{color:var(--lime);font-size:12px;padding:4px 0}
+[data-dish-similar] button,[data-part-hints] button{padding:4px 6px;background:var(--olive);border-radius:6px;margin:4px 6px 0 0}
+.meal-dialog .dish-form-section{border-top:1px solid var(--line);padding-top:13px}
+.meal-dialog .dish-form-entry+.dish-form-entry{padding-top:12px;border-top:1px solid var(--line)}
+.meal-dialog .dish-form-entry.active .dish-edit-link{color:var(--text)}
+.meal-dialog .dish-source-row{margin-top:5px;justify-content:space-between}
+.meal-dialog .dish-source-row label{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.meal-dialog .dish-source-row select{width:auto;padding:2px 5px;min-height:28px;background:var(--inset);font-size:12px}
+.meal-dialog .dish-nutrition{padding:15px;border-radius:12px;background:var(--inset);border:1px solid var(--line)}
+.meal-dialog .dish-nutrition summary{font-weight:700}
+.meal-dialog .dish-nutrition .dish-nut-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;background:var(--bg);border-radius:9px}
+.meal-dialog .dish-nut-actions button{border:0;padding:7px 2px;color:var(--muted);font-size:12px}
+.meal-dialog .dish-nut-actions button[aria-pressed=true]{color:var(--lime)}
+.meal-dialog .dish-nutrition .fx-pick{padding:0;border:0;gap:10px;background:none}
+.meal-dialog .fx-draft-row{border-top:1px solid var(--line);padding:12px 0;gap:7px}
+.meal-dialog .fx-draft-row>div{min-width:0}
+.meal-dialog .fx-draft-row small{display:block;font-size:12px}
+.meal-dialog [data-item-energy]{color:var(--lime);margin-top:4px}
+.meal-dialog .diet-allergens{font-size:12px;padding:7px 9px;line-height:1.55}
+.meal-dialog .diet-allergens summary{font-size:12px;line-height:1.55;font-weight:400}
+.meal-dialog .diet-allergens p{font-size:12px}
+.meal-dialog .dish-component{background:var(--surface);padding:10px}
+.meal-dialog .dish-component [data-part-hints]:empty{display:none}
+.meal-dialog .meal-batch{background:var(--inset);min-width:0}
+.meal-dialog .meal-batch summary{font-weight:650;overflow-wrap:anywhere}
+.meal-dialog [data-yield-name]{color:var(--muted);font-weight:400}
+.meal-dialog .meal-batch-fields{display:flex;gap:14px;align-items:center}
+.meal-dialog .meal-batch-fields label{min-width:0;flex:1}
+.meal-dialog [data-yield-chart]{display:flex;gap:8px;align-items:center;font-variant-numeric:tabular-nums;font-size:12px}
+.meal-dialog [data-yield-chart]::before{content:"";display:block;width:41px;height:41px;border-radius:50%;background:conic-gradient(var(--lime) var(--portion),var(--line) 0);mask:radial-gradient(circle,transparent 47%,#000 49%)}
+.meal-dialog [data-yield-note]{margin-top:9px}
+.meal-dialog .meal-commit{position:sticky;bottom:0;z-index:3;grid-column:1/-1;background:var(--surface);border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:8px;align-items:center;padding:12px 0;margin-bottom:-12px}
+.meal-dialog{scroll-padding-bottom:100px}
+.meal-summary{display:grid;gap:5px;font-size:15px;color:var(--text);min-width:0}
+.meal-summary [data-meal-macros]{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--muted);font-size:12px}
+.meal-summary [data-meal-macros] b{color:var(--text)}
+.meal-commit .fx-form-foot{flex:none}
+.meal-dialog .meal-photo-preview{display:flex;gap:5px;flex-wrap:wrap}
+.meal-dialog .meal-photo-preview img{width:68px;height:68px}
+@media(max-width:780px){
+  .meal-dialog{width:min(545px,calc(100vw - 18px));max-height:calc(100dvh - 20px)}
+  .meal-dialog .fx-sheet{padding:14px}
+  .meal-dialog .dish-form{grid-template-columns:minmax(0,1fr)}
+  .meal-dialog .meal-commit{padding:10px 0;margin-bottom:-6px;flex-wrap:wrap}
+  .meal-dialog .meal-summary{display:contents}
+  .meal-dialog .meal-summary [data-meal-macros]{width:100%;order:3;justify-content:space-between;gap:6px}
+  .meal-dialog .dish-nutrition{padding:10px}
+  .meal-dialog .dish-form-row{gap:5px}
+  .meal-dialog .dish-form-row .fx-field.dish-portion{flex-basis:82px}
+  .meal-dialog .fx-fieldgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .meal-dialog .fx-form-foot .fx-btn{padding:7px 10px;min-height:36px}
+  .meal-dialog .meal-input-options details{padding:9px}
+  .meal-dialog .fx-field select,.meal-dialog .fx-field input{padding:8px;min-height:37px}
+  .meal-dialog .dish-source-row select{min-height:28px;padding:4px}
+  .meal-dialog .fx-dialog-head{margin-bottom:12px}
+}
+@media(max-width:365px){
+  .meal-dialog .meal-summary{font-size:13px}
+  .meal-dialog .fx-form-foot svg{display:none}
+  .meal-dialog .fx-draft-row{grid-template-columns:minmax(0,1fr) 83px 30px}
+  .meal-dialog .fx-draft-row label input{width:58px}
+  .meal-dialog .meal-summary [data-meal-macros]{font-size:11px}
+}

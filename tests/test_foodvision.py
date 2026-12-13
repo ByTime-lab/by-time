@@ -64,6 +64,8 @@ class FoodVisionTests(unittest.TestCase):
             '{"dishes":[{"name":"米饭","grams":1e400,"minGrams":100,"maxGrams":200}]}',
             '{"dishes":[{"name":"米饭","grams":150,"minGrams":200,"maxGrams":100}]}',
             '{"dishes":[{"name":"米饭","grams":true,"minGrams":1,"maxGrams":200}]}',
+            '{"dishes":[{"name":"米饭","grams":true}]}',
+            '{"dishes":[{"name":"米饭","grams":150,"minGrams":100}]}',
             '{"dishes":[{"name":"盖饭","ingredients":[{"name":"米饭","ratio":80},{"name":"鸡胸肉","ratio":40}]}]}',
             '{"dishes":[{"name":"盖饭","ingredients":[{"name":"米饭","ratio":true}]}]}',
             '{"dishes":[{"name":"盖饭","ingredients":[{"name":"米饭","ratio":NaN}]}]}',
@@ -73,6 +75,19 @@ class FoodVisionTests(unittest.TestCase):
                 foodvision.recognize(self.db,1,"image/png",PHOTO,True,token)
         with patch.object(modelservice,"complete_vision",return_value='{"dishes":[]}'):
             self.assertEqual(foodvision.recognize(self.db,1,"image/png",PHOTO,True,token)["dishes"],[])
+
+    def test_single_food_lookup_never_invents_the_contents_of_a_dish(self):
+        self.configure()
+        token=foodvision.settings(self.db,1)["previewToken"]
+        payload={"dishes":[{"name":name,"grams":110} for name in ("熟白米饭","红烧牛肉","不明盖饭")]}
+        with patch.object(modelservice,"complete_vision",return_value=json.dumps(payload)):
+            rice, stew, unknown=foodvision.recognize(self.db,1,"image/png",PHOTO,True,token)["dishes"]
+        self.assertEqual(rice["ingredients"],[dict(name="熟白米饭",foodId=REFERENCE_ID_BASE+168878,ratio=100)])
+        self.assertEqual(rice["grams"],110)
+        self.assertIsNone(rice["minGrams"])
+        self.assertIsNone(rice["maxGrams"])
+        self.assertEqual(stew["ingredients"],[])
+        self.assertEqual(unknown["ingredients"],[])
 
     def test_actual_local_compatible_call_sends_image_only_and_returns_draft(self):
         seen=[]
