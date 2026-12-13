@@ -6,7 +6,7 @@
   const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const dateText=s=>s?Number(s.slice(5,7))+'月'+Number(s.slice(8))+'日':'';
   const fullDate=s=>s.slice(0,4)+'年'+dateText(s);
-  const moods={rest:'休息中',steady:'慢慢来',bright:'活力满满',idle:'陪你待机'};
+  const moods={rest:'休息中',steady:'平稳',bright:'活力满满',idle:'待机'};
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
   const native=()=>window.pywebview?.api;
   const styles=new Map();
@@ -119,7 +119,7 @@
     const {current:s,stages}=state.companion, step=stages[s.appearance.stage+1];
     const done=state.workouts.filter(w=>w.date===state.today&&!w.failed&&(w.phase??'work')==='work')
       .reduce((total,w)=>total+w.completedSets,0);
-    const line=s.appearance.mood==='rest'?'陪你歇一会儿':done?'今天完成 '+done+' 组':s.days?'一起动一动吧':'从第一次训练开始';
+    const line=s.appearance.mood==='rest'?'休息中':done?'今天完成 '+done+' 组':s.days?'今日待练':'暂无训练记录';
     return `<section class="dash-card step-card" aria-label="训练伙伴">
         <div class="step-title"><h2>训练伙伴</h2><span>${s.stage}</span></div>
         <button type="button" class="step-face" data-action="companion" aria-label="查看小步的成长记录">

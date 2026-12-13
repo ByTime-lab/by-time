@@ -45,3 +45,13 @@
   .coach-loop-copy small { font-size: 11px; }
   .coach-loop-arrow svg { width: 12px; height: 12px; }
 }
+.coach-loop{margin:0;gap:var(--gap)}
+.coach-loop-card{border-radius:var(--radius);background:var(--surface);border-color:var(--softline);min-height:74px;padding:12px 16px;gap:10px}
+.coach-loop-copy strong{font-weight:550;font-size:15px}
+.coach-loop-icon{background:transparent;width:28px;height:34px;color:var(--text)}
+.coach-loop-arrow{color:var(--muted)}
+.coach-loop-card:hover :is(.coach-loop-arrow,.coach-loop-icon){color:var(--lime)}
+.goal-direction{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:var(--gap);padding:var(--pad);border-radius:var(--radius);background:var(--surface)}
+.goal-direction h2{font-size:19px}
+.goal-direction button{flex:none}
+@media(max-width:540px){.coach-loop-card{padding:10px;min-height:64px;gap:7px}.coach-loop-icon{width:20px}.coach-loop-copy strong{font-size:14px}.coach-loop-copy small{font-size:11px}.coach-loop-arrow{display:none}}

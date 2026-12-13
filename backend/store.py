@@ -12,7 +12,7 @@ from .dish_reference import dish_name_key, load_dish_references
 from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingredient_weights, meal_totals,
                        number, training_stats)
 from .planning import GOALS
-from . import fitnessmedia
+from . import daily_tasks, fitnessmedia
 from . import journal
 from . import mealmedia
 from . import next_meal
@@ -321,7 +321,7 @@ class Store:
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
-                              +next_meal.SCHEMA+workout_sets.SCHEMA)
+                              +next_meal.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")

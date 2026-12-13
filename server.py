@@ -20,7 +20,7 @@ from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, DISH_REFERENCES, EXERCISES, day
-from backend import companion, meal_preview, recipe_text
+from backend import daily_tasks, companion, meal_preview, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
@@ -367,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
                     state=self.store.state(db,uid,selected)
                     if route == "state":
                         state["companion"] = companion.summarize(state)
+                        state["agenda"] = daily_tasks.timeline(db,uid,state)
                     if route=="report":
                         from backend.reports import build_report
                         self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return
@@ -388,6 +389,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200, state["coach"] if route=="coach" else weekly(state) if route=="weekly" else state)
                     return
                 data=self.data()
+                if method == "PUT" and route == "daily-task":
+                    db.execute("BEGIN IMMEDIATE")
+                    result = daily_tasks.update(db,uid,selected,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="meals/preview":
                     self.json_out(200,meal_preview.estimate(data));return
                 if method=="POST" and route=="recipes/parse":

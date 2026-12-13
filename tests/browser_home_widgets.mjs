@@ -26,6 +26,20 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   }
   const state=await api('state');
   const today=state.today;
+  const slot='[data-daily-item=breakfast]';
+  await click(slot+' .task-select');
+  await js('dispatchEvent(new Event("focus"))');
+  await wait(()=>js('!!document.querySelector("[data-current-task=breakfast]")'),'手选任务丢失');
+  await click('.task-stage [data-task-do=manual]');
+  assert.equal(await js('document.querySelector("dialog [name=name]").value'),'早餐');
+  await click('dialog [data-close]');
+  await click(slot+' .task-time');await fill('dialog [name=clock]','08:55');await submit();
+  await wait(()=>js('document.querySelector("[data-daily-item=breakfast] .task-time").innerText==="08:55"'),'改时未生效');
+  for(const [op,status] of [['skipped','skipped'],['undo','planned'],['done','done'],['undo','planned']]){
+    await click(slot+' .task-options');await click('dialog [data-task-do='+op+']');
+    await wait(()=>js(`document.querySelector('${slot}').dataset.status==='${status}'`),'日程状态未刷新');
+  }
+  assert.equal((await api('state')).meals.length,0,'日程勾选不能新增餐食');
   const weightExercise=state.exercises.find(row=>row.name==='杠铃深蹲');
   const bodyweightExercise=state.exercises.find(row=>row.name==='徒手深蹲');
   assert.ok(weightExercise&&bodyweightExercise,'缺少训练测试动作');

@@ -42,7 +42,6 @@
   function nav(){const current=route(),links=Object.entries(pages).map(([key,[label,,glyph]])=>'<a class="nav-link" href="#'+key+'"'+(key===current?' aria-current="page"':'')+'>'+icon(glyph,20)+'<span>'+label+'</span></a>').join('');$('#desktop-nav').innerHTML=links;$('#mobile-nav').innerHTML=links;$('#crumb-name').textContent=pages[current][0];document.title=pages[current][1]+' · 步时'}
   function theme(){const light=document.documentElement.dataset.theme==='light',label=light?'切换深色外观':'切换浅色外观',svg=icon(light?'moon':'sun',18);$('.theme-action').innerHTML=svg+label;$('.mobile-theme').innerHTML=svg;$('.mobile-theme').setAttribute('aria-label',label);document.querySelector('meta[name="theme-color"]').content=light?'#f5f6f2':'#111312'}
   document.documentElement.dataset.theme=read('bytime-theme','dark')==='light'?'light':'dark';theme();
-  function trackArt(){let lanes='';for(let j=0;j<12;j++){const q=12*j;lanes+='<path d="M '+(-100+q)+' -83 L '+(23+q)+' 40 Q '+(78+q)+' 95 '+(135+q)+' 41 L '+(300+q)+' -125"/>'}return '<svg class="banner-track" viewBox="0 0 350 120" preserveAspectRatio="xMidYMid slice" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><g transform="translate(2 67) rotate(-7 175 55)">'+lanes+'</g></svg>'}
   const title=(i,t)=>'<h2 class="card-title"><span class="title-icon">'+icon(i)+'</span>'+t+'</h2>';
   function cardHead(i,t,extra=''){return '<div class="card-head">'+title(i,t)+extra+'</div>'}
   function gauge(value,target){const xy=(a,r)=>[(118+r*Math.sin(a*Math.PI/180)).toFixed(2),(109-r*Math.cos(a*Math.PI/180)).toFixed(2)].join(' '),arc='M '+xy(-115,86)+' A 86 86 0 1 1 '+xy(115,86);let ticks='';for(let j=0;j<=40;j++){const a=-115+j*5.75;ticks+='<path d="M '+xy(a,j%5?99:97)+' L '+xy(a,102)+'"/>'}const pct=part(value,target);
@@ -157,8 +156,8 @@
     const remaining=s.energyDay?.kcal==null||s.summary.nutritionIncomplete?null:Math.round(s.energyDay.target-s.summary.kcal);
     const recovery=s.companion?.current?.fatigue;
     const entries=[
-      ['next-meal','nutrition','下一餐',remaining>0?'还差 '+n(remaining)+' 千卡 · 看搭配':'按今日摄入和偏好选菜'],
-      ['next-training','barbell','下一练',recovery==null?'结合近期训练安排':'疲劳 '+recovery+' 级 · 看训练安排']
+      ['next-meal','nutrition','下一餐',remaining>0?'余量 '+n(remaining)+' 千卡':'菜品与份量'],
+      ['next-training','barbell','下一练',recovery==null?'训练方案':'疲劳 '+recovery+' 级']
     ];
     return '<section class="coach-loop" aria-label="接下来的饮食和训练">'+entries.map(([action,mark,title,detail])=>
       '<button type="button" class="coach-loop-card" data-action="'+action+'">'+
@@ -172,21 +171,21 @@
   }
   function home(s){
     if(currentView()==='goal'){
-      const goal=s.profile.goals?.[0], markup=window.ByTimeTraining?.recommendations(context())||'';
-      return intro(s,'目标规划','根据你的目标、器材和时间，安排饮食与训练。')+'<section class="coach-banner goal-banner">'+trackArt()+'<div class="coach-content"><span class="eyebrow">'+icon('spark',15)+'当前方向</span><h2>'+esc(goal?'优先'+goal:'先选一个主要目标')+'</h2><p>推荐可以分别采纳。保存后，记录模式会显示生效的安排。</p></div><button class="coach-open" data-action="goal-settings">管理目标</button></section>'+coachLoop()+markup;
+      const markup=window.ByTimeTraining?.recommendations(context())||'';
+      return intro(s,'目标规划','')+'<section class="goal-direction"><h2>'+esc(s.profile.goals?.join(' · ')||'待设置目标')+'</h2><button class="fx-btn fx-secondary" data-action="goal-settings">管理目标</button></section>'+coachLoop()+markup;
     }
-    return '<div class="daily-head">'+intro(s,'今日总览','')+journalTools()+'</div>'+
-      '<div class="daily-focus"><div class="dash-row">'+energy(s)+training(s)+'</div>'+coachLoop(s)+window.ByTimeCompanion.card(s)+'</div>'+
-      '<div class="quick-grid">'+quick('photo','拍照记饮食','核对菜名与分量','camera')+quick('recipe','识别菜谱','多道菜或整锅分餐','nutrition')+
-        quick('motion','深蹲分析','查看次数与节奏','video')+quick('review','训练复盘','回看完成情况','chat')+'</div>'+
-      '<div class="daily-stats">'+trend(s)+'<div class="daily-vitals">'+auxiliary(s)+vitalSigns(s)+'</div></div>'
+    return '<div class="daily-head">'+intro(s,'今日总览','')+'</div>'+window.ByTimeDaily.render(context())+
+      '<div class="daily-focus">'+energy(s)+training(s)+'</div>'+
+      '<div class="daily-stats">'+trend(s)+'<div class="daily-vitals">'+auxiliary(s)+vitalSigns(s)+'</div></div>'+
+      '<div class="daily-tools">'+window.ByTimeCompanion.card(s)+'<div><div class="quick-grid">'+quick('photo','拍照记饮食','','camera')+quick('recipe','识别菜谱','','nutrition')+
+        quick('motion','深蹲分析','','video')+quick('review','训练复盘','','chat')+quick('meal-photo-gallery','饮食相册','','camera')+quick('fitness-gallery','健身相册','','profile')+'</div>'+journalTools()+'</div></div>';
   }
   function render(){
     nav();if(!state)return;const ctx=context(),name=state.profile.name||(mode==='demo'?'演示用户':'本地用户');
     $('#identity-name').textContent=name;$('#identity-mode').textContent=mode==='demo'?'演示空间':'个人空间';$('#avatar').textContent=Array.from(name)[0];
     document.querySelectorAll('[data-view-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.viewMode===ctx.viewMode)));
     const main=$('#content'),key=route();main.onclick=null;main.className=key==='home'?(ctx.viewMode==='goal'?'goal-view':'home-view'):'feature-view';
-    if(key==='home'){main.innerHTML=home(state);if(ctx.viewMode==='goal'){document.title='目标规划 · 步时';window.ByTimeTraining?.bindRecommendations(main,ctx)}}
+    if(key==='home'){main.innerHTML=home(state);if(ctx.viewMode==='goal'){document.title='目标规划 · 步时';window.ByTimeTraining?.bindRecommendations(main,ctx)}else window.ByTimeDaily.bind(main,ctx,coachLoop())}
     else if(key==='nutrition'&&window.ByTimeNutrition)window.ByTimeNutrition.render(main,ctx);
     else if(key==='training'&&window.ByTimeTraining)window.ByTimeTraining.render('training',main,ctx);
     else {
@@ -210,6 +209,11 @@
     refreshHome();
   });
   window.addEventListener('focus',refreshHome);
+  let lastInput=Date.now();
+  for(const type of ['keydown','pointerdown','scroll'])document.addEventListener(type,()=>{lastInput=Date.now()},{passive:true});
+  setInterval(()=>{
+    if(!document.hidden&&Date.now()-lastInput>45000&&!document.activeElement?.closest('main,dialog')&&!document.querySelector('.task-stage [aria-pressed=true]'))refreshHome();
+  },60000);
   window.addEventListener('bytime-pet-open',event=>{
     if(!window.pywebview?.api?.pet_status||!state||document.querySelector('dialog[open]'))return;
     const ctx=context();

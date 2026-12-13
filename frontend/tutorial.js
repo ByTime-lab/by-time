@@ -44,7 +44,7 @@
       points: [
         ['记菜名和餐次', '例如在午餐下填「番茄炒蛋」。知道食材分量时，可以再补上营养估算。'],
         ['照片可以帮助填写', '照片识别给出候选菜名和估算分量。看一眼草稿，按实际情况修改，确认后再保存。'],
-        ['检查照片怎么使用', '是否保存在本机由你选择。使用外部服务识别时，发送照片前会显示接收方和用途，请你确认。']
+        ['检查照片怎么使用', '照片可选择保存在本机。使用外部服务识别时，发送照片前会显示接收方和用途，需逐次确认。']
       ],
       dietReference: true
     },
@@ -55,7 +55,7 @@
       sample: '<div class="intro-example-modes"><span>记录模式 <small>记下实际情况</small></span><span>目标模式 <small>查看建议计划</small></span></div>',
       points: [
         ['日常用记录模式', '用首页卡片的添加入口记训练和一餐，在日历里查看同一天的活动与饮食。'],
-        ['需要安排时用目标模式', '设置首要目标、器材和每周训练天数，查看能量和动作建议。你可以按自己的情况选择是否采用。']
+        ['需要安排时用目标模式', '设置首要目标、器材和每周训练天数，查看能量和动作建议。确认后生效。']
       ]
     },
     {
@@ -149,7 +149,7 @@
     const saved = preference();
     if (prompted || saved.dismissed || saved.experience === 'beginner' || saved.experience === 'experienced') return;
     prompted = true;
-    const model = modal('你有训练经验吗？', `
+    const model = modal('训练经验', `
       <div class="intro-choices">
         <button class="intro-choice" type="button" data-intro-experience="beginner">
           ${window.btIcon('spark', 22)}<span><b>刚开始训练</b><small>想先认识基本概念</small></span><span class="intro-choice-end" aria-hidden="true">›</span>
