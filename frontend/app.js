@@ -92,20 +92,20 @@
     const toggle=rows.find(w=>!w.done&&!w.failed)||rows.findLast(w=>w.done&&!w.failed)||workout;
     const id=Number(toggle.id);
     const timed=workout.measure==='seconds', activity=workout.measure==='activity';
-    let weight=activity?'活动度':workout.weight==null?'未记录重量':
+    let weight=activity?(workout.distanceMeters?n(workout.distanceMeters,2)+' 米':workout.phase==='mobility'?'活动度':'活动'):workout.weight==null?'未记录重量':
       workout.weight===0&&workout.notes?.startsWith('空杆')?'空杆，重量待补':n(workout.weight,1)+' 公斤';
     const amount=timed?n(workout.durationSeconds,2)+' 秒':n(workout.reps)+' 次';
-    let sets=activity?'仅记动作':(workout.completedSets?workout.completedSets+' / ':'')+n(workout.sets)+' 组 × '+amount+(workout.perSide?'／侧':'');
+    let sets=activity?(workout.distanceMeters?n(workout.sets)+' 组':'仅记动作'):(workout.completedSets?workout.completedSets+' / ':'')+n(workout.sets)+' 组 × '+amount+(workout.perSide?'／侧':'');
     if(grouped){
       const working=rows.filter(w=>w.phase!=='warmup'&&w.measure!=='activity'&&w.weight!=null);
-      const weights=(working.length?working:rows.filter(w=>w.measure!=='activity'&&w.weight!=null)).map(w=>w.weight);
+      const weights=(working.length?working:rows.filter(w=>w.measure!=='activity'&&w.weight!=null)).flatMap(w=>!w.done&&w.targets?.weight?[w.weight,...w.targets.weight]:[w.weight]);
       if(weights.length){
         const lowest=Math.min(...weights),highest=Math.max(...weights);
         weight=n(lowest,1)+(lowest===highest?'':'至'+n(highest,1))+' 公斤';
       }
       sets=n(rows.reduce((sum,w)=>sum+workoutDoneSets(w),0))+' / '+n(rows.filter(w=>!w.failed).length)+' 组';
     }
-    const role=grouped?'':workout.failed?'尝试未完成':workout.phase==='warmup'?'热身':'';
+    const role=grouped?(rows.every(w=>w.phase==='warmup')?'热身':''):workout.failed?'尝试未完成':workout.phase==='warmup'?'热身':'';
     const picture=window.ByTimeExerciseMotion?.icon(workout)||'';
     const isDone=!!toggle.done,setLabel=grouped?'第 '+toggle.setIndex+' 组':'';
     return '<li class="work-entry"'+(grouped?' data-work-group="'+workout.setGroup+'"':'')+'><button type="button" class="work-toggle" data-work="'+id+

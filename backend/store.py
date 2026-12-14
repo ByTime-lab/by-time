@@ -12,7 +12,7 @@ from .dish_reference import dish_name_key, load_dish_references
 from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingredient_weights, meal_totals,
                        number, training_stats)
 from .planning import GOALS
-from . import daily_tasks, fitnessmedia, device_data, schedule, reminders
+from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal
 from . import mealmedia
 from . import next_meal
@@ -129,13 +129,33 @@ def profile_update(old, data):
     return p
 
 
-def prepare_workout(data, old=None):
+def _target_ranges(targets, measure):
+    """Keep the prescription separate from measurements made when training."""
+    if not isinstance(targets, dict) or targets.keys() - {"weight", "reps", "durationSeconds", "effort", "rest"}:
+        raise ValueError("训练目标格式无效。")
+    result = {}
+    for field, span in targets.items():
+        if (not isinstance(span, list) or len(span) not in ((1, 2) if field == "effort" else (2,))
+                or any(type(v) not in (int, float) for v in span)):
+            raise ValueError("请核对计划的目标区间。")
+        bounds = TRAIN_NUMS[field] if field in TRAIN_NUMS else ("训练计时", .01, 86400)
+        values = [number(v, *bounds) for v in span]
+        if values[-1] < values[0]:
+            raise ValueError("计划区间应从小到大填写。")
+        if (field == "reps" and measure != "reps") or (field == "durationSeconds" and measure != "seconds"):
+            continue
+        result[field] = values
+    return result
+
+
+def prepare_workout(data, old=None, *, catalog=None):
+    catalog = EX_MAP if catalog is None else catalog
     old = old or {}
     w = {**old, **data}
     eid = number(w.get("exerciseId"), "动作编号", 1, 1_000_000, True)
-    if eid not in EX_MAP:
+    if eid not in catalog:
         raise ValueError("所选动作不在动作库中。")
-    result = {"exerciseId":eid,"name":EX_MAP[eid]["name"],"date":day(w.get("date",date.today().isoformat())),
+    result = {"exerciseId":eid,"name":catalog[eid]["name"],"date":day(w.get("date",date.today().isoformat())),
               "pain":label(w.get("pain") or "",240),"done":w.get("done",False)}
     if type(result["done"]) is not bool:
         raise ValueError("完成状态无效。")
@@ -162,6 +182,18 @@ def prepare_workout(data, old=None):
             result[key] = w[key]
     if "notes" in w:
         result["notes"] = label(w["notes"],500)
+    # Replacing a movement must not transfer its prescription to the new one.
+    prescription = w if old.get("exerciseId", eid) == eid else data
+    role = prescription.get("setRole")
+    if role is not None:
+        if role not in ("top", "backoff"):
+            raise ValueError("正式组类型无效。")
+        if result.get("phase", "work") == "work":
+            result["setRole"] = role
+    if "targets" in prescription:
+        targets = _target_ranges(prescription["targets"], result.get("measure", "reps"))
+        if targets:
+            result["targets"] = targets
     total=result["sets"]
     if "completedSets" in data:
         completed=number(data["completedSets"],"已完成组数",0,total,True)
@@ -325,7 +357,7 @@ class Store:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
                               +next_meal.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
-                              +schedule.SCHEMA+reminders.SCHEMA)
+                              +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -391,6 +423,14 @@ class Store:
                 db.execute("INSERT INTO workouts(user_id,date,data) VALUES(1,?,?)",(d,pack(w)))
 
     @staticmethod
+    def exercises(db, uid):
+        return EXERCISES + exercise_catalog.entries(db, uid)
+
+    @staticmethod
+    def exercise_map(db, uid):
+        return {**EX_MAP, **{row["id"]: row for row in exercise_catalog.entries(db, uid)}}
+
+    @staticmethod
     def records(db,uid,kind,first=None,last=None):
         table = {"meals":"meals","workouts":"workouts","metrics":"body_metrics"}[kind]
         bounds = [(sym,v) for sym,v in ((">=",first),("<=",last)) if v]
@@ -399,6 +439,7 @@ class Store:
         if bounds and first and last and first>last:
             raise ValueError("开始日期不能晚于结束日期。")
         if kind == "workouts":
+            catalog = Store.exercise_map(db, uid)
             rows = db.execute(
                 "SELECT w.*, m.session_id, m.position, m.phase_override FROM (SELECT * FROM workouts"
                 + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id ORDER BY w.date,w.id", params,
@@ -460,7 +501,7 @@ class Store:
                     v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],working)
                     if v.get("perSide"):
                         v["volume"] *= 2
-                    if EX_MAP[v["exerciseId"]]["kind"] != "力量":
+                    if catalog[v["exerciseId"]]["kind"] != "力量":
                         v["e1rm"] = None
                 out.append(v)
         return out
@@ -483,7 +524,7 @@ class Store:
                        volume=round(sum(w["volume"] for w in today_work),2),
                        weightChange=round(weights[-1]-weights[0],2) if len(weights)>1 else None)
         return dict(mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
-                    profile=profile,foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=EXERCISES,meals=meals,workouts=workouts,metrics=metrics,
+                    profile=profile,foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=self.exercises(db,uid),meals=meals,workouts=workouts,metrics=metrics,
                     goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],
                     mealPhotos=mealmedia.list_images(db,uid),mealPhotoConsent=mealmedia.consent(db,uid),
                     summary=summary,coach=evaluate(profile,summary,metrics,today_work,selected),
@@ -542,7 +583,8 @@ class Store:
                 if old:
                     rec=old["id"]
             previous=json.loads(old["data"]) if old else {}
-            v=(prepare_metric if kind=="metrics" else prepare_workout)(data,previous)
+            v = (prepare_metric(data, previous) if kind=="metrics" else
+                 prepare_workout(data, previous, catalog=self.exercise_map(db,uid)))
             if old and kind == 'metrics':
                 for key in device_data.UNITS:
                     if previous.get(key) != v.get(key) or old['date'] != v['date']:

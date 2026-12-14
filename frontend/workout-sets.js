@@ -47,6 +47,7 @@
         <button type="button" class="fx-iconbtn" data-set-more aria-expanded="${details}" aria-label="${label('更多设置')}" title="更多设置">${icon('chevron', 14)}</button>
         <button type="button" class="fx-iconbtn" data-set-remove aria-label="${label('删除')}" title="删除此组"${allowRemove ? '' : ' disabled'}><span aria-hidden="true">×</span></button>
       </div>
+      ${row.targets||row.setRole?`<p class="fx-note" data-set-target>${escape([row.setRole?window.ByTimeTrainingImport.phaseLabel(row):'原定',window.ByTimeTrainingImport.targetLabel(row)].filter(Boolean).join(' · '))}</p>`:''}
       <div class="workout-set-extra" data-set-extra${details ? '' : ' hidden'}>
         <div class="fx-fieldgrid">
           ${field('计量方式', `<select name="measure" data-set-field="measure" aria-label="${label('计量方式')}">${choices(measureNames, measure)}</select>`)}
@@ -177,6 +178,12 @@
     dateInput.addEventListener('change', () => load(Boolean(old)));
     form.elements.exerciseId?.addEventListener('change', event => {
       exerciseId = Number(event.target.value);
+      if (exerciseId !== old?.exerciseId) {
+        for (const row of rows) {
+          delete row.targets;
+          delete row.setRole;
+        }
+      }
       form.querySelector('[data-set-motion]').innerHTML = picture(ctx.state.exercises.find(action => action.id === exerciseId));
       load(true);
     });
@@ -246,6 +253,10 @@
         for (const key of Object.keys(numbers)) details[key] = row[key] == null || row[key] === '' ? null : Number(row[key]);
         details.reps = measure === 'reps' ? details.reps ?? 1 : 1;
         details.weight ??= 0;
+        if (!old || old.exerciseId === exerciseId) {
+          if (row.targets) details.targets = row.targets;
+          if (row.setRole && (!phaseOverride || phaseOverride === 'work')) details.setRole = row.setRole;
+        }
         return details;
       })};
       if (old?.id != null) payload.editId = old.id;

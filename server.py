@@ -19,7 +19,7 @@ from backend import body_heatmap
 from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
-from backend.store import Store, Missing, FOODS, DISH_REFERENCES, EXERCISES, day
+from backend.store import Store, Missing, FOODS, DISH_REFERENCES, day
 from backend import daily_tasks, local_agenda, companion, meal_preview, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
@@ -438,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit()
                     self.json_out(200,training_plan_model.generate(model_plan["_connection"],data,model_plan));return
                 if method=="POST" and route=="workout-import/preview":
-                    self.json_out(200,workout_import.parse_preview(data.get("text"),data.get("kind"),EXERCISES));return
+                    self.json_out(200,workout_import.parse_preview(data.get("text"),data.get("kind"),self.store.exercises(db,uid)));return
                 if method=="POST" and route=="workout-import/apply":
                     db.execute("BEGIN IMMEDIATE")
                     output=workout_import.apply_batch(db,uid,data,self.store,day)

@@ -19,8 +19,9 @@
     else if(training){
       if(w){
         heading=esc(w.name);
-        const quantity=w.measure==='activity'?'活动度':w.measure==='seconds'?`${w.durationSeconds} 秒`:`${w.reps} 次`;
-        detail=[w.weight?`${w.weight} 公斤`:'',quantity+(w.perSide?'／侧':''),`已完成 ${a.completed} / ${a.total} 组`].filter(Boolean).join(' · ');
+        const quantity=w.measure==='activity'?(w.distanceMeters?w.distanceMeters+' 米':w.phase==='mobility'?'活动度':'活动'):w.measure==='seconds'?`${w.durationSeconds} 秒`:`${w.reps} 次`;
+        const phase=w.phase==='warmup'||w.setRole?window.ByTimeTrainingImport.phaseLabel(w):'';
+        detail=[phase,w.weight?`${w.weight} 公斤`:'',quantity+(w.perSide?'／侧':''),`已完成 ${a.completed} / ${a.total} 组`].filter(Boolean).join(' · ');
         action=window.ByTimeFocus?(a.completed||task.status==='active'?'继续训练':'开始训练'):'查看训练';
         art=window.ByTimeExerciseMotion.player(w);
         extra=`<div class="task-progress" aria-hidden="true"><i style="width:${a.completed*100/a.total}%"></i></div>`;

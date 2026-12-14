@@ -13,7 +13,8 @@
     '<button type="button" class="fx-btn fx-' + variant + '" ' + selector + '>' + text + '</button>';
 
   function prescription(row) {
-    return line([unit(row.sets, '组'), row.durationSeconds == null ? unit(row.reps, '次／组') : unit(row.durationSeconds, '秒／组'),
+    return line([unit(row.sets, '组'), unit(row.distanceMeters, '米／组'),
+      row.durationSeconds!=null?unit(row.durationSeconds, '秒／组'):row.measure==='activity'?'':unit(row.reps, '次／组'),
       row.durationSeconds == null && row.weight>0 ? unit(row.weight, '公斤') : null,
       row.sets>1&&row.rest?'休 '+unit(row.rest,'秒'):null]);
   }
@@ -73,16 +74,53 @@
 
   function option(row) {
     const facts = [];
-    if (row.planned) facts.push(['原定', prescription(row.planned)]);
+    if (row.planned) facts.push(['原定', line([prescription(row.planned), window.ByTimeTrainingImport.targetLabel(row)])]);
+    const stage=row.planned&&(row.setRole||row.planned.phase==='warmup')?
+      window.ByTimeTrainingImport.phaseLabel({...row.planned,setRole:row.setRole}):'';
     if (row.actual) facts.push(['上次', dayShort(row.actual.date) + ' · ' + prescription(row.actual)]);
     const choices = row.canApply ? '<label class="nt-choice"><input type="checkbox" value="' + escape(row.key)
       + '" aria-label="选用' + escape(row.name) + '建议" data-next-training-choose> 选用</label>' : '<span class="nt-unchanged">沿用已安排</span>';
-    return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(row)+'<div class="nt-option-main"><h4>' + escape(row.name)
+    return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(row)+'<div class="nt-option-main"><h4>' + escape(line([row.name,stage]))
       + '</h4><p class="nt-prescription">' + escape(prescription({...row.proposal,rest:null})+' · 休 '+unit(row.restSeconds,'秒')) + '</p></div>' + choices + '</div>'
       + (facts.length || row.reasons.length ? '<details class="nt-option-detail"><summary>依据与上次记录</summary>'
         + (facts.length ? '<dl class="nt-comparison">' + facts.map(([title, value]) => '<div><dt>' + title + '</dt><dd>'
           + escape(value) + '</dd></div>').join('') + '</dl>' : '')
         + (row.reasons.length ? '<p class="fx-note">' + escape(row.reasons.join(' ')) + '</p>' : '') + '</details>' : '') + '</li>';
+  }
+
+  // Preserve each group as one movement in the read-only calendar preview.
+  // Adjustable proposals keep individual checkboxes and server-issued identifiers.
+  function calendarGroup(group) {
+    const first=group[0], entries=[];
+    for(const row of group){
+      const item={...row.proposal,setRole:row.setRole,targets:row.targets};
+      const key=JSON.stringify(item);
+      if(entries.at(-1)?.key===key)entries.at(-1).item.sets+=item.sets;
+      else entries.push({key,item});
+    }
+    const phases=['warmup','work','mobility'].map(phase=>{
+      const count=group.reduce((sum,r)=>sum+((r.proposal.phase||'work')===phase?r.proposal.sets:0),0);
+      return count?window.ByTimeTrainingImport.phaseLabel({phase})+' '+count+' 组':'';
+    });
+    const details=entries.map(({item})=>'<p class="nt-prescription">'+escape(line([
+      window.ByTimeTrainingImport.phaseLabel(item),window.ByTimeTrainingImport.rowDescription(item,'plan')]))+'</p>').join('');
+    const past=first.actual||group.find(row=>row.actual)?.actual;
+    return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(first)
+      +'<div class="nt-option-main"><h4>'+escape(first.name)+'</h4><p class="nt-prescription">'+escape(line(phases))+'</p></div>'
+      +'<span class="nt-unchanged">沿用已安排</span></div><details class="nt-option-detail"><summary>查看组次和目标</summary>'
+      +details+(past?'<p class="fx-note">上次 · '+escape(dayShort(past.date)+' · '+prescription(past))+'</p>':'')
+      +'<p class="fx-note">'+escape([...new Set(group.flatMap(r=>r.reasons))].join(' '))+'</p></details></li>';
+  }
+
+  function optionList(items) {
+    const groups=[];
+    for(const item of items){
+      const previous=groups.at(-1)?.at(-1);
+      if(item.setGroup!=null&&previous?.setGroup===item.setGroup&&previous.exerciseId===item.exerciseId&&
+         !item.canApply&&!previous.canApply)groups.at(-1).push(item);
+      else groups.push([item]);
+    }
+    return groups.map(group=>group.length>1?calendarGroup(group):option(group[0])).join('');
   }
 
   function conditions(options) {
@@ -117,7 +155,7 @@
     return `<section class="nt-result"><header class="nt-session"><div><h3 class="nt-session-title">${escape(parts||'训练安排')}</h3>
       <p class="fx-note nt-session-meta">${escape(line([dayShort(draft.date),estimate,available?'待选草案':'日历计划']))}</p></div>
       ${button(window.btIcon('adjust',16)+'调整','data-nt-adjust')}</header>${risk}
-      ${draft.items.length?'<ul class="nt-options">'+draft.items.map(option).join('')+'</ul>':'<p class="fx-note">当前条件下没有可安排的动作。</p>'+button('检查训练设置','data-action="training-planner"')}
+      ${draft.items.length?'<ul class="nt-options">'+optionList(draft.items)+'</ul>':'<p class="fx-note">当前条件下没有可安排的动作。</p>'+button('检查训练设置','data-action="training-planner"')}
       <footer class="nt-actions">${available?button('保存所选计划','data-next-training-apply disabled',start?'secondary':'primary'):''}${start}</footer>
       <details class="nt-more"><summary data-nt-info>${window.btIcon('info',16)} 推荐依据与恢复记录</summary>
       <p class="fx-note">${escape(reasons)}</p>${window.ByTimeTrainingPlanner.methodCard(draft.method||draft.methodReference)}${evidence(draft.readiness,draft.context)}</details></section>`;
