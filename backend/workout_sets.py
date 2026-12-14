@@ -287,3 +287,86 @@ def save(store, db, uid, data):
         store.write(db, uid, "workouts", "DELETE", ident, {})
     db.execute("INSERT INTO workout_set_writes VALUES (?,?,?,?)", (uid, request_id, signature, json.dumps(ids)))
     return {"ok": True, "ids": ids, "alreadySaved": False}
+
+
+def revision(db, uid, workouts):
+    # Include the edit sequence to reject an old tab even after complete + undo.
+    sequence = db.execute("SELECT max(id) FROM edits WHERE user_id=? AND kind='workouts'", (uid,)).fetchone()[0]
+    return _digest([uid, sequence, workouts])
+
+
+def _split_legacy(store, db, uid, workout):
+    """Preserve the original row id and group order when one set diverges."""
+    group = db.execute('INSERT INTO workout_set_sessions(user_id) VALUES (?)', (uid,)).lastrowid
+    for i, row in enumerate(_expanded([workout], source='record', kind='record'), 1):
+        ident = row.pop('id', None)
+        row.pop('hasVideoTiming', None)
+        row.update(date=workout['date'], exerciseId=workout['exerciseId'], sets=1,
+                   completedSets=int(row['done']), phase=workout.get('phase', 'work'))
+        written = store.write(db, uid, 'workouts', 'PUT' if ident else 'POST', ident, row)['id']
+        db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)', (written, group, i, row['phase']))
+    return group
+
+
+def step(store, db, uid, data):
+    """An immediate transaction covers the receipt, revision check and actual set."""
+    from .store import day, EX_MAP
+    action, ident, key = data.get('action'), data.get('id'), data.get('requestId')
+    fields = {'complete': {'weight','reps','durationSeconds'}, 'undo': set(), 'replace': {'exerciseId'}}
+    if (not isinstance(action, str) or action not in fields or type(ident) is not int or
+            set(data) - {'action','id','requestId','date','revision'} - fields[action] or
+            not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', key)):
+        raise ValueError('请重新读取本组训练。')
+    selected = day(data.get('date'))
+    if selected > date.today().isoformat():
+        raise ValueError('不能在未来日期记录实际训练。')
+    signature = _digest(['step', data])
+    prior = db.execute('SELECT signature,record_ids FROM workout_set_writes WHERE user_id=? AND request_key=?',
+                       (uid, key)).fetchone()
+    if prior:
+        if prior[0] != signature:
+            raise StaleWorkout('操作编号已使用，请刷新训练。')
+        return dict(ok=True, id=json.loads(prior[1])[0], alreadySaved=True)
+    workouts = store.records(db, uid, 'workouts')
+    if data.get('revision') != revision(db, uid, workouts):
+        raise StaleWorkout('训练已变更，请重新读取后继续。')
+    row = next((w for w in workouts if w['id'] == ident and w['date'] == selected), None)
+    if not row or row.get('failed') or (action == 'undo' and not row['completedSets']) or (
+            action != 'undo' and row['completedSets'] >= row['sets']):
+        raise ValueError('这组训练当前无法执行该操作。')
+    changes = {k: data[k] for k in fields[action] if k in data}
+    if action == 'replace':
+        replacement = data.get('exerciseId')
+        if type(replacement) is not int or replacement not in EX_MAP or replacement == row['exerciseId']:
+            raise ValueError('请选择其他动作。')
+    if action == 'complete':
+        measure = row.get('measure', 'reps')
+        if (('reps' in changes and measure != 'reps') or ('durationSeconds' in changes and measure != 'seconds')
+                or any(type(v) not in (int, float) for v in changes.values())):
+            raise ValueError('请核对训练计量方式和数值。')
+    group = row.get('setGroup')
+    if row['sets'] > 1 and ((action == 'complete' and any(row.get(k) != v for k,v in changes.items()))
+                            or (action == 'replace' and row['completedSets'])):
+        group = _split_legacy(store, db, uid, row)
+        workouts = store.records(db, uid, 'workouts', selected, selected)
+        row = next(w for w in workouts if w.get('setGroup') == group and not w['done'])
+        ident = row['id']
+    if action == 'replace':
+        pending = [row] if group is None else sorted(
+            [w for w in workouts if w.get('setGroup') == group and w['date'] == selected
+             and not w['done'] and not w.get('failed')], key=lambda w:w['setIndex'])
+        new_group = db.execute('INSERT INTO workout_set_sessions(user_id) VALUES (?)', (uid,)).lastrowid if group else None
+        for index, item in enumerate(pending, 1):
+            # Never transfer load, subjective feedback or timing to a different exercise.
+            store.write(db, uid, 'workouts', 'PUT', item['id'], dict(exerciseId=replacement, weight=0,
+                        notes='', pain='', effort=None, reserve=None, fatigue=None, perSide=False,
+                        distanceMeters=None, minutes=None, videoTiming=None))
+            if new_group:
+                db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)',
+                           (item['id'], new_group, index, item.get('phaseOverride')))
+    else:
+        changes['completedSets'] = row['completedSets'] + (1 if action == 'complete' else -1)
+        store.write(db, uid, 'workouts', 'PUT', ident, changes)
+    db.execute("UPDATE daily_tasks SET status=NULL WHERE user_id=? AND date=? AND task='training'", (uid,selected))
+    db.execute('INSERT INTO workout_set_writes VALUES(?,?,?,?)', (uid,key,signature,json.dumps([ident])))
+    return dict(ok=True, id=ident, alreadySaved=False)

@@ -42,7 +42,7 @@
       if (Object.hasOwn(labels, row.kind)) add(row.date, [[labels[row.kind], row.value, '级']]);
     }
     const dates = [...byDay.keys()].sort().reverse();
-    const warnings = readiness.reasons.map(reason => '<li>' + escape(reason) + '</li>').join('');
+    const warnings = readiness.status==='cautious'?'':readiness.reasons.map(reason => '<li>' + escape(reason) + '</li>').join('');
     const headline = readiness.status === 'cautious' ? '近期恢复需留意' :
       readiness.status === 'unknown' ? '恢复记录不足' : '按现有记录安排';
     const summary = [
@@ -77,9 +77,9 @@
     if (row.actual) facts.push(['上次', dayShort(row.actual.date) + ' · ' + prescription(row.actual)]);
     const choices = row.canApply ? '<label class="nt-choice"><input type="checkbox" value="' + escape(row.key)
       + '" aria-label="选用' + escape(row.name) + '建议" data-next-training-choose> 选用</label>' : '<span class="nt-unchanged">沿用已安排</span>';
-    return '<li data-next-training-item><div class="nt-item-head"><div class="nt-option-main"><h4>' + escape(row.name)
-      + '</h4><p class="nt-prescription">' + escape(prescription(row.proposal)) + '</p></div>' + choices + '</div>'
-      + (facts.length || row.reasons.length ? '<details class="nt-option-detail"><summary>安排依据</summary>'
+    return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(row)+'<div class="nt-option-main"><h4>' + escape(row.name)
+      + '</h4><p class="nt-prescription">' + escape(prescription({...row.proposal,rest:null})+' · 休 '+unit(row.restSeconds,'秒')) + '</p></div>' + choices + '</div>'
+      + (facts.length || row.reasons.length ? '<details class="nt-option-detail"><summary>依据与上次记录</summary>'
         + (facts.length ? '<dl class="nt-comparison">' + facts.map(([title, value]) => '<div><dt>' + title + '</dt><dd>'
           + escape(value) + '</dd></div>').join('') + '</dl>' : '')
         + (row.reasons.length ? '<p class="fx-note">' + escape(row.reasons.join(' ')) + '</p>' : '') + '</details>' : '') + '</li>';
@@ -88,18 +88,19 @@
   function conditions(options) {
     const parts = options.map(({id, name}) => '<label><input type="checkbox" name="part" value="' + escape(id)
       + '"><span>' + escape(name) + '</span></label>').join('');
-    return '<section class="nt-today"><div class="nt-section-head"><h3>这次想怎么练</h3><span>选填</span></div>'
+    return '<section class="nt-today"><div class="nt-section-head"><h3>训练条件</h3><span>选填</span></div>'
       + '<form class="nt-form" data-next-training-form novalidate>'
       + '<div class="fx-tabs nt-mode" role="group" aria-label="输入方式">'
       + '<button type="button" class="is-selected" aria-pressed="true" data-next-training-mode="form">快捷填写</button>'
       + '<button type="button" aria-pressed="false" data-next-training-mode="text">文字描述</button></div>'
-      + '<div class="nt-inputs" data-nt-inputs="form"><fieldset class="nt-parts"><legend>想练的部位</legend>'
+      + '<div class="nt-inputs" data-nt-inputs="form"><fieldset class="nt-parts"><legend>目标部位</legend>'
       + '<div>' + parts + '</div></fieldset>'
       + '<div class="nt-numbers"><label class="fx-field"><span>疲劳程度（1 至 10）</span>'
       + '<input type="number" name="fatigue" inputmode="numeric" min="1" max="10" step="1" placeholder="按近期记录"></label>'
       + '<label class="fx-field"><span>可用时间（分钟）</span>'
-      + '<input type="number" name="minutes" inputmode="numeric" min="5" max="180" step="1" placeholder="不限"></label></div></div>'
-      + '<div class="nt-inputs" data-nt-inputs="text" hidden><label class="fx-field"><span>今天准备怎么练</span>'
+      + '<input type="number" name="minutes" inputmode="numeric" min="5" max="180" step="1" placeholder="不限"></label></div>'
+      + '<div class="nt-shortcuts">'+[['minutes',[30,45,60],'分钟'],['fatigue',[3,5,8],'级']].map(([k,values,unit])=>'<div>'+values.map(v=>button(v+unit,`data-set-condition="${k}" value="${v}"`)).join('')+'</div>').join('')+'</div></div>'
+      + '<div class="nt-inputs" data-nt-inputs="text" hidden><label class="fx-field"><span>训练要求</span>'
       + '<textarea name="description" rows="3" maxlength="300" placeholder="例如：今天练胸和背，疲劳 4 分，有 40 分钟"></textarea></label></div>'
       + '<p class="nt-form-note fx-note" data-next-training-message role="status" tabindex="-1"></p><div class="nt-actions">'
       + '<button type="button" class="fx-btn fx-secondary" data-next-training-parse hidden>识别并填入</button>'
@@ -107,18 +108,19 @@
   }
 
   function resultMarkup(draft, available) {
-    const schedule = draft.scheduleNote?.replace(/\d{4}-\d{2}-\d{2}/g, dayShort);
-    const estimate = draft.estimatedMinutes == null ? '' : '<span>预计 ' + unit(draft.estimatedMinutes, '分钟') + '</span>';
-    return '<section class="nt-result"><header class="nt-session"><h3 class="nt-session-title">'
-      + escape(dayLabel(draft.date)) + '的训练草案</h3>' + (estimate || schedule ? '<p class="fx-note nt-session-meta">'
-        + (schedule ? '<span>' + escape(estimate ? schedule.replace(/。$/, '') : schedule) + '</span>' : '')
-        + estimate + '</p>' : '') + '</header>'
-      + window.ByTimeTrainingPlanner.methodCard(draft.method)
-      + (draft.sessionReasons?.length ? '<ul class="nt-reasons">' + draft.sessionReasons.map(reason => '<li>' + escape(reason) + '</li>').join('') + '</ul>' : '')
-      + (draft.items.length ? '<ul class="nt-options">' + draft.items.map(option).join('') + '</ul>'
-        : '<p class="fx-note">当前条件下没有可安排的动作。</p>' + button('检查训练设置', 'data-action="training-planner"'))
-      + (available ? '<footer class="nt-actions">' + button('保存选中的训练安排', 'data-next-training-apply disabled', 'primary') + '</footer>' : '')
-      + '</section>';
+    const parts = [...new Set(draft.items.map(row=>row.parts?.[0]).filter(Boolean))].join(' · ');
+    const estimate = draft.estimatedMinutes == null ? '' : '约 '+unit(draft.estimatedMinutes,'分钟');
+    const risk = draft.readiness.status==='cautious' ? '<p class="nt-warning">'+escape(draft.readiness.reasons.join(' '))+'</p>' : '';
+    const reasons = [draft.scheduleNote,...draft.sessionReasons].filter(Boolean).join(' ').replace(/\d{4}-\d{2}-\d{2}/g,dayShort);
+    const custom = draft.preferences.parts.length || draft.preferences.minutes || draft.preferences.fatigue;
+    const start = draft.canStart ? button((draft.inProgress?'继续训练':'开始训练')+(custom||available?' · 已保存计划':''),'data-nt-start','primary') : '';
+    return `<section class="nt-result"><header class="nt-session"><div><h3 class="nt-session-title">${escape(parts||'训练安排')}</h3>
+      <p class="fx-note nt-session-meta">${escape(line([dayShort(draft.date),estimate,available?'待选草案':'日历计划']))}</p></div>
+      ${button(window.btIcon('adjust',16)+'调整','data-nt-adjust')}</header>${risk}
+      ${draft.items.length?'<ul class="nt-options">'+draft.items.map(option).join('')+'</ul>':'<p class="fx-note">当前条件下没有可安排的动作。</p>'+button('检查训练设置','data-action="training-planner"')}
+      <footer class="nt-actions">${available?button('保存所选计划','data-next-training-apply disabled',start?'secondary':'primary'):''}${start}</footer>
+      <details class="nt-more"><summary data-nt-info>${window.btIcon('info',16)} 推荐依据与恢复记录</summary>
+      <p class="fx-note">${escape(reasons)}</p>${window.ByTimeTrainingPlanner.methodCard(draft.method||draft.methodReference)}${evidence(draft.readiness,draft.context)}</details></section>`;
   }
 
   async function open(ctx) {
@@ -128,8 +130,8 @@
     const post = (path, body) => ctx.api('next-training/' + path, {method:'POST', body:JSON.stringify(body)});
 
     function display(data) {
-      host.innerHTML = '<div data-next-training-ready>' + evidence(data.readiness, data.context) + conditions(data.partOptions)
-        + '<div data-next-training-result></div></div>';
+      host.innerHTML = '<div data-next-training-ready><div data-next-training-result></div>'
+        + '<details class="nt-settings"><summary>时长、疲劳与部位</summary>'+conditions(data.partOptions)+'</details></div>';
       const form = host.querySelector('[data-next-training-form]');
       const result = host.querySelector('[data-next-training-result]');
       const notice = form.querySelector('[data-next-training-message]');
@@ -138,6 +140,7 @@
       const parts = [...form.querySelectorAll('[name="part"]')];
       const {fatigue, minutes, description} = form.elements;
       const tabs = [...form.querySelectorAll('[data-next-training-mode]')];
+      if(data.preferences.minutes)minutes.value=data.preferences.minutes;
       let inputMode = 'form';
       let busy = false;
 
@@ -161,6 +164,11 @@
 
       function showDraft(draft) {
         result.innerHTML = resultMarkup(draft, draft.items.some(row => row.canApply));
+        const start=result.querySelector('[data-nt-start]');
+        if(start)start.onclick=()=>{if(!busy)window.ByTimeFocus.open(ctx)};
+        const settings=host.querySelector('.nt-settings');
+        settings.open=false;
+        result.querySelector('[data-nt-adjust]').onclick=()=>{settings.open=true;settings.querySelector('summary').focus();settings.scrollIntoView({block:'start'})};
         const apply = result.querySelector('[data-next-training-apply]');
         if (!apply) return;
         const choices = [...result.querySelectorAll('[data-next-training-choose]')];
@@ -190,6 +198,10 @@
       }
 
       for (const tab of tabs) tab.onclick = () => switchMode(tab.dataset.nextTrainingMode);
+      for(const shortcut of form.querySelectorAll('[data-set-condition]'))shortcut.onclick=()=>{
+        const field=form.elements[shortcut.dataset.setCondition];field.value=shortcut.value;
+        field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();
+      };
       form.oninput = () => {
         result.replaceChildren();
         notice.textContent = '';
@@ -261,7 +273,9 @@
       modal.error('');
       host.textContent = '正在读取近期记录…';
       try {
-        const data = await ctx.api('next-training');
+        const schedule=ctx.state.schedule;
+        const data = schedule?.defaultDuration||schedule?.customDuration&&ctx.state.agenda.exercise
+          ?await post('preview',{preferences:{minutes:schedule.minutes}}):await ctx.api('next-training');
         if (host.isConnected) display(data);
       } catch (error) {
         if (host.isConnected) {

@@ -24,6 +24,20 @@ class NextMealTests(unittest.TestCase):
             self.db, uid, when, self.store.records(self.db, uid, "meals", first=when, last=when),
         )
 
+    def test_exclude_possible_or_known_allergens_and_keep_it_local(self):
+        labels = self.suggest()['allergenOptions']
+        self.assertIn('蛋类', labels)
+        next_meal.save_preferences(self.db,2,{'allergens':['蛋类','大豆']})
+        next_meal.save_preferences(self.db,2,{'budget':20})
+        results = self.suggest()
+        self.assertEqual(results['preferences']['allergens'],['蛋类','大豆'])
+        for item in results['suggestions']:
+            info = item['allergen_info']
+            self.assertFalse({'蛋类','大豆'}.intersection(info['contains']+info['possible']))
+        self.assertEqual(self.suggest(uid=1)['preferences']['allergens'],[])
+        with self.assertRaises(ValueError):
+            next_meal.save_preferences(self.db,2,{'allergens':['不存在']})
+
     def test_macro_snapshots_respect_effective_day_and_legacy_unknown(self):
         self.assertEqual(self.suggest(when=self.yesterday)["status"], "target_missing")
         self.store.write(self.db, 2, "profile", "PUT", None, {

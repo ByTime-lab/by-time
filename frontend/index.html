@@ -52,6 +52,11 @@
   <script defer src="/next-training.js"></script>
   <script defer src="/companion-art.js"></script>
   <script defer src="/companion.js"></script>
+  <link rel="stylesheet" href="/local-agenda.css">
+  <script defer src="/local-agenda.js"></script>
+  <link rel="stylesheet" href="/focus.css">
+  <script defer src="/focus.js"></script>
+  <script defer src="/daily-tasks.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -59,7 +64,7 @@
   <aside class="rail" aria-label="工作台侧栏">
     <a class="brand" href="#home" aria-label="步时首页"><img src="/brand.svg" width="41" height="41" alt=""><span><strong>步时</strong><small>运动与营养</small></span></a>
     <div class="rail-inner">
-      <p class="rail-label">个人工作台</p>
+
       <nav id="desktop-nav" aria-label="主导航"></nav>
       <div class="rail-bottom">
         <button class="theme-action" data-action="theme" type="button"></button>
@@ -70,7 +75,7 @@
   <div class="workspace">
     <header class="topline"><div class="crumb"><span class="crumb-symbol" aria-hidden="true"></span>个人工作台<span class="crumb-sep">/</span><strong id="crumb-name">首页</strong></div><div class="top-right"><div class="workspace-switch" role="group" aria-label="工作台模式"><button type="button" data-view-mode="record" aria-pressed="true">记录模式</button><button type="button" data-view-mode="goal" aria-pressed="false">目标模式</button></div><span class="local-status"><i></i>本地保存</span><button class="mobile-theme icon-button" data-action="theme" aria-label="切换主题" type="button"></button></div></header>
     <main id="content" tabindex="-1"><p class="loading" role="status">正在读取本地记录…</p></main>
-    <footer class="page-footer"><span><span class="foot-mark" aria-hidden="true"></span>步时 · 运动与营养</span><span>记录每一次进步</span></footer>
+    <footer class="page-footer"><span><span class="foot-mark" aria-hidden="true"></span>步时 · 运动与营养</span></footer>
   </div>
   <nav class="bottom-nav" id="mobile-nav" aria-label="底部导航"></nav>
   <div id="shell-toast" role="status" aria-live="polite"></div>

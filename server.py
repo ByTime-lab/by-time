@@ -20,7 +20,7 @@ from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, DISH_REFERENCES, EXERCISES, day
-from backend import companion, meal_preview, recipe_text
+from backend import daily_tasks, local_agenda, companion, meal_preview, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
@@ -282,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
+                if route.split("/")[0] in ("schedule","devices","reminders"):
+                    data = self.data(2*1024*1024) if method != "GET" else {}
+                    self.json_out(200,local_agenda.dispatch(self.store,db,uid,selected,method,route,data));return
                 if route=="fitness-photos" or route.startswith("fitness-photos/"):
                     self.fitness_photo_request(db,uid,method,route,q,selected,raw_host);return
                 from backend import modelservice
@@ -289,6 +292,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route == "workout-step" and method == "POST":
+                    data = self.data()
+                    db.execute("BEGIN IMMEDIATE")
+                    result = workout_sets.step(self.store, db, uid, data)
+                    db.commit();self.json_out(200,result);return
                 if route=="workout-sets":
                     if method=="GET":
                         exercise=q.get("exerciseId","")
@@ -344,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,{"appearance":current["appearance"]});return
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
-                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern")));return
+                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern"),q.get("slot")));return
                     if route=="next-training":
                         self.json_out(200,next_training.preview(self.store.state(db,uid,selected),selected));return
                     if route=="training-planner":
@@ -367,6 +375,8 @@ class Handler(BaseHTTPRequestHandler):
                     state=self.store.state(db,uid,selected)
                     if route == "state":
                         state["companion"] = companion.summarize(state)
+                        local_agenda.attach(db,uid,state)
+                        state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
                     if route=="report":
                         from backend.reports import build_report
                         self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return
@@ -388,6 +398,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200, state["coach"] if route=="coach" else weekly(state) if route=="weekly" else state)
                     return
                 data=self.data()
+                if method == "PUT" and route == "daily-task":
+                    db.execute("BEGIN IMMEDIATE")
+                    result = daily_tasks.update(db,uid,selected,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="meals/preview":
                     self.json_out(200,meal_preview.estimate(data));return
                 if method=="POST" and route=="recipes/parse":

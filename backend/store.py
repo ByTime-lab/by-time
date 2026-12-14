@@ -12,7 +12,7 @@ from .dish_reference import dish_name_key, load_dish_references
 from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingredient_weights, meal_totals,
                        number, training_stats)
 from .planning import GOALS
-from . import fitnessmedia
+from . import daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal
 from . import mealmedia
 from . import next_meal
@@ -61,7 +61,10 @@ TRAIN_NUMS = {"sets":("组数",1,100,True),"reps":("次数",1,500,True),"weight"
 METRIC_NUMS = {"weight":("体重",20,450,False),"sleep":("睡眠时长",0,24,False),
     "fatigue":("主观疲劳",1,10,True),"bodyFat":("体脂率",1,75,False),"waist":("腰围",30,300,False),
     "soreness":("肌肉酸痛",1,10,True),"motivation":("训练意愿",1,10,True),"pulse":("静息心率",20,240,True),
-    "sleepQuality":("睡眠质量",1,10,True)}
+    "sleepQuality":("睡眠质量",1,10,True), "respiratoryRate":("呼吸频率",1,100,False),
+    "hrv":("心率变异性",0,2000,False), "steps":("日常步数",0,300000,True),
+    "activeEnergy":("活动能量",0,30000,False), "activeMinutes":("运动时长",0,1440,False),
+    "completedWorkouts":("已完成运动",0,100,True)}
 
 
 class Missing(ValueError):
@@ -321,7 +324,8 @@ class Store:
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
-                              +next_meal.SCHEMA+workout_sets.SCHEMA)
+                              +next_meal.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
+                              +schedule.SCHEMA+reminders.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -539,6 +543,11 @@ class Store:
                     rec=old["id"]
             previous=json.loads(old["data"]) if old else {}
             v=(prepare_metric if kind=="metrics" else prepare_workout)(data,previous)
+            if old and kind == 'metrics':
+                for key in device_data.UNITS:
+                    if previous.get(key) != v.get(key) or old['date'] != v['date']:
+                        db.execute('DELETE FROM device_readings WHERE user_id=? AND metric_id=? AND field=?',
+                                   (uid,rec,key))
             try:
                 if old:
                     db.execute(f"UPDATE {table} SET date=?,data=? WHERE id=?",(v["date"],pack(v),rec))

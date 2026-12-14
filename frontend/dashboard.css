@@ -1,99 +1,83 @@
-.daily-head,.daily-head .dash-intro{display:flex;align-items:center;gap:16px}
-.daily-head{justify-content:space-between;padding:20px 0}
-.daily-head .dash-intro,.daily-head .journal-tools{padding:0;margin:0;border:0}
-.daily-head .dash-intro p:empty{display:none}
-.daily-head h1{font-size:clamp(24px,2.4vw,34px)}
-.daily-head .date-badge{white-space:nowrap;font-size:12px}
-.daily-focus{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(212px,.62fr);gap:12px}
-.daily-focus .dash-row,.daily-focus .coach-loop{display:contents}
-.daily-focus .step-card{grid-area:1/3/3/4}
-.daily-focus .coach-loop-card{min-height:64px;padding:10px 16px}
-.daily-focus .coach-loop-icon{height:34px;width:34px}
-.daily-focus .coach-loop-copy strong{font-size:15px}
-.daily-focus .coach-loop-copy small{margin-top:3px}
-.daily-focus .coach-loop-card:hover .coach-loop-arrow{transform:translateX(2px)}
-.daily-focus .entry-card{padding:17px 18px}
-.daily-focus .meter{height:133px;margin:9px auto 12px}
-.daily-focus .meter-number{font-size:clamp(36px,3.15vw,45px)}
+.daily-head,.daily-head .dash-intro,.task-line,.task-line>span,.task-actions,.task-goal,.task-primary,.day-list header,.daily-edit-actions{display:flex;align-items:center;gap:12px}
+.daily-head{padding:20px 0 16px}
+.daily-head .dash-intro{padding:0;width:100%}
+.daily-head .date-badge{white-space:nowrap}
+.task-layout,.daily-focus,.daily-tools,.daily-stats{display:grid;grid-template-columns:minmax(0,1.16fr) minmax(0,1fr);gap:var(--gap);margin-bottom:var(--gap)}
+.task-lead{min-width:0;display:grid;grid-template-rows:1fr auto;gap:var(--gap)}
+.task-stage,.day-list{min-width:0;background:var(--surface);border:1px solid var(--softline);border-radius:var(--radius)}
+.task-stage{display:flex;flex-direction:column;justify-content:space-between;padding:12px clamp(20px,2vw,32px) 23px;background:linear-gradient(115deg,var(--banner),var(--surface));border-color:color-mix(in srgb,var(--lime) 15%,var(--softline))}
+.task-stage button,.day-list button,.daily-edit button{min-height:44px;border-radius:var(--control-radius);display:inline-flex;align-items:center;justify-content:center}
+.task-line,.task-center,.day-list header{justify-content:space-between}
+.task-line{font-size:13px;color:var(--lime);font-weight:500}
+.task-line>span{gap:7px;white-space:nowrap}
+.task-goal{font-size:13px;color:var(--muted);gap:5px;text-align:right;padding:0}
+.task-goal:hover,.task-secondary:hover{color:var(--lime)}
+.task-center{display:flex;gap:8px;align-items:center;margin:4px 0 13px}
+.task-center h2{font-size:clamp(26px,2.5vw,38px);font-weight:600;line-height:1.3;overflow-wrap:anywhere}
+.task-center p{margin-top:9px;font:400 15px/1.6 var(--digits);color:var(--muted);font-variant-numeric:tabular-nums}
+.task-progress{margin-top:14px;height:4px;background:var(--track);border-radius:9px;max-width:300px;overflow:hidden}
+.task-progress i{display:block;height:100%;background:var(--lime)}
+.task-center .bt-motion-player .bt-motion-icon{--exercise-motion-size:114px;background:transparent;border:0}
+.task-center .bt-motion-player svg{stroke-width:2.1}
+.task-center .bt-motion-player{margin-right:12px}
+.task-symbol{display:grid;place-items:center;color:var(--lime);width:110px;height:110px}
+.task-symbol svg{stroke-width:1.25}
+.task-actions{gap:10px;flex-wrap:wrap}
+.task-primary,.task-secondary{padding:8px 20px;font-size:14px}
+.task-primary{background:var(--lime);color:var(--lime-ink);font-weight:600;gap:7px}
+.task-primary:hover{background:var(--lime-strong)}
+.task-secondary{color:var(--text);background:var(--inset);border:1px solid var(--line);font-size:13px;padding-inline:12px}
+.day-list{padding:8px var(--pad) 12px}
+.day-list header{min-height:44px;font-size:13px;color:var(--muted)}
+.day-list header button{width:44px}
+.day-list h2{font-size:17px;color:var(--text)}
+.day-list ol{margin:0;padding:0;display:grid;list-style:none}
+.day-list li{display:grid;grid-template-columns:62px 1fr 44px;align-items:center;border-top:1px solid var(--softline);font-size:14px}
+.day-list li.selected{background:var(--olive);border-color:transparent;border-radius:9px}
+.day-list .task-select{gap:12px;justify-content:flex-start;padding:0 5px;font-size:14px}
+.task-select small{margin-left:auto;font-size:12px;color:var(--muted)}
+.task-select svg,.task-options,.task-time,.day-list li[data-status=done],.day-list li[data-status=skipped]{color:var(--muted)}
+.task-time{font:400 14px/1.4 var(--digits);font-variant-numeric:tabular-nums}
+.day-list .selected :is(button,small,svg),.day-list [data-status=active] small,.day-list button:hover{color:var(--lime)}
+.day-list [data-status=done] small:before{content:'✓ ';font-family:system-ui}
+.daily-edit{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+.daily-edit label{flex:1;min-width:123px}
+.daily-edit-actions{flex-wrap:wrap;margin:18px 0 10px}
+.daily-focus{grid-template-columns:minmax(0,1fr) minmax(0,1.16fr)}
+.daily-focus .entry-card,.daily-stats .trend-card{padding:14px var(--pad) 18px;display:flex;flex-direction:column}
+.home-view .card-title{font-size:16px;gap:8px}
+.home-view .title-icon{background:none;color:var(--muted);width:20px}
+.daily-focus .meter{height:136px;margin:6px auto 10px}
+.daily-focus .meter-number,.daily-stats .trend-value,.daily-vitals .aux-num{font-family:var(--digits);font-weight:600;letter-spacing:-.035em}
+.daily-focus .meter-number{font-size:42px}
 .daily-focus .macro-grid{gap:12px}
-.daily-focus .macro-amount{font-size:15px}
-.daily-focus .macro-amount small{font-size:11px;margin-left:1px}
-.daily-focus .macro-grid>div:nth-child(2) .bar span{background:#6ed6c6}
-.daily-focus .macro-grid>div:nth-child(3) .bar span{background:#e9b477}
-.daily-focus .work-heading h3{font-size:18px}
+.daily-focus .macro-amount{font-size:16px;font-weight:550}
+.daily-focus .macro-amount small{font-size:12px;margin-left:1px}
+.daily-focus .macro-grid>div:nth-child(2) .bar span{background:#50a99b}
+.daily-focus .macro-grid>div:nth-child(3) .bar span{background:#cd985b}
+.daily-focus .work-heading{margin:6px 0 4px}
+.daily-focus .work-heading h3{font-size:15px;color:var(--muted);font-weight:400}
 .daily-focus .work-list{gap:1px}
-.daily-focus .work-entry{min-height:36px}
-.home-view .quick-grid{grid-template-columns:repeat(4,minmax(0,1fr));margin:14px 0}
-.home-view .quick-btn{gap:8px;background:var(--surface);border-color:var(--softline);padding:12px;min-width:0}
-.home-view .quick-btn:hover{background:var(--olive);border-color:var(--line)}
-.home-view .quick-copy strong{font-size:14px}
-.home-view .quick-copy small{font-size:11px}
-.daily-stats{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px}
-.daily-stats .trend-card{display:flex;flex-direction:column}
+.daily-focus .work-entry:not(:last-child){border-bottom:1px solid var(--softline)}
 .daily-stats .chart-wrap{margin-top:auto}
 .daily-stats .trend-svg{height:100px}
-.daily-vitals{display:grid;grid-template-rows:repeat(2,1fr);gap:12px}
+.daily-vitals{display:grid;grid-template-rows:repeat(2,1fr);gap:0;background:var(--surface);border-radius:var(--radius);border:1px solid var(--softline);padding:0 var(--pad)}
 .daily-vitals .aux-row{margin:0;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.daily-vitals .aux-card{padding:12px 15px}
+.daily-vitals .aux-row:first-child{border-bottom:1px solid var(--softline)}
+.daily-vitals .aux-card{padding:14px 0;border:0;border-radius:0}
 .daily-vitals .aux-info{flex-wrap:wrap;gap:4px 10px;margin-top:8px}
-.daily-vitals .aux-num{font-size:21px}
-.daily-vitals .aux-note{font-size:11px}
-.daily-vitals .card-title{font-size:14px}
-.daily-vitals .aux-card .title-icon{height:26px;width:26px}
-@media(max-width:1270px){
-  .daily-focus .entry-card{padding:14px}
-  .daily-focus .macro-grid{gap:7px}
-  .daily-focus .macro-target{font-size:10px}
-}
-@media(max-width:1159px){
-  .daily-focus{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .daily-focus .step-card{grid-area:auto/1/auto/-1}
-  .daily-stats{grid-template-columns:1fr}
-  .daily-vitals{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto}
-  .daily-vitals .aux-card{padding:12px}
-  .daily-vitals .card-title{font-size:13px;gap:6px}
-  .daily-head .dash-intro{gap:9px}
-  .daily-head .intro-title{gap:8px}
-  .home-view .quick-btn{padding:10px;gap:6px}
-  .home-view .quick-go{display:none}
-}
-@media(max-width:740px){
-  .daily-head{display:block;padding:14px 0 10px}
-  .daily-head .dash-intro{justify-content:space-between}
-  .daily-head .journal-tools{margin-top:12px;justify-content:flex-start}
-  .daily-head .journal-tools button{flex:1;padding-inline:4px;font-size:11px}
-  .daily-vitals{grid-template-columns:1fr;gap:8px}
-  .daily-vitals .aux-row{gap:8px}
-  .daily-focus .macro-target{display:none}
-  .daily-focus .meter{height:auto;aspect-ratio:236/150}
-  .daily-focus .meter-number{font-size:clamp(28px,6.7vw,39px)}
-  .home-view .quick-copy small{display:none}
-  .home-view .quick-grid{gap:7px;margin:9px 0}
-}
-@media(max-width:600px){
-  .daily-focus,.daily-stats{gap:8px}
-  .daily-focus .entry-card{padding:11px}
-  .daily-focus .macro-amount,.daily-focus .macro-amount small{font-size:11px}
-  .daily-focus .macro-target{display:inline}
-  .daily-focus .macro-grid{gap:6px}
-  .daily-focus .work-heading h3{font-size:15px}
-  .daily-focus .coach-loop-card{min-height:50px;padding:8px;gap:6px}
-  .daily-focus .coach-loop-copy strong{font-size:14px}
-  .daily-focus .coach-loop-icon{width:24px;height:24px}
-  .daily-focus .coach-loop-icon svg{width:16px}
-  .daily-focus .coach-loop-copy small{font-size:10px;line-height:1.5}
-  .daily-focus .coach-loop-arrow{display:none}
-  .daily-focus .meter-number{font-size:clamp(22px,6vw,34px)}
-  .daily-focus .energy-difference{font-size:10px}
-  .home-view .quick-btn{padding:9px 1px;gap:5px}
-  .home-view .quick-copy strong{font-size:12px}
-  .daily-stats .chart-wrap{margin-top:8px}
-}
-@media(max-width:380px){
- .daily-focus .entry-card{padding:9px}
- .daily-focus .macro-target{display:none}
- .daily-focus .meter-number{font-size:20px}
- .daily-focus .coach-loop-copy small{display:none}
- .daily-head .journal-tools button{font-size:10px}
- .daily-vitals .aux-card{padding:9px}
-}
+.daily-vitals .aux-num{font-size:22px}
+.daily-vitals .aux-note{font-size:12px}
+.daily-vitals .card-title{font-size:14px;font-weight:500;gap:5px}
+.daily-tools{grid-template-columns:minmax(265px,.7fr) minmax(0,1.4fr);align-items:center}
+.daily-tools .step-card{display:flex;flex-direction:row;align-items:center;background:var(--surface);padding:12px;gap:8px}
+.daily-tools .step-title h2,.daily-tools .step-progress,.daily-tools .step-actions svg,.daily-tools .step-caption strong{display:none}
+.daily-tools .step-title{order:2}.daily-tools .step-face{order:0;width:66px;margin:0;flex:none}.daily-tools .step-caption{order:1}.daily-tools .step-actions{order:3;border:0;padding:0}.daily-tools .step-actions button{min-height:44px}
+.daily-tools .quick-grid,.daily-tools .journal-tools{display:flex;flex-wrap:wrap;gap:2px 10px;padding:0;margin:0;border:0}
+.daily-tools .quick-btn,.daily-tools .journal-tools button{min-height:44px;flex-direction:row;gap:6px;padding:4px;font-size:13px;background:none;border:0;color:var(--muted)}
+.daily-tools .quick-icon{background:none;color:inherit;width:20px;height:auto}.daily-tools .quick-icon svg{width:17px}.daily-tools .quick-go{display:none}.daily-tools .quick-copy strong{font-weight:400;font-size:13px}
+.daily-tools button:hover{color:var(--lime)}
+@media(max-width:1100px){.task-center .bt-motion-player .bt-motion-icon{--exercise-motion-size:88px}.task-center .bt-motion-player{margin-right:0}.task-stage{padding-inline:16px}.daily-vitals .title-icon{display:none}.daily-focus .macro-grid{gap:8px}}
+@media(max-width:879px){.task-layout,.daily-tools,.daily-stats{grid-template-columns:1fr}.task-stage{padding:8px var(--pad) 16px}.task-center h2{font-size:28px}.daily-head{padding:10px 0 14px}.task-center p{margin-top:5px;font-size:14px}.daily-tools .step-card{justify-content:flex-start}.daily-tools .step-actions{margin-left:auto}.daily-tools .quick-grid,.daily-tools .journal-tools{justify-content:space-between}.daily-focus{grid-template-columns:1fr}.daily-tools .quick-grid{display:grid;grid-template-columns:repeat(3,1fr)}.daily-tools .quick-btn{justify-content:center}}
+@media(max-width:600px){.day-list li{grid-template-columns:50px 1fr 44px}.daily-head .dash-intro{gap:5px}.daily-head .date-badge{font-size:12px}.task-stage .task-goal{font-size:12px}.task-center h2{font-size:25px}.task-center .bt-motion-player .bt-motion-icon{--exercise-motion-size:80px}.task-symbol{width:72px;height:76px}.task-symbol svg{width:46px}.task-center p{font-size:13px}.task-primary,.task-secondary{padding-inline:13px}.daily-focus .work-bottom,.daily-focus .energy-difference,.daily-focus .macro-top,.daily-focus .meter-target,.daily-focus .meter-kicker{font-size:12px}.daily-focus .macro-amount{margin:0;font-size:14px}.daily-focus .meter{height:130px}.daily-focus .work-heading{justify-content:space-between}.daily-tools .quick-grid{column-gap:0}.daily-tools .quick-btn{gap:3px}.daily-vitals .aux-num{font-size:20px}.daily-vitals .aux-info{display:grid}.daily-vitals .card-title{font-size:13px}.daily-stats .trend-value{font-size:27px}}
+@media(max-width:365px){.daily-head .intro-title{gap:5px}.daily-head .date-badge{font-size:11px}.daily-head .space-tag{padding:3px 4px}.task-goal svg,.daily-tools .quick-icon{display:none}.task-stage .task-line{gap:5px;font-size:12px}.task-center .bt-motion-player .bt-motion-icon{--exercise-motion-size:65px}.task-center h2{font-size:22px}.daily-tools .journal-tools button{font-size:12px}.task-actions{gap:6px}.task-actions button{padding-inline:10px}.daily-vitals .quiet-button{font-size:12px}.home-view .card-title{font-size:14px}.day-list .task-select{gap:7px}}

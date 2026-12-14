@@ -51,7 +51,7 @@
         const provider=await ctx.api('food-vision');
         if(!host.isConnected||version!==revision)return;
         if(!provider.configured){
-          status.textContent='请在「我的 → 模型服务」填写支持图像的模型名称。你仍可手动填写菜品和分量。';
+          status.textContent='请在「我的 → 模型服务」填写支持图像的模型名称。可手动填写菜品和分量。';
           return;
         }
         status.textContent='';
@@ -99,7 +99,7 @@
     function setChoice(){
       if(!blobs.length&&consent===null){choice.innerHTML='';return}
       if(consent===null){
-        choice.innerHTML='<div class="meal-photo-consent"><b>允许步时把饮食照片保存在本机吗？</b><p>照片按天归档，你可以从相册下载或删除。</p><div><button type="button" class="fx-btn fx-primary" data-photo-allow>允许保存</button><button type="button" class="fx-btn fx-secondary" data-photo-preview-only>仅预览</button></div></div>';
+        choice.innerHTML='<div class="meal-photo-consent"><b>允许步时把饮食照片保存在本机吗？</b><p>照片按天归档，可从相册下载或删除。</p><div><button type="button" class="fx-btn fx-primary" data-photo-allow>允许保存</button><button type="button" class="fx-btn fx-secondary" data-photo-preview-only>仅预览</button></div></div>';
       }else{
         choice.innerHTML='<p class="fx-note">'+(consent?'选中的照片会在保存时归档。':'当前仅在这个窗口预览。')+'</p><button type="button" class="photo-text" '+(consent?'data-photo-preview-only':'data-photo-allow')+'>'+(consent?'改为仅预览':'允许本机保存')+'</button>';
       }

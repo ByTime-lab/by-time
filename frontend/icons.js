@@ -1,5 +1,13 @@
 (() => {
   const paths = {
+    play:'<path d="M7 4l12 8-12 8z" fill="currentColor"/>',
+    undo:'<path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12"/>',
+    clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+    adjust:'<path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
+    more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v.1"/>',
+    swap:'<path d="M3 7h18l-4-4m4 14H3l4 4"/>',
+    minus:'<path d="M5 12h14"/>',
     home:'<rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>',
     nutrition:'<path d="M5 3v5a3 3 0 0 0 6 0V3M8 3v18M18.8 3c-3 2.3-4.2 6.2-4.2 10h4.2m0-10v18"/>',
     training:'<path d="m3.8 9.2 3.6-3.6 3 3m3.2 6.8 3 3 3.6-3.6M6.2 7l10.9 10.9M7 6.2l10.9 10.9M2.7 8.8l4.7-4.7m9.1 15.8 4.7-4.7M2.3 5.5l2.5-2.6m14.4 18.2 2.5-2.6"/>',

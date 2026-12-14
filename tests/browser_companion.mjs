@@ -11,6 +11,7 @@ await runBrowser(async ({js,send,url,view,click,wait,shot,language})=>{
     getComputedStyle(document.querySelector('.step-face')).width]`);
   assert.equal(layouts[0],'flex',JSON.stringify(layouts));
   assert.ok(layouts[1]>20);
+  assert.ok(parseFloat(layouts[2])<=90,'首页小步应使用紧凑展示');
   await language('桌面训练伙伴');
   await shot('step-dashboard');
   assert.equal(await js('document.querySelector(".step-card [data-step-toggle]").hidden'),true);

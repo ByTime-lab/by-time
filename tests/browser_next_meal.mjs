@@ -27,6 +27,12 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   const suggested = () => js('Array.from(document.querySelectorAll("[data-nm-option]"),card=>card.dataset.nmOption)');
   const baseline = await suggested();
   const baselineData = await api('next-meal');
+  assert.ok(baseline.length>1);
+  for(let i=1;i<=baseline.length;i++){
+    await click('dialog [data-nm-option]:not([hidden]) [data-nm-swap]');
+    assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-nm-option]:not([hidden])'),el=>el.dataset.nmOption)`),[baseline[i%baseline.length]]);
+  }
+  assert.equal((await api('meals')).items.length,1);
   const pattern = 'dialog [data-nm-pattern]';
   assert.match(await js('document.querySelector(".nm-target-shares")?.textContent'),/档案目标供能占比.*蛋白质 .*%/);
   const firstCard = 'dialog [data-nm-option="'+baseline[0]+'"]';
@@ -44,6 +50,7 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   const withMicros = baselineData.suggestions.find(dish=>dish.micronutrients.sources.length);
   assert.ok(withMicros,'缺少有食材营养参考的候选菜');
   const cardWithMicros = 'dialog [data-nm-option="'+withMicros.id+'"]';
+  for(let i=0;i<baseline.indexOf(String(withMicros.id));i++)await click('dialog [data-nm-option]:not([hidden]) [data-nm-swap]');
   const micros = cardWithMicros+' .nm-micros';
   assert.ok(await js(`document.querySelector('${micros} summary').innerText.includes(${JSON.stringify(withMicros.micronutrients.sources[0].name)})`));
   await js(`document.querySelector('${cardWithMicros}').scrollIntoView({block:'start'})`);
@@ -57,6 +64,7 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   assert.equal(await js(`document.querySelector('${micros} .nm-micro-sources a').getAttribute('href')`),
     withMicros.micronutrients.sources[0].nutrients[0].sourceUrl);
   await language('下一餐卡片与食材营养详情');
+  await click('dialog .nm-pattern-details>summary');
   await fill(pattern,'ketogenic');
   await wait(() => js('document.querySelector("#nm-pattern-status")?.textContent.includes("仅供学习")'),'生酮膳食未标为仅供学习');
   assert.deepEqual(await suggested(),baseline,'仅供学习的饮食模式改变了菜品推荐');
@@ -91,7 +99,7 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   assert.deepEqual(draft.preferences.dislikes,['西红柿']);
   assert.ok(draft.suggestions.every(d => !/番茄|西红柿/.test(d.name+d.ingredients.join(''))));
   const chosen=draft.suggestions[0];
-  await click(`dialog [data-nm-use="${chosen.id}"]`);
+  await click(`dialog [data-nm-adjust="${chosen.id}"]`);
   await wait(() => js('document.querySelector("dialog [data-dish-portion]") !== null'),'未打开可核对的餐食表单');
   assert.equal(await js('document.querySelector("dialog [data-dish-name]").value'),chosen.name);
   assert.equal(Number(await js('document.querySelector("dialog [data-dish-portion]").value')),chosen.grams);

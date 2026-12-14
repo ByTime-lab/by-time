@@ -124,7 +124,7 @@
       const mean=recent.reduce((sum,item)=>sum+item.weight,0)/recent.length;
       trend+='<p class="fx-note fx-after">截至 '+esc(dateText(latest.date))+'，近七天平均体重 '+fmt(mean,1)+' 公斤，共有 '+fmt(recent.length)+' 天记录。</p>';
     }
-    return header("个人分析","运动能力与身体趋势","查看个人运动能力、项目成绩与身体变化。",
+    return header("个人分析","运动能力与身体趋势","",
       '<div class="lp-actions">'+button("健身照片","fitness-gallery","secondary","photo")+button("记录身体状态","metrics","primary","plus")+'</div>')
     +'<div class="fx-stats">'+stat("最近体重",fmt(latest?.weight,1),"公斤","scale")+stat("最近睡眠",fmt(rest?.sleep,1),"小时","sleep")+stat("身体记录",fmt(list.length),"条","trend")+'</div>'
     +section("体重变化","身体趋势",trend,button("查看周报","weekly","secondary","file"))+section("身体与恢复记录","个人记录",list.length?rows([...list].reverse(),m=>dateText(m.date),details,()=>"",m=>'<div class="fx-row-tools">'+iconButton("编辑身体记录","edit-metric",m.id,"edit")+iconButton("删除身体记录","delete-metric",m.id,"trash")+'</div>'):empty("还没有身体记录","可以先记录一项，例如昨晚的睡眠时长。","scale"));
@@ -132,7 +132,7 @@
   function profile(ctx){
     const s=ctx.state,p=s.profile,demo=ctx.mode!=="personal",goals=p.goals||[];
     const pairs=[["年龄",p.age?fmt(p.age)+"岁":"未填写"],["身高",p.height?fmt(p.height,1)+"厘米":"未填写"],["档案体重",p.weight?fmt(p.weight,1)+"公斤":"未填写"],["目标体重",p.targetWeight?fmt(p.targetWeight,1)+"公斤":"未填写"],["每周训练",p.trainingDays!=null?fmt(p.trainingDays)+"天":"未填写"],["训练设备",p.equipment||"未填写"]];
-    return header("个人中心","我的档案","管理你的基本资料、每日目标和本地数据。",button("编辑档案","profile","primary","edit"))
+    return header("个人中心","我的档案","",button("编辑档案","profile","primary","edit"))
     +'<div class="fx-columns">'+section(p.name||"我的档案","运动档案",'<div class="fx-facts">'+pairs.map(([k,v])=>'<div><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join("")+'</div>')
     +section("训练目标","主要目标与专项",'<div data-training-goal-overview><button type="button" class="fx-btn fx-secondary" data-action="training-planner">编辑训练目标</button></div>'+
         (goals.length?'<details class="tp-goal-catalog" open><summary>档案目标优先级</summary><ol class="fx-goals">'+goals.map((g,i)=>'<li><i>'+String(i+1).padStart(2,"0")+'</i><b>'+esc(g)+'</b>'+(i===0?'<small>首要目标</small>':'')+'</li>').join("")+'</ol></details>':""),button("管理目标优先级","goal-settings","secondary","edit"))+'</div>'
@@ -200,7 +200,7 @@
     const pill=(label)=>'<button type="button" data-tab="text" aria-pressed="false">'+label+'</button>';
     const m=layer(existing?"编辑餐食":"记录一餐","饮食日记",
       '<form class="fx-form dish-form" novalidate><div class="meal-main"><div class="fx-fieldgrid">'+
-      field("餐次","name",existing?.name||suggestion?.mealName||"午餐",{choices:kinds})+dateField(when)+
+      field("餐次","name",existing?.name||ctx.mealSlot||suggestion?.mealName||"午餐",{choices:kinds})+dateField(when)+
       '</div><div class="meal-input-options"><details class="fx-details recipe-entry" data-recipe-entry'+(mode==="recipe"?" open":"")+'><summary>'+ico("file")+'识别菜谱</summary>'+
       '<label class="fx-field"><span>菜名与分量，或一道菜的配料表</span><textarea rows="3" maxlength="1800" data-recipe-text placeholder="红烧牛肉150克，半碗米饭"></textarea></label>'+
       '<div class="recipe-example"><span>填入示例</span><button type="button" data-recipe-example="0">一餐多菜</button><button type="button" data-recipe-example="1">整锅分餐</button></div>'+
@@ -359,7 +359,7 @@
           :standardDish.source.url;
         select.closest('label').hidden=choices.length<2;
         if(choices.length>1){
-          const markup='<option value="">根据你的做法选一个参考</option>'+choices.map(row=>
+          const markup='<option value="">选择参考做法</option>'+choices.map(row=>
             '<option value="'+row.id+'">'+esc([row.source.name,row.category,row.preparation,reference(row)].filter(Boolean).join(' · '))+'</option>').join('');
           if(select.dataset.choices!==markup){select.innerHTML=markup;select.dataset.choices=markup}
           select.value=standardDish?.id??"";
@@ -765,7 +765,10 @@
     });
   }
   function metricDialog(ctx,entry=null){
-    const data=[["体重（公斤）","weight",20,450,.1],["睡眠（小时）","sleep",0,24,.1],["睡眠质量（一级至十级）","sleepQuality",1,10,1],["疲劳程度（一级至十级）","fatigue",1,10,1],["体脂率（百分比）","bodyFat",1,75,.1],["腰围（厘米）","waist",30,300,.1],["肌肉酸痛（一级至十级）","soreness",1,10,1],["训练意愿（一级至十级）","motivation",1,10,1],["静息心率（每分钟次数）","pulse",20,240,1]];
+    const data=[["体重（公斤）","weight",20,450,.1],["睡眠（小时）","sleep",0,24,.1],["睡眠质量（一级至十级）","sleepQuality",1,10,1],["疲劳程度（一级至十级）","fatigue",1,10,1],["体脂率（百分比）","bodyFat",1,75,.1],["腰围（厘米）","waist",30,300,.1],["肌肉酸痛（一级至十级）","soreness",1,10,1],["训练意愿（一级至十级）","motivation",1,10,1],["静息心率（每分钟次数）","pulse",20,240,1],
+      ["呼吸频率（次／分）","respiratoryRate",1,100,.01],["心率变异性（毫秒）","hrv",0,2000,.01],
+      ["日常步数（步）","steps",0,300000,1],["活动能量（千卡）","activeEnergy",0,30000,.01],
+      ["运动时长（分钟）","activeMinutes",0,1440,.01],["已完成运动（次）","completedWorkouts",0,100,1]];
     const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",'<form class="fx-form" novalidate><p class="fx-note">可只填写一项。主观感受数值越高，代表感受越强。</p><div class="fx-fieldgrid">'+dateField(entry?.date||ctx.state.today)+data.map(([l,k,min,max,step])=>reqNum(l,k,entry?.[k]??"",min,max,step,false)).join("")+'</div>'+saveButton("保存记录")+'</form>');
     submit(m,ctx,qs(m.body,"form"),async v=>{const body={date:v.date};let count=0;for(const [,k] of data)if(v[k]!==""){body[k]=Number(v[k]);count++}else if(entry&&entry[k]!=null){body[k]=null}if(!count)throw new Error("请至少填写一项身体或恢复数据。");await api(ctx,entry?"metrics/"+entry.id:"metrics",entry?"PUT":"POST",body)});
   }

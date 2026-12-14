@@ -16,6 +16,7 @@ import traceback
 from backend.store import Store
 from desktop_companion import Companion
 from desktop_tray import attach_tray
+from desktop_reminders import DesktopReminders
 from server import Handler, WEB
 
 
@@ -103,13 +104,13 @@ class DesktopHTTPServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def desktop_service(paths, port):
+def desktop_service(paths, port, store=None):
     try:
         server = DesktopHTTPServer(("127.0.0.1", port), DesktopHandler)
     except OSError as error:
         raise StartupError(f"步时无法启动本机端口 {port}。若步时已在后台运行，可在系统托盘打开或退出。") from error
     with server:
-        server.RequestHandlerClass = partial(DesktopHandler, store=Store(paths.database), cache_dir=paths.cache)
+        server.RequestHandlerClass = partial(DesktopHandler, store=store or Store(paths.database), cache_dir=paths.cache)
         service = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, name="ByTimeDesktopHTTP")
         service.start()
         try:
@@ -150,12 +151,14 @@ def show_window(paths, port):
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["ALLOW_FILE_URLS"] = False
     icon = WEB / "brand.ico"
-    with desktop_service(paths, port) as url:
+    store = Store(paths.database)
+    with desktop_service(paths, port, store) as url:
         window = webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
                                       background_color="#111312", text_select=True)
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
-        window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status)
-        window.events.before_show += lambda: attach_tray(window, companion)
+        reminders = DesktopReminders(store, companion)
+        window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile)
+        window.events.before_show += lambda: attach_tray(window, companion, reminders)
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(paths.webview_profile),
                       icon=str(icon) if icon.is_file() else None)
 

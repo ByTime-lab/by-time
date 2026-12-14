@@ -80,3 +80,14 @@
   .nt-options>li{padding:8px 9px}
   .nt-option-main{display:grid}
 }
+.nt-dialog .nt-session,.nt-dialog .nt-item-head,.nt-shortcuts,.nt-shortcuts>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.nt-dialog .nt-session-title{font-size:20px;font-weight:600;line-height:1.45}.nt-session .fx-btn{flex:none}
+.nt-dialog .nt-options{display:block;padding:0;margin:8px 0}.nt-dialog .nt-options>li{background:none;border:0;border-radius:0;border-block-end:1px solid var(--line);padding:12px 0 4px}
+.nt-option-main{flex:1}.nt-dialog .nt-item-head h4{font-size:16px;font-weight:550}.nt-dialog .nt-prescription{font-size:13px;font-weight:400;color:var(--text)}
+.nt-dialog .nt-choice,.nt-dialog .fx-btn,.nt-dialog summary{min-height:44px;align-content:center}.nt-dialog .nt-option-detail summary{font-size:12px;color:var(--muted)}
+.nt-dialog .nt-item-head .bt-motion-icon{--exercise-motion-size:44px}.nt-dialog .nt-more,.nt-dialog .nt-settings{border-top:1px solid var(--softline);margin-top:8px}
+.nt-more>summary,.nt-settings>summary{color:var(--muted);font-size:14px;cursor:pointer}.nt-more>summary svg{display:inline;vertical-align:middle}
+.nt-dialog .nt-warning{padding:10px;border-left:3px solid #cf8f36;background:var(--inset);font-size:13px;line-height:1.6}
+.nt-shortcuts{gap:8px;flex-wrap:wrap}.nt-shortcuts>div{gap:6px}.nt-shortcuts .fx-btn{font-size:12px;padding:6px 9px}
+.nt-dialog .nt-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.nt-dialog .nt-actions button{flex:auto}
+@media(max-width:500px){.nt-dialog .nt-item-head{flex-wrap:wrap;gap:6px}.nt-dialog .nt-option-main{min-width:130px}.nt-dialog .nt-unchanged{display:none}.nt-dialog .nt-prescription{font-size:12px}.nt-dialog .nt-choice{width:auto}}

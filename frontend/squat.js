@@ -250,7 +250,7 @@
       + '>' + item.name + '</option>').join('');
     host.innerHTML = '<form class="fx-form squat-confirm" data-squat-confirmation><header><h3>核对这一组深蹲</h3><p class="fx-note">'
       + (identified ? '校正次数和逐次节奏后，可记入一次实际训练。' : '手动填写实际次数。节奏可以留空。')
-      + '只保存你确认的训练数据，视频留在当前设备。</p></header><div class="fx-fieldgrid">'
+      + '只保存已确认的训练数据，视频留在当前设备。</p></header><div class="fx-fieldgrid">'
       + '<label class="fx-field"><span>记录日期</span><input type="date" name="date" required max="' + ctx.state.today
       + '" value="' + ctx.state.today + '"></label><label class="fx-field"><span>深蹲类型</span><select name="exerciseId">' + options + '</select></label>'
       + field('实际次数', 'reps', 'min="1" max="100" step="1" required value="' + Math.min(100, original.length || 1) + '"')

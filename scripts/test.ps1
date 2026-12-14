@@ -33,7 +33,7 @@ try {
                              'tests/browser_meal_photos.mjs', 'tests/browser_local_photos.mjs', 'tests/browser_share.mjs',
                              'tests/browser_recipe_entry.mjs', 'tests/browser_companion.mjs', 'tests/browser_companion_frames.mjs',
                              'tests/browser_foodvision.mjs', 'tests/browser_tutorial.mjs', 'tests/browser_squat.mjs',
-                             'tests/browser_home_widgets.mjs', 'tests/browser_training_import.mjs',
+                             'tests/browser_home_widgets.mjs', 'tests/browser_local_agenda.mjs', 'tests/browser_training_import.mjs',
                              'tests/browser_workout_sets.mjs',
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',
                              'tests/browser_body_heatmap.mjs', 'tests/browser_training_planner.mjs', 'tests/browser_training_methods.mjs',

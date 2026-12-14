@@ -9,6 +9,11 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | 模块 | 职责 |
 | --- | --- |
 | `server.py`、`backend/store.py` | 接口、档案隔离、业务校验及数据库写入 |
+| `backend/daily_tasks.py`、`frontend/daily-tasks.js` | 用本机时间、日程偏好及实际记录生成有顺序的日程和当前任务。用户手动选择的任务留在当前页面 |
+| `backend/workout_sets.py`、`frontend/focus.js` | 逐组完成与撤销、单组差异拆分和替换待练组，前端管理休息计时与未提交输入 |
+| `backend/local_agenda.py`、`backend/schedule.py`、`backend/calendar_file.py` | 读取本机日程、解析单次事件、计算冲突和复核改期 |
+| `backend/device_data.py`、`frontend/local-agenda.js` | 归一化每日健康文件、检查冲突与来源、呈现已保存的个人趋势 |
+| `backend/reminders.py`、`desktop_reminders.py` | 依据本机时间和任务状态生成提醒。网页与桌面托盘共享事务和去重记录 |
 | `backend/formulas.py`、`coach.py` | 餐食解析与营养计算、训练统计和本地规则反馈 |
 | `backend/planning.py`、`journal.py` | 目标草案、有效期历史、按日完整性和复盘比较 |
 | `backend/modelservice.py` | 模型服务配置、当前账户保护的密钥、经确认的模型调用 |
@@ -24,6 +29,11 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | 路径 | 用途 |
 | --- | --- |
 | `/api/state`、`/api/profile` | 读取档案、当日状态及目录，更新基础设置、模式和已排序的目标 |
+| `PUT /api/daily-task` | 只调整指定日期的任务时间或清单状态 |
+| `POST /api/workout-step` | 用 `requestId`、内容签名、全档案训练版本和立即写事务限制单次操作。完成或撤销一组，或只替换尚未完成的组 |
+| `/api/schedule` | 读取日程、忙闲、设备摘要与提醒，或更新档案级设置。`busy` 与 `remove` 维护时段，`choose` 重新检查候选时段及计划后保存 |
+| `POST /api/schedule/preview`、`POST /api/devices/preview` | 本机文件解析与去重，无写入。对应 `import` 端点要求预览摘要与明确确认，写事务内重新核对 |
+| `POST /api/reminders/claim`、`POST /api/reminders/change` | 按档案、日期和任务领取一条提醒，或延后、取消、恢复。桌面后台在同一数据库执行相同的领取逻辑 |
 | `/api/energy`、`/api/nutrition-day` | 按日期读取生效目标、差额所需数值及状态，保存或撤销当日记完确认 |
 | `/api/next-meal`、`/api/next-meal/preferences` | 按当日目标、已记录摄入及饮食偏好生成本机餐食候选，提交时才保存偏好 |
 | `/api/plan`、`/api/plan/apply` | 生成草案，确认后采纳所选能量或动作 |
