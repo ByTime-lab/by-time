@@ -10,6 +10,8 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | --- | --- |
 | `server.py`、`backend/store.py` | 接口、档案隔离、业务校验及数据库写入 |
 | `backend/daily_tasks.py`、`frontend/daily-tasks.js` | 用本机时间、日程偏好及实际记录生成有顺序的日程和当前任务。用户手动选择的任务留在当前页面 |
+| `backend/training_text.py`、`backend/workout_import.py`、`frontend/training-import.js` | 在本机解析文字与目标区间，按动作核对阶段和实做数值，确认后整批保存 |
+| `backend/exercise_catalog.py` | 按档案读取与登记自建动作，同名校验和训练写入共用一个事务 |
 | `backend/workout_sets.py`、`frontend/focus.js` | 逐组完成与撤销、单组差异拆分和替换待练组，前端管理休息计时与未提交输入 |
 | `backend/local_agenda.py`、`backend/schedule.py`、`backend/calendar_file.py` | 读取本机日程、解析单次事件、计算冲突和复核改期 |
 | `backend/device_data.py`、`frontend/local-agenda.js` | 归一化每日健康文件、检查冲突与来源、呈现已保存的个人趋势 |
@@ -29,6 +31,7 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | 路径 | 用途 |
 | --- | --- |
 | `/api/state`、`/api/profile` | 读取档案、当日状态及目录，更新基础设置、模式和已排序的目标 |
+| `POST /api/workout-import/preview`、`POST /api/workout-import/apply` | 用当前档案的动作库预览，确认后写入已选组次。自建动作需另行明确选择，重试同一请求不会重复建档 |
 | `PUT /api/daily-task` | 只调整指定日期的任务时间或清单状态 |
 | `POST /api/workout-step` | 用 `requestId`、内容签名、全档案训练版本和立即写事务限制单次操作。完成或撤销一组，或只替换尚未完成的组 |
 | `/api/schedule` | 读取日程、忙闲、设备摘要与提醒，或更新档案级设置。`busy` 与 `remove` 维护时段，`choose` 重新检查候选时段及计划后保存 |

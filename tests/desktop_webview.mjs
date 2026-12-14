@@ -276,6 +276,28 @@ try {
     return records.items.map(row => [row.weight, row.phase, row.volume, row.setIndex]);
   })()`);
   assert.deepEqual(session, [[20, 'warmup', 0, 1], [60, 'work', 300, 2], [60, 'work', 300, 3]]);
+  const importCheck = await evaluate(`(async () => {
+    const post = async (path, body) => {
+      const r = await fetch('/api/workout-import/'+path+'?mode=personal', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      });
+      if(!r.ok) throw new Error(await r.text());
+      return r.json();
+    };
+    const text = ['肩袖外旋 2×12','平板卧推','15公斤×8','顶单','55–60公斤×1（主观强度7–8）',
+                  '回退组','40公斤 2×6','测试绳索拉举 2×12'].join('\\n');
+    const preview=await post('preview',{kind:'plan',text});
+    const unknown=preview.rows.at(-1);
+    if(unknown.exerciseId) throw new Error('未知动作被错误匹配');
+    unknown.newExercise={name:unknown.name, confirm:true, kind:'力量', bodyPart:'肩部', equipment:'拉力器'};
+    await post('apply',{kind:'plan',date:${JSON.stringify(day)},confirm:true,rows:preview.rows,individualSets:true});
+    const state=await (await fetch('/api/state?mode=personal')).json();
+    const records=state.workouts.filter(w=>w.exerciseId!==1);
+    return [records.length, new Set(records.map(w=>w.setGroup)).size,
+            records[0].name, records[1].phase, records[2].name, records[2].setIndex,
+            records[3].targets.weight, records[4].setRole, records.at(-1).name, records.every(w=>!w.done&&!w.volume)];
+  })()`);
+  assert.deepEqual(importCheck,[8,3,'肩袖外旋','warmup','平板卧推',1,[55,60],'backoff','测试绳索拉举',true]);
   // Only this isolated test database gets a due reminder. The visible page stays in demo mode.
   assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal')`),true,'桌面提醒未连接本机档案。');
   await hideWindow('minimize', nativeWindow.handle);
@@ -312,7 +334,9 @@ try {
   assert.equal(await evaluate("localStorage.getItem('bytime-theme')"), 'light');
   const persisted = await evaluate(`(async () => {
     const state = await (await fetch('/api/state?mode=personal')).json();
-    return state.meals.some(meal => meal.dishNames.includes('桌面试餐'));
+    return state.meals.some(meal => meal.dishNames.includes('桌面试餐')) &&
+      state.exercises.some(e=>e.custom && e.name==='测试绳索拉举') &&
+      state.workouts.some(w=>w.setRole==='top' && w.targets.weight[1]===60);
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
   await quitWindow();

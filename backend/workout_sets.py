@@ -31,7 +31,7 @@ _LIMIT = 100
 _PHASES = ("warmup", "work", "mobility")
 _MEASURES = ("reps", "seconds", "activity")
 _DETAILS = ("rest", "minutes", "effort", "reserve", "fatigue", "durationSeconds",
-            "distanceMeters", "perSide", "pain", "notes")
+            "distanceMeters", "perSide", "pain", "notes", "setRole", "targets")
 _ROWS = {*_DETAILS, "id", "phase", "phaseOverride", "measure", "weight", "reps", "done", "failed"}
 
 
@@ -168,10 +168,11 @@ def _warmup_templates(history, planned):
 
 
 def _snapshot(store, db, uid, selected, exercise_id, kind, edit_id):
-    from .store import EX_MAP, Missing, day
+    from .store import Missing, day
 
     selected = day(selected)
-    if type(exercise_id) is not int or exercise_id not in EX_MAP:
+    catalog = store.exercise_map(db, uid)
+    if type(exercise_id) is not int or exercise_id not in catalog:
         raise ValueError("请从动作库选择训练动作。")
     if kind not in ("record", "plan"):
         raise ValueError("请选择记录训练或制定计划。")
@@ -200,7 +201,7 @@ def _snapshot(store, db, uid, selected, exercise_id, kind, edit_id):
         rows = _expanded(earlier, source=source, kind=kind)
     else:
         source = "default"
-        mobility = EX_MAP[exercise_id]["kind"] == "活动度"
+        mobility = catalog[exercise_id]["kind"] == "活动度"
         rows = [dict(weight=0, reps=1 if mobility else 8, measure="activity" if mobility else "reps",
                      phaseOverride="mobility" if mobility else None, done=kind == "record", failed=False)
                 for _ in range(1 if mobility else 3)]
@@ -250,6 +251,7 @@ def save(store, db, uid, data):
         raise StaleWorkout("训练记录已经更新，请重新打开后再保存。")
     rows = data.get("rows")
     phases = classify(rows)
+    catalog = store.exercise_map(db, uid)
     old_by_id = {w["id"]: w for w in editable}
     for row, phase in zip(rows, phases):
         if set(row) - _ROWS:
@@ -270,7 +272,7 @@ def save(store, db, uid, data):
                      reps=row.get("reps", 1) if measure == "reps" else 1, weight=row.get("weight", 0),
                      done=done, completedSets=int(done), failed=failed)
         entry.update((key, row[key]) for key in _DETAILS if key in row)
-        prepare_workout(entry, old_by_id.get(ident))
+        prepare_workout(entry, old_by_id.get(ident), catalog=catalog)
         prepared.append((ident, entry, row.get("phaseOverride")))
 
     membership = next((w["setGroup"] for w in editable if w.get("setGroup") is not None), None)
@@ -310,7 +312,7 @@ def _split_legacy(store, db, uid, workout):
 
 def step(store, db, uid, data):
     """An immediate transaction covers the receipt, revision check and actual set."""
-    from .store import day, EX_MAP
+    from .store import day
     action, ident, key = data.get('action'), data.get('id'), data.get('requestId')
     fields = {'complete': {'weight','reps','durationSeconds'}, 'undo': set(), 'replace': {'exerciseId'}}
     if (not isinstance(action, str) or action not in fields or type(ident) is not int or
@@ -337,7 +339,7 @@ def step(store, db, uid, data):
     changes = {k: data[k] for k in fields[action] if k in data}
     if action == 'replace':
         replacement = data.get('exerciseId')
-        if type(replacement) is not int or replacement not in EX_MAP or replacement == row['exerciseId']:
+        if type(replacement) is not int or replacement not in store.exercise_map(db, uid) or replacement == row['exerciseId']:
             raise ValueError('请选择其他动作。')
     if action == 'complete':
         measure = row.get('measure', 'reps')

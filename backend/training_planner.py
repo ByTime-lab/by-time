@@ -139,7 +139,7 @@ def update_settings(profile, data, exercise_ids):
 
 def preview(state, selected, data):
     profile = state["profile"]
-    exercise_ids = {exercise["id"] for exercise in state["exercises"]}
+    exercise_ids = {exercise["id"] for exercise in state["exercises"] if not exercise.get("custom")}
     config = update_settings(profile, data, exercise_ids)
     return recommend({**state, "profile": {**profile, "trainingPlanner": config}}, selected)
 
@@ -279,7 +279,8 @@ def _prescription(exercise, goal_kind, seasoned, history, cautious):
 def recommend(state, selected, *, manual_fatigue=False):
     profile = state["profile"]
     config = settings(profile)
-    exercises = state["exercises"]
+    # Imported custom actions have no validated programming or muscle assignment.
+    exercises = [exercise for exercise in state["exercises"] if not exercise.get("custom")]
     workouts = state["workouts"]
     declared_goals = [key for key in profile.get("goals",[]) if key in GOAL_BY_LEGACY]
     inferred_goal = GOAL_BY_LEGACY[declared_goals[0]] if declared_goals else None

@@ -4,35 +4,17 @@ import hashlib
 import json
 import re
 from datetime import date
-from unicodedata import normalize
+from itertools import groupby
 
 from .formulas import number
+from . import exercise_catalog, training_text as grammar, workout_sets
+from .exercise_catalog import key
 
 
 MAX_ROWS = 100
 MAX_TEXT = 12000
-NUM = r"[0-9]+(?:\.[0-9]+)?"
-WEIGHTS = rf"{NUM}(?:\s*[-–—~～]\s*{NUM})*"
-LOAD = r"kg|公斤|千克|lbs?|磅"
-MULTIPLY = r"[x×*✕]"
-TIME_UNIT = r"分钟|min(?:utes?)?|分(?=\s*[0-9]|\s*$)|m(?![a-z])|秒钟|秒|sec(?:onds?)?|s(?![a-z])"
-TIME = rf"(?:[0-9]{{1,3}}:[0-5][0-9](?::[0-5][0-9])?|{NUM}\s*(?:{TIME_UNIT})(?:\s*{NUM}\s*(?:秒钟|秒|s))?)"
-REST = rf"(?:\s*\(\s*(?:(?:组间休息|组休|休息)\s*[:：]?\s*)?(?P<rest>{TIME})\s*\)|\s*(?:组间休息|组休|休息)\s*[:：]?\s*(?P<rest_text>{TIME}))?"
-SIDE = r"(?P<side>\s*(?:/\s*侧|每侧|每边|单侧))?"
-GROUP = re.compile(
-    rf"(?:(?P<weights>{WEIGHTS})\s*(?P<unit>{LOAD})\s*"
-    rf"(?:(?P<weighted_sets>[0-9]+)\s*(?:组\s*)?)?{MULTIPLY}\s*(?P<weighted_count>{NUM})"
-    rf"|(?P<sets>[0-9]+)\s*(?:组\s*)?{MULTIPLY}\s*(?P<count>{NUM}))"
-    rf"\s*(?P<count_unit>分钟|秒钟|秒|次|(?:min|sec|s)(?![a-z]))?{SIDE}"
-    rf"(?:\s*(?:@\s*)?(?P<after_weight>{NUM})\s*(?P<after_unit>{LOAD})(?!\s*(?:[0-9]+\s*(?:组\s*)?)?{MULTIPLY}))?{REST}",
-    re.IGNORECASE,
-)
-DISTANCE = re.compile(rf"(?P<distance>{NUM})\s*(?P<distance_unit>公里|千米|km|公尺|米|m(?![a-z]))", re.IGNORECASE)
-STANDALONE_TIME = re.compile(TIME, re.IGNORECASE)
-CLOCK = re.compile(rf"(?:用时|计时|耗时)?\s*(?P<timing>{TIME})", re.IGNORECASE)
-FAILURE = re.compile(r"被压|失败|没起来|未起身|未完成|没完成|没做|未做")
-HEADER = re.compile(r"(?P<name>.*?)(?P<phase>热身组?|正式组|工作组|主项|激活组?|活动度)\s*[:：]?$")
-HEADINGS = {"实际", "实际记录", "记录", "训练记录", "计划", "训练计划", "动作", "训练", "步频"}
+HEADINGS = {"实际", "实际记录", "记录", "训练记录", "计划", "训练计划", "动作", "训练", "步频",
+            "今日训练", "训练内容", "训练安排", "训练动作", "力量训练", "训练日志", "训练日记", "课表", "训练结束", "结束"}
 ALIASES = {
     "深蹲":"杠铃深蹲", "后蹲":"杠铃深蹲", "背蹲":"杠铃深蹲", "back squat":"杠铃深蹲",
     "杠铃后蹲":"杠铃深蹲", "前蹲":"杠铃前蹲", "卧推":"平板卧推", "杠铃卧推":"平板卧推", "bench press":"平板卧推",
@@ -48,11 +30,21 @@ ALIASES = {
     "沙袋弓步":"负重沙袋弓步", "沙袋箭步":"负重沙袋弓步", "墙球":"实心球投墙",
     "wall ball":"实心球投墙", "wall balls":"实心球投墙", "跑步":"慢跑", "跑":"慢跑",
     "rowing":"划船机", "row erg":"划船机", "划船测验":"划船机", "冲刺":"短跑",
+    "平板杠铃卧推":"平板卧推", "杠铃平板卧推":"平板卧推", "barbell bench press":"平板卧推",
+    "窄握卧推":"窄距卧推", "窄握杠铃卧推":"窄距卧推", "窄距杠铃卧推":"窄距卧推",
+    "close grip bench press":"窄距卧推", "close-grip bench press":"窄距卧推",
+    "坐姿绳索划船":"坐姿划船", "绳索坐姿划船":"坐姿划船", "坐姿拉力器划船":"坐姿划船",
+    "seated cable row":"坐姿划船", "seated cable rows":"坐姿划船",
+    "肩关节外旋":"肩袖外旋", "肩外旋":"肩袖外旋", "肩袖肌群外旋":"肩袖外旋",
+    "弹力带肩袖外旋":"弹力带外旋", "弹力带肩外旋":"弹力带外旋", "绳索侧平举（身后）":"身后绳索侧平举",
+    "绳索身后侧平举":"身后绳索侧平举", "背后绳索侧平举":"身后绳索侧平举",
+    "上斜哑铃反向飞鸟":"上斜俯卧哑铃反向飞鸟", "俯卧上斜哑铃反向飞鸟":"上斜俯卧哑铃反向飞鸟",
+    "上斜凳俯卧哑铃反向飞鸟":"上斜俯卧哑铃反向飞鸟", "俯身哑铃反向飞鸟":"哑铃反向飞鸟",
+    "barbell squat":"杠铃深蹲", "romanian deadlift":"罗马尼亚硬拉", "平板支撐":"平板支撑",
+    "走路":"步行", "散步":"步行", "arm external rotation":"肩袖外旋", "rotator cuff external rotation":"肩袖外旋",
+    "pull-up":"引体向上", "pull ups":"引体向上", "push-ups":"俯卧撑", "push up":"俯卧撑",
 }
-
-
-def key(name):
-    return re.sub(r"\s+", "", normalize("NFKC", name)).casefold()
+ALIAS_KEYS = {key(alias): key(name) for alias, name in ALIASES.items()}
 
 
 def import_kind(kind):
@@ -61,184 +53,296 @@ def import_kind(kind):
     return kind
 
 
-def seconds(raw):
-    if raw is None:
-        return None
-    raw = raw.strip().lower()
-    if ":" in raw:
-        total = 0
-        for part in raw.split(":"):
-            total = 60 * total + int(part)
-        return total
-    total = 0
-    for amount, unit in re.findall(rf"({NUM})\s*({TIME_UNIT})", raw, re.IGNORECASE):
-        total += float(amount) * (60 if unit.startswith(("m", "分")) else 1)
-    return total
-
-
-def kilograms(raw, unit):
-    return number(float(raw) * (0.45359237 if unit.lower() in ("lb", "lbs", "磅") else 1),
-                  "训练重量",0,1200)
-
-
-def section(name):
-    heading = HEADER.fullmatch(name.strip(" :："))
-    if not heading:
-        return name.strip(" :："), None
-    phase = heading["phase"]
-    return heading["name"].strip(), ("warmup" if phase.startswith("热身") else
-                                    "mobility" if phase.startswith(("激活", "活动")) else "work")
-
-
-def base_row(line, text, name, exercise, phase, kind):
+def base_row(line, text, name, exercise, role, kind):
+    phase = ("work" if role in ("top","backoff") else role) or (
+        "mobility" if exercise and exercise["kind"]=="活动度" else "work")
     return {"line":line, "text":text, "name":exercise["name"] if exercise else name,
             "exerciseId":exercise["id"] if exercise else None, "sets":1, "reps":1, "weight":0,
             "completedSets":int(kind == "actual"), "rest":None,"durationSeconds":None,"distanceMeters":None,
-            "perSide":False,"phase":phase,"measure":"activity","failed":False,"notes":""}
+            "perSide":False,"phase":phase,"measure":"activity","failed":False,"notes":"",
+            "phaseSource":"explicit" if role else "default",
+            **({"setRole":role} if role in ("top","backoff") else {})}
 
 
-def weight_tokens(match):
-    if match["weights"]:
-        return [(value,match["unit"]) for value in re.findall(NUM, match["weights"])]
-    if match["after_weight"]:
-        return [(match["after_weight"],match["after_unit"])]
-    return []
+def classify_blocks(rows):
+    """Infer phases within contiguous movements only. Never borrow a different exercise's identity."""
+    def identity(row):
+        return row["exerciseId"] or key(row["name"])
+    for _, block in groupby(rows, identity):
+        items=list(block)
+        if not items:
+            continue
+        # Use the same lower, ascending lead-in logic as the set editor. Two copies
+        # suffice to establish a repeated working weight, even for a long block.
+        samples=[]
+        starts=[]
+        for row in items:
+            starts.append(len(samples))
+            sample=dict(row, weight=row["weight"] if row["weight"] is not None else row["targets"]["weight"][0],
+                        phaseOverride=row["phase"] if row["phaseSource"]=="explicit" else None)
+            samples.extend([sample]*min(2,row["sets"]))
+        if len(samples)<=100:
+            phases=workout_sets.classify(samples)
+            for row, pos in zip(items,starts):
+                if row["phaseSource"]=="default" and phases[pos]=="warmup":
+                    row.update(phase="warmup", phaseSource="inferred")
+    # A cuff drill is its own warmup exercise. Explicit work always wins.
+    for index, row in enumerate(rows):
+        if row["phaseSource"] != "default":
+            continue
+        if row["exerciseId"] == 83 or (
+                row["exerciseId"] in (47, 60) and row["weight"] == 0 and
+                any(x["exerciseId"] in (4, 7, 28, 30, 40, 16, 15) for x in rows[index+1:])):
+            row.update(phase="warmup", phaseSource="inferred")
 
 
-def quantity_rows(template, matches, raw, kind):
-    rows = []
-    for index, match in enumerate(matches):
-        sets = number(match["weighted_sets"] or match["sets"] or 1, "组数",1,100,True)
-        qty = match["weighted_count"] or match["count"]
-        unit = (match["count_unit"] or "").lower()
-        timed = unit not in ("", "次")
-        rest = seconds(match["rest"] or match["rest_text"])
-        after = raw[match.end():matches[index+1].start() if index+1<len(matches) else len(raw)].strip(" ,，、;；")
-        distance = DISTANCE.match(after)
-        meters = None
-        if distance:
-            meters = distance_value(distance)
-            after = after[distance.end():].strip()
-        clock = CLOCK.match(after) if not timed else None
-        duration = seconds(qty+unit) if timed else seconds(clock["timing"]) if clock else None
-        if clock:
-            after = after[clock.end():].strip()
-        if duration is not None:
-            duration=number(duration,"训练计时",.01,86400)
-        weights = weight_tokens(match) or [("0", "kg")]
-        failure = kind == "actual" and bool(FAILURE.search(after))
-        for load_index, (weight, load_unit) in enumerate(weights):
-            last = load_index == len(weights)-1
-            failed = last and failure
-            note = after if last else ""
-            result=dict(template, sets=sets, completedSets=sets if kind=="actual" and not failed else 0,
-                             weight=kilograms(weight,load_unit), reps=1 if timed else number(qty,"次数",1,500,True),
-                             measure="seconds" if timed else "reps", perSide=bool(match["side"]),
-                             rest=number(rest,"组间休息",0,3600,True) if rest is not None else None,
-                             durationSeconds=duration,distanceMeters=meters,failed=failed,notes=note[:500])
-            if failed and sets>1 and re.search(r"(?:最后|末)\s*(?:的)?(?:一|1)?组",note):
-                rows.append(dict(result,sets=sets-1,completedSets=sets-1,failed=False,notes=""))
-                result["sets"]=1
-            rows.append(result)
-    return rows
-
-
-def distance_value(match):
-    factor=1000 if match["distance_unit"].lower() in ("km","公里","千米") else 1
-    return number(float(match["distance"])*factor,"训练距离",.01,200000)
-
-
-def parse_preview(text, kind, exercises):
+def parse_preview(text, kind, exercises, *, reference_day=None):
     kind=import_kind(kind)
-    if not isinstance(text,str) or not 1<=len(text.strip())<=MAX_TEXT:
+    if not isinstance(text, str) or len(text) > MAX_TEXT or not text.strip():
         raise ValueError(f"请填写一至 {MAX_TEXT} 字的训练文字。")
     by_name={key(exercise["name"]):exercise for exercise in exercises}
-    aliases={key(alias): key(name) for alias,name in ALIASES.items()}
     rows, warnings=[], []
-    phase, current="work", ""
-    for line, original in enumerate(text.replace("\\n","\n").splitlines(),1):
-        raw=re.sub(r"^(?:[-•*]\s+|[0-9]+[.、]\s*)", "", normalize("NFKC",original).strip().strip("\\").strip())
-        if not raw or raw.strip(" :：") in HEADINGS:
-            if raw.strip(" :：") == "步频":
-                warnings.append({"line":line,"text":original,"message":"只有步频标题，未记录具体次数或时间。"})
+    current, role, pending = "", None, None
+    heading_role, block_role = None, None
+    carry_side, carry_unloaded = False, False
+    session_date, title, explicit_kind = None, "", None
+    year = (reference_day or date.today()).year
+
+    def lookup(name):
+        lookup_key=key(name)
+        return by_name.get(lookup_key) or by_name.get(ALIAS_KEYS.get(lookup_key))
+
+    def append(row):
+        if row["exerciseId"] is None:
+            row["warning"]=row.get("warning") or ("未匹配到动作，请选择已有动作或添加新动作。" if row["name"]
+                                                     else "缺少动作名称，请选择对应动作。")
+            warnings.append({"line":row["line"],"text":row["text"],"message":row["warning"]})
+        rows.append(row)
+        if len(rows)>MAX_ROWS:
+            raise ValueError(f"一次最多导入 {MAX_ROWS} 条动作安排。")
+
+    def finish_pending():
+        nonlocal pending
+        if pending is not None:
+            append(pending)
+            pending=None
+
+    def attach(line, original, note, fields):
+        if not rows or pending or key(rows[-1]["name"])!=key((lookup(current) or {}).get("name",current)):
+            warnings.append(dict(line=line,text=original,message="没有可关联的上一组，请检查说明的位置。"))
+            return
+        row=rows[-1]
+        for field, values in fields.items():
+            previous=row.get("targets",{}).get(field)
+            if previous is None and row.get(field) is not None:
+                previous=[row[field]]
+            if previous is not None and values != previous:
+                warnings.append(dict(line=line, text=original, message="与上一组的休息或强度冲突，已保留先写的数值。"))
+                return
+        grammar.annotate(row,fields,kind)
+        if note:
+            row["notes"]=" · ".join(filter(None,[row["notes"], note]))[:500]
+            if kind=="actual" and grammar.FAILURE.search(note):
+                if row["sets"]>1 and re.search(r"(?:最后|末)(?:一|1)?组",note):
+                    row["sets"]-=1
+                    row["completedSets"]=row["sets"]
+                    row["notes"]=""
+                    row=dict(row,line=line,text=original,sets=1,notes=note)
+                    append(row)
+                row.update(failed=True,completedSets=0)
+
+    for line, original, raw in grammar.segments(text):
+        if not raw:
             continue
-        matches=list(GROUP.finditer(raw))
-        distance=DISTANCE.search(raw) if not matches else None
-        # A meters suffix must be checked before minute suffixes when parsing an event.
-        timing=STANDALONE_TIME.search(raw, distance.end() if distance else 0) if not matches else None
+        stamp,caption,raw=grammar.header(raw,year)
+        if stamp:
+            if session_date and session_date!=stamp:
+                raise ValueError("检测到多个训练日期，请按天分别导入。")
+            session_date=stamp
+        if caption:
+            title=caption[:120]
+        label = grammar.ACTUAL_LABEL.match(raw) or grammar.PLAN_LABEL.match(raw)
+        if label:
+            new_kind="actual" if grammar.ACTUAL_LABEL.match(raw) else "plan"
+            if explicit_kind and new_kind!=explicit_kind:
+                raise ValueError("请将训练计划和实际记录分开导入。")
+            explicit_kind=new_kind
+            raw=raw[label.end():].strip(" :")
+        if not raw or raw.strip(" :") in HEADINGS:
+            if raw.strip(" :")=="步频":
+                warnings.append(dict(line=line,text=original,message="只有步频标题，未记录具体次数或时间。"))
+            continue
+        # Notes, stand-alone RPE and rest belong to the preceding prescription.
+        matches=list(grammar.GROUP.finditer(raw))
+        if not matches and (grammar.NOTE.match(raw) or grammar.REST_ONLY.fullmatch(raw)
+                            or re.match(r"^\(\s*(?:rpe|主观强度|休息|组间|@)",raw,re.I)):
+            try:
+                note,fields=grammar.annotations(raw)
+                attach(line,original,note,fields)
+            except ValueError as exc:
+                warnings.append(dict(line=line,text=original,message=str(exc)))
+            continue
+        distance=grammar.DISTANCE.search(raw) if not matches else None
+        timing=grammar.STANDALONE_TIME.search(raw,distance.end() if distance else 0) if not matches else None
         first=matches[0] if matches else distance or timing
-        name, stated_phase=section(raw[:first.start()] if first else raw)
-        if stated_phase:
-            phase=stated_phase
-            current=name or current
-            if not first:
+        prefix=raw[:first.start()] if first else raw
+        name,stated=grammar.section(prefix)
+        if stated == "main":
+            # 主项 names a movement, not a formal set. Its own lead-in is still eligible.
+            role = heading_role = block_role = stated = None
+            if not name and not first:
                 continue
+        if stated and not name and not first:
+            # A heading followed by a name scopes the section. A heading followed
+            # by numbers scopes only the current movement.
+            role=stated
+            heading_role=stated if stated not in ("top","backoff") else None
+            block_role=None
+            if pending:
+                pending.update(phase=stated if stated in ("warmup","mobility") else "work",phaseSource="explicit")
+            continue
+        both_sides=name.endswith(("每侧", "每边", "单侧"))
+        if both_sides:
+            name=name[:-2].strip()
         unloaded="空杆" in name
-        name=name.replace("空杆", "").strip() or current
-        exercise=by_name.get(aliases.get(key(name), key(name)))
-        if exercise and name:
+        name=name.replace("空杆","").replace("自重","").strip()
+        if name=="徒手" and current:
+            name=""
+        if name:
+            if pending is not None and key(name)==key(current) and first:
+                pending=None
+            finish_pending()
+            if heading_role:
+                block_role=heading_role
+            if stated:
+                role=stated
+                block_role=None
+            elif key(name)!=key(current) or role in ("top","backoff"):
+                role=block_role
+            # Every movement, including one outside the catalog, owns its following lines.
             current=name
-        row_phase="mobility" if exercise and exercise["kind"]=="活动度" else phase
-        template=base_row(line,original,name,exercise,row_phase,kind)
+            carry_side=both_sides and not first
+            carry_unloaded=unloaded and not first
+        elif stated:
+            role=stated
+            block_role=None
+        heading_role=None
+        exercise=lookup(current)
+        template=base_row(line,original,current,exercise,role,kind)
+        if not first:
+            if re.search(rf"\d\s*{grammar.LOAD}|{grammar.MULT}\s*\d|\d\s*(?:组|次)\s*$",raw,re.I):
+                append(dict(template,warning="组次不完整，请检查重量单位和乘号。",exerciseId=None,invalid=True))
+                current,role="",None
+                continue
+            pending=template
+            continue
+        pending=None
         try:
+            if re.search(r"[-−]\s*$",prefix) or re.search(r"\d\s*%", prefix):
+                raise ValueError("请用非负的公斤或磅数填写负重，百分比请先换算。")
             if matches:
-                parsed=quantity_rows(template,matches,raw,kind)
-            elif distance or timing:
-                meters=distance_value(distance) if distance else None
-                duration=number(seconds(timing.group()),"训练计时",.01,86400) if timing else None
-                remaining=raw[(timing or distance).end():].strip()
-                failed=kind=="actual" and bool(FAILURE.search(remaining))
+                parsed=grammar.quantities(template,matches,raw,kind)
+            else:
+                meters=grammar.distance_value(distance) if distance else None
+                duration=number(grammar.seconds(timing.group()),"训练计时",.01,86400) if timing else None
+                remaining,fields=grammar.annotations(raw[(timing or distance).end():])
+                failed=kind=="actual" and bool(grammar.FAILURE.search(remaining))
                 parsed=[dict(template,distanceMeters=meters,durationSeconds=duration,notes=remaining[:500],
                              measure="seconds" if duration else "activity",failed=failed,
                              completedSets=1 if kind=="actual" and not failed else 0)]
-            else:
-                parsed=[template]
+                grammar.annotate(parsed[0],fields,kind)
         except ValueError as exc:
-            parsed=[dict(template,warning=str(exc),exerciseId=None)]
+            parsed=[dict(template,warning=str(exc),exerciseId=None,invalid=True)]
         for row in parsed:
-            if unloaded and not row["weight"]:
-                row["notes"]=("空杆，重量未注明。 " + row["notes"]).strip()[:500]
-            if row["exerciseId"] is None:
-                row["warning"]=row.get("warning") or "未匹配到动作，请手动选择后再导入。"
-                warnings.append({"line":line,"text":original,"message":row["warning"]})
-            rows.append(row)
-            if len(rows)>MAX_ROWS:
-                raise ValueError(f"一次最多导入 {MAX_ROWS} 条动作安排。")
-        if first and stated_phase is None and raw[:first.start()].strip() and exercise and exercise["kind"]!="活动度":
-            phase="work"
-    return {"rows":rows, "warnings":warnings}
+            if both_sides or carry_side:
+                row["perSide"]=True
+            if (unloaded or carry_unloaded) and not row["weight"]:
+                row["notes"]=("空杆，重量未注明。 "+row["notes"]).strip()[:500]
+            append(row)
+    finish_pending()
+    classify_blocks(rows)
+    has_ranges=any(any(len(span)>1 for span in row.get("targets",{}).values()) for row in rows)
+    return {"rows":rows, "warnings":warnings, "date":session_date, "title":title,
+            "suggestedKind":explicit_kind or ("plan" if has_ranges and not any(r["failed"] for r in rows) else None)}
+
+
+def _store_prescriptions(db, uid, store, workouts, individual):
+    """Use the set editor's storage model. A new movement always starts a fresh group."""
+    if not individual:
+        return [store.write(db, uid, "workouts", "POST", None, row)["id"] for row in workouts]
+    if sum(w["sets"] for w in workouts) > 500:
+        raise ValueError("一次最多导入五百组，请拆分后导入。")
+    ids = []
+    for _, block in groupby(workouts, lambda w: w["exerciseId"]):
+        group = db.execute("INSERT INTO workout_set_sessions(user_id) VALUES (?)", (uid,)).lastrowid
+        position = 0
+        for row in block:
+            for index in range(row["sets"]):
+                position += 1
+                if position > 100:
+                    raise ValueError("单个动作一次最多一百组，请分开导入。")
+                entry = dict(row, sets=1, completedSets=int(index < row["completedSets"]))
+                ident = store.write(db, uid, "workouts", "POST", None, entry)["id"]
+                db.execute("INSERT INTO workout_set_members VALUES (?,?,?,?)",
+                           (ident, group, position, entry.get("phase", "work")))
+                ids.append(ident)
+    return ids
 
 
 def apply_batch(db, uid, data, store, validate_day):
-    """Caller wraps this in a write transaction, including every workout."""
-    kind=import_kind(data.get("kind"))
-    selected=validate_day(data.get("date"))
-    if kind=="actual" and selected>date.today().isoformat():
+    """Caller wraps registration, workouts and the idempotency receipt in one transaction."""
+    from .store import EXERCISES, prepare_workout
+
+    kind = import_kind(data.get("kind"))
+    selected = validate_day(data.get("date"))
+    if kind == "actual" and selected > date.today().isoformat():
         raise ValueError("实际训练不能记在未来日期。")
     if data.get("confirm") is not True:
         raise ValueError("请确认预览里的动作后再导入。")
-    rows=data.get("rows")
-    if not isinstance(rows,list) or not 1<=len(rows)<=MAX_ROWS:
+    rows = data.get("rows")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ROWS:
         raise ValueError(f"单次导入需包含一至 {MAX_ROWS} 条动作。")
-    workouts=[]
-    fields=("exerciseId","sets","reps","weight","rest","durationSeconds","distanceMeters","phase","measure","perSide","notes","failed")
+    workouts = []
+    fields = ("exerciseId", "newExercise", "sets", "reps", "weight", "rest", "durationSeconds",
+              "distanceMeters", "phase", "measure", "perSide", "notes", "failed", "setRole", "targets")
     for row in rows:
-        if not isinstance(row,dict) or type(row.get("exerciseId")) is not int:
-            raise ValueError("请手动选择未匹配的动作，或从本次导入移除该行。")
-        workout={field:row[field] for field in fields if field in row}
-        workout.update(date=selected,completedSets=row.get("completedSets",0) if kind=="actual" else 0)
-        if kind=="plan":
-            workout["failed"]=False
+        if not isinstance(row, dict) or row.get("invalid"):
+            raise ValueError("请修正无法解析的训练内容，或取消选中该行。")
+        if "newExercise" in row:
+            if row.get("exerciseId") is not None:
+                raise ValueError("请选择已有动作或确认新增其中一种。")
+        elif type(row.get("exerciseId")) is not int:
+            raise ValueError("请匹配已有动作、确认新增或取消选中该行。")
+        workout = {field: row[field] for field in fields if field in row}
+        workout.update(date=selected, completedSets=row.get("completedSets", 0) if kind == "actual" else 0)
+        if kind == "plan":
+            workout["failed"] = False
+        elif "effort" in row:
+            workout["effort"] = row["effort"]
+        if isinstance(workout.get("targets"), dict):
+            for field in ("weight", "reps", "durationSeconds"):
+                if field in workout["targets"] and workout.get(field) in (None, ""):
+                    raise ValueError("区间不能直接记为实做值，请补填实际重量、次数或用时。")
         workouts.append(workout)
-    signature=hashlib.sha256(json.dumps(workouts,sort_keys=True,ensure_ascii=False).encode("utf-8")).hexdigest()
-    request_key=data.get("requestId",signature)
-    if not isinstance(request_key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}",request_key):
+    individual = data.get("individualSets", any(w.get("setRole") or w.get("targets") for w in workouts))
+    if type(individual) is not bool:
+        raise ValueError("分组方式无效。")
+    signature = hashlib.sha256(json.dumps([kind, individual, workouts], sort_keys=True, ensure_ascii=False)
+                               .encode("utf-8")).hexdigest()
+    request_key = data.get("requestId", signature)
+    if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", request_key):
         raise ValueError("导入请求编号无效，请重新预览。")
-    existing=db.execute("SELECT signature,record_ids FROM workout_imports WHERE user_id=? AND request_key=?",(uid,request_key)).fetchone()
+    existing = db.execute("SELECT signature,record_ids FROM workout_imports WHERE user_id=? AND request_key=?",
+                          (uid, request_key)).fetchone()
     if existing:
-        if existing["signature"]!=signature:
+        if existing["signature"] != signature:
             raise ValueError("导入内容已改变，请重新预览后确认。")
-        return {"ok":True,"created":0,"ids":json.loads(existing["record_ids"]),"alreadyImported":True}
-    ids=[store.write(db,uid,"workouts","POST",None,workout)["id"] for workout in workouts]
-    db.execute("INSERT INTO workout_imports VALUES (?,?,?,?)",(uid,request_key,signature,json.dumps(ids)))
-    return {"ok":True,"created":len(ids),"ids":ids}
+        return {"ok": True, "created": 0, "ids": json.loads(existing["record_ids"]), "alreadyImported": True}
+    for row in workouts:
+        if "newExercise" in row:
+            row["exerciseId"] = exercise_catalog.register(db, uid, row.pop("newExercise"), EXERCISES, ALIAS_KEYS)
+    catalog = store.exercise_map(db, uid)
+    prepared = [prepare_workout(row, catalog=catalog) for row in workouts]
+    ids = _store_prescriptions(db, uid, store, prepared, individual)
+    db.execute("INSERT INTO workout_imports VALUES (?,?,?,?)", (uid, request_key, signature, json.dumps(ids)))
+    return {"ok": True, "created": len(ids), "ids": ids}

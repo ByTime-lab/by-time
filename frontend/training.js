@@ -159,7 +159,7 @@
       const q=$(m.body,'[data-ex-search]').value.trim(),chosen={};m.body.querySelectorAll('select').forEach(el=>chosen[el.dataset.filter]=el.value);
       const hits=ex.filter(x=>[x.name,x.kind,...list(x.equipment),...list(x.bodyPart),...list(x.goals)].some(v=>String(v).includes(q))&&filters.every(([k,,fn])=>!chosen[k]||fn(x).includes(chosen[k])));
       $(m.body,'[data-count]').textContent=fmt(hits.length)+' 个动作';
-      $(m.body,'.bt-ex-list').innerHTML=hits.length?hits.map(x=>'<button type="button" class="bt-ex" data-bt-exercise="'+x.id+'">'+motion(x)+'<span class="bt-ex-label"><b>'+esc(x.name)+'</b><small>'+esc([x.kind,area(x),eq(x)].filter(Boolean).join(' · '))+'</small></span>'+icon('chevron',13)+'</button>').join(''):none('没有匹配的动作','换一个关键词，或放宽筛选条件。');
+      $(m.body,'.bt-ex-list').innerHTML=hits.length?hits.map(x=>'<button type="button" class="bt-ex" data-bt-exercise="'+x.id+'">'+motion(x)+'<span class="bt-ex-label"><b>'+esc(x.name)+'</b><small>'+esc([x.custom?'自建':'',x.kind,area(x),eq(x)].filter(Boolean).join(' · '))+'</small></span>'+icon('chevron',13)+'</button>').join(''):none('没有匹配的动作','换一个关键词，或放宽筛选条件。');
     }
     paint();$(m.body,'[data-ex-search]').oninput=paint;m.body.querySelectorAll('select').forEach(el=>el.onchange=paint);
     m.body.addEventListener('click',e=>{const el=e.target.closest('[data-bt-exercise]');if(el){const x=ex.find(x=>x.id===Number(el.dataset.btExercise));if(x)recordForm(ctx,x,kind)}});
@@ -172,12 +172,12 @@
   function status(w){return w.failed?'尝试未完成':done(w)?completed(w)===Number(w.sets)?'已完成':'部分完成':'待完成'}
   function info(w){
     const suffix=w.perSide?'／侧':'',activity=w.measure==='activity';
-    return [w.phase==='warmup'?'热身':w.phase==='mobility'?'活动度':'',
+    return [w.phase?window.ByTimeTrainingImport.phaseLabel(w):'',
       activity&&!w.distanceMeters&&!w.durationSeconds?'动作记录':fmt(completed(w))+'／'+fmt(w.sets)+' 组',
       w.measure==='seconds'?'每组 '+fmt(w.durationSeconds,2)+' 秒'+suffix:activity?'':'每组 '+fmt(w.reps)+' 次'+suffix,
       !activity||w.weight>0?fmt(w.weight)+' 公斤':'',w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
-      w.rest!=null?'组间休息 '+fmt(w.rest)+' 秒':''].filter(Boolean).join(' · ');
+      w.rest!=null?'组间休息 '+fmt(w.rest)+' 秒':'',w.targets?'原定 '+window.ByTimeTrainingImport.targetLabel(w):''].filter(Boolean).join(' · ');
   }
   function timingDetails(w){
     const timings=w.videoTiming?.segments;
@@ -198,16 +198,24 @@
   }
   function setInfo(w){
     const activity=w.measure==='activity',suffix=w.perSide?'／侧':'';
-    const amount=w.measure==='seconds'?fmt(w.durationSeconds,2)+' 秒'+suffix:activity?'':fmt(w.reps)+' 次'+suffix;
-    return [w.phase==='warmup'?'热身':w.phase==='mobility'?'活动度':'正式',
-      !activity||w.weight>0?fmt(w.weight)+' 公斤':'',amount,
+    const planned=!recorded(w);
+    const value=key=>planned&&w.targets?.[key]?w.targets[key].map(v=>fmt(v,2)).join('–'):fmt(w[key],2);
+    const amount=w.measure==='seconds'?value('durationSeconds')+' 秒'+suffix:activity?'':value('reps')+' 次'+suffix;
+    const adjusted=planned&&window.ByTimeTrainingImport.adjustedValues(w);
+    return [window.ByTimeTrainingImport.phaseLabel(w),
+      w.weight>0||w.targets?.weight?value('weight')+' 公斤':'',amount,
       w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
-      w.rest!=null?'休息 '+fmt(w.rest)+' 秒':''].filter(Boolean).join(' · ');
+      planned&&w.targets?.effort?'目标强度 '+w.targets.effort.join('–')+' 级':w.effort!=null?'强度 '+fmt(w.effort,2)+' 级':'',
+      w.rest!=null?'休息 '+value('rest')+' 秒':'',
+      adjusted?'已预填 '+adjusted:!planned&&w.targets?'原定 '+window.ByTimeTrainingImport.targetLabel(w):''].filter(Boolean).join(' · ');
   }
   function groupedRecord(rows,showDate){
     const first=rows[0],count=totalSets(rows),failed=rows.filter(w=>w.failed).length;
     const pending=rows.find(w=>!recorded(w));
+    const warmups=rows.filter(w=>w.phase==='warmup').length;
+    const working=rows.filter(w=>w.phase==='work').length;
+    const split=[warmups?'热身 '+warmups+' 组':'',warmups&&working?'正式 '+working+' 组':''].filter(Boolean).join(' · ');
     const detail='<details class="bt-set-details"><summary>组次明细</summary><ol>'+rows.map(w=>{
       return '<li data-bt-set-index="'+w.setIndex+'"><div class="bt-set-summary"><b>第 '+w.setIndex+' 组</b><span>'+esc(setInfo(w))+'</span></div>'
         +'<div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
@@ -218,7 +226,7 @@
     return '<div class="bt-record bt-set-group" data-bt-set-group="'+first.setGroup+'">'+motion(first)
       +'<div class="bt-rec-main"><strong>'+esc(first.name)+'</strong><small>'
       +(showDate?esc(short(first.date))+' · ':'')+fmt(count)+'／'+fmt(rows.length)+' 组'
-      +(failed?' · '+fmt(failed)+' 组未完成':'')+'</small></div>'
+      +(split?' · '+split:'')+(failed?' · '+fmt(failed)+' 组未完成':'')+'</small></div>'
       +'<div class="bt-record-actions">'+(pending?button('完成下一组','complete','secondary','check',pending.id):'')
       +button('编辑','edit-workout','secondary','',first.id)+'</div>'+detail+'</div>';
   }
