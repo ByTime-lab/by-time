@@ -51,7 +51,7 @@ class Reports(unittest.TestCase):
 
     def test_only_real_historical_improvements_count(self):
         result=build_report(self.state,"2026-01-05","2026-01-08","week")
-        self.assertEqual(result["improvements"],[{"name":"杠铃深蹲","date":"2026-01-06",
+        self.assertEqual(result["improvements"],[{"exerciseId":1,"name":"杠铃深蹲","date":"2026-01-06",
                         "previous":65,"weight":71,"delta":6}])
         day=build_report(self.state,"2026-01-06","2026-01-06")
         self.assertEqual(day["improvements"][0]["previous"],70)
@@ -59,7 +59,7 @@ class Reports(unittest.TestCase):
 
     def test_load_change_uses_first_and_last_or_latest_prior_day(self):
         week=build_report(self.state,"2026-01-05","2026-01-08","week")
-        self.assertEqual(week["loadChanges"],[{"name":"杠铃深蹲","firstDate":"2026-01-05",
+        self.assertEqual(week["loadChanges"],[{"exerciseId":1,"name":"杠铃深蹲","firstDate":"2026-01-05",
                          "lastDate":"2026-01-06","first":70,"last":71,"delta":1}])
         daily=build_report(self.state,"2026-01-05","2026-01-05")
         self.assertEqual(daily["loadChanges"][0]["firstDate"],"2026-01-01")

@@ -325,8 +325,11 @@ class Handler(BaseHTTPRequestHandler):
                     span=int(q.get("days","7"))
                     end=min(selected,date.today().isoformat())
                     start=body_heatmap.period_start(end,span)
+                    exercise=int(q["exercise"]) if "exercise" in q else None
+                    if exercise is not None and exercise not in {e["id"] for e in self.store.exercises(db,uid)}:
+                        raise Problem(400,"请选择当前档案中的动作。")
                     rows=self.store.records(db,uid,"workouts",first=start,last=end)
-                    self.json_out(200,body_heatmap.report(rows,end,span));return
+                    self.json_out(200,body_heatmap.report(rows,end,span,exercise));return
                 if route=="performance" and method=="GET":
                     db.execute("BEGIN")
                     workouts=self.store.records(db,uid,"workouts",last=selected)

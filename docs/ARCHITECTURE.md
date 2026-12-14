@@ -18,6 +18,9 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `backend/reminders.py`、`desktop_reminders.py` | 依据本机时间和任务状态生成提醒。网页与桌面托盘共享事务和去重记录 |
 | `backend/formulas.py`、`coach.py` | 餐食解析与营养计算、训练统计和本地规则反馈 |
 | `backend/planning.py`、`journal.py` | 目标草案、有效期历史、按日完整性和复盘比较 |
+| `backend/workout_summary.py`、`reports.py`、`frontend/share-card.js` | 复盘和分享按动作归并相同剂量的组次。分享预览、保存和系统分享共用同一张本机画布 |
+| `backend/muscle_atlas.py`、`body_heatmap.py` | 动作分工、解剖分区与合并肌群的去重、加权组、近七天负担和强度记录覆盖 |
+| `frontend/muscle-drawing.js`、`body-heatmap.js` | 正背面表层及深层图、局部放大、选肌肉查动作和训练日历联动 |
 | `backend/modelservice.py` | 模型服务配置、当前账户保护的密钥、经确认的模型调用 |
 | `backend/training_planner.py`、`backend/training_plan_model.py` | 分类目标、分化配置、本地推荐、模型摘要及结果校验 |
 | `backend/foodvision.py`、`frontend/squat.js` | 饮食照片识别草稿、本机深蹲识别与视频结果复核 |
@@ -41,6 +44,8 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `/api/next-meal`、`/api/next-meal/preferences` | 按当日目标、已记录摄入及饮食偏好生成本机餐食候选，提交时才保存偏好 |
 | `/api/plan`、`/api/plan/apply` | 生成草案，确认后采纳所选能量或动作 |
 | `/api/review`、`/api/review/generate` | 读取本地复盘与待发送摘要，确认后向配置的文字模型发送 |
+| `GET /api/body-heatmap?days=7&date=年-月-日&exercise=动作编号` | 时段可选 7 或 28 天，日期与动作可省略。按当前档案验证动作，返回训练分区、整体肌群、细分区域、动作角色与未归类组数 |
+| `GET /api/report` | 按日期范围返回每日明细、汇总、已完成动作、趋势、体重和负重变化。预览不写入数据 |
 | `/api/model`、`/api/model/test` | 管理当前档案的文字服务配置，按次授权测试 |
 | `/api/training-planner` | 读取训练分化、目标目录和草案，保存当前档案的分化与目标 |
 | `POST /api/training-planner/preview` | 校验未保存的设置并生成临时本机草案，无需发起外部模型请求 |
@@ -48,7 +53,6 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `/api/next-training`、`/api/next-training/parse`、`/api/next-training/preview`、`/api/next-training/apply` | 按档案目标、实际训练、恢复和单次条件生成草案。文字在本机提取为可编辑的结构化条件。只有确认后的动作才写入计划 |
 | `/api/food-vision` | 逐次确认后调用已配置的饮食照片识别服务，返回待核对的菜品和分量 |
 | `/api/training-video/confirm` | 复核深蹲数据后，将这一组与逐次节奏写入实际训练 |
-| `/api/body-heatmap` | 只读汇总最近 7 天或 28 天按部位记录的正式完成组 |
 | `/api/export` | 导出当前档案的结构化记录，不导出密钥 |
 
 健身照片仅在本机保存、播放及导出。深蹲视频在浏览器内分析，保存实际训练时只提交确认后的次数和节奏。饮食照片仅在用户核对接收方并逐次授权后发送到已配置的图像服务。文字复盘使用独立确认的文本摘要。

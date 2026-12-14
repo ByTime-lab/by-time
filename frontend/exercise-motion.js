@@ -302,9 +302,40 @@
   }
 
   const unknown = {name: 'generic', from: standing, peak: marchTop, equipment: '', support: '', speed: 1.4};
-  function icon(exercise) {
+  function resolve(exercise) {
     const id = Number(typeof exercise === 'number' ? exercise : exercise?.exerciseId ?? exercise?.id);
-    const profile = profiles.get(id) || profiles.get(knownNames.get(nameKey(exercise?.name))) || unknown;
+    return profiles.get(id) || profiles.get(knownNames.get(nameKey(exercise?.name))) || unknown;
+  }
+
+  // The still image and the animated library use the same joints and equipment.
+  function draw(ctx, exercise, x, y, size, accent) {
+    const profile = resolve(exercise);
+    if (profile === unknown) return false;
+    const {from, peak, equipment} = profile;
+    const pose = equipment === 'close-bar' ? from : peak;
+    const end = figure(pose), start = figure(pose === from ? peak : from);
+    const stroke = (d, width, color) => {
+      if (!d) return;
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.stroke(new Path2D(d));
+    };
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size / 64, size / 64);
+    ctx.lineCap = ctx.lineJoin = 'round';
+    stroke('M5 56H59', 1, '#465040');
+    stroke(support[profile.support], 1.9, '#939f91');
+    stroke(start.body, 1.6, '#475246');
+    stroke(end.rear, 2.3, '#838f7e');
+    stroke(end.body, 2.9, accent);
+    stroke(props(pose, equipment), 2, '#f6f9f2');
+    ctx.restore();
+    return true;
+  }
+
+  function icon(exercise) {
+    const profile = resolve(exercise);
     const {from, peak, equipment, speed, name} = profile;
     const bench = support[profile.support] || '';
     const a = figure(from), b = figure(peak);
@@ -326,5 +357,5 @@
     button.title = button.getAttribute('aria-label');
   }
 
-  window.ByTimeExerciseMotion = Object.freeze({icon, player, play});
+  window.ByTimeExerciseMotion = Object.freeze({icon, player, play, draw});
 })();

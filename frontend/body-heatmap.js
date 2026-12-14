@@ -1,226 +1,369 @@
+/* Both maps use the same anatomy layer, selected movement and muscle. */
 (() => {
   'use strict';
 
   const $ = (node, selector) => node.querySelector(selector);
   const escape = value => String(value ?? '').replace(/[&<>"']/g, character =>
-    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[character]);
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
   const format = value => Number(value).toLocaleString('zh-CN', {maximumFractionDigits:2});
   const shortDate = value => value ? Number(value.slice(5,7)) + '月' + Number(value.slice(8,10)) + '日' : '—';
-
-  const silhouette = 'M52 37c1 7-2 10-7 12l-11 4c-8 3-12 12-13 22l-4 21-3 12-5 22-3 9c-1 6 1 13 5 13 2 0 3-3 4-6l3-6 6-19 4-13 5-25c2 9 4 15 4 23s-2 17-3 28c-2 13-1 27 0 40l2 15c0 10-1 20 1 29l2 14-3 7c-1 2 1 4 4 4h10c4 0 5-3 5-6l-2-9c1-11 3-22 3-32l-1-14 4-23 3-13 3 13 4 23-1 14c0 10 2 21 3 32l-2 9c0 3 1 6 5 6h10c3 0 5-2 4-4l-3-7 2-14c2-9 1-19 1-29l2-15c1-13 2-27 0-40-1-11-3-20-3-28s2-14 4-23l5 25 4 13 6 19 3 6c1 3 2 6 4 6 4 0 6-7 5-13l-3-9-5-22-3-12-4-21c-1-10-5-19-13-22l-11-4c-5-2-8-5-7-12Z';
-  const head = 'M46 21c0-11 5-17 14-17s14 6 14 17c0 13-6 22-14 22s-14-9-14-22Z';
-
-  // The left half of each illustrated region is mirrored to select both sides together.
-  const front = {
-    shoulders: 'M34 56c4-2 8-4 13-5l-5 7c-4 2-8 8-11 14l-6 1c1-7 4-14 9-17Z',
-    chest: 'M43 59c4-3 10-5 15-4v22c-6 3-12 2-17-1l-4-5c1-5 3-9 6-12Z',
-    biceps: 'M30 75c2 4 1 10 0 14l-4 12-6-3 4-20c1-2 3-3 6-3Z',
-    forearms: 'M20 101l5 3-3 12-5 15-5-1 3-15c1-6 3-10 5-14Z',
-    core: 'M40 80c6 3 12 4 18 1v38l-5 6-12-8 1-9c0-13-2-20-2-28Z',
-    quadriceps: 'M42 125c6 2 10 5 14 10l-4 22-3 16-5 8-6-6-2-18c-1-12 1-24 6-32Z',
-    calves: 'M40 187l7-3 3 13-3 24-6 7-3-16Z',
-  };
-  const back = {
-    shoulders: front.shoulders,
-    back: 'M49 51l9-5v71l-8 4-10-6 2-14-5-17-3-10c3-8 9-16 15-23Z',
-    triceps: 'M29 75c2 3 2 8 1 13l-5 14-5-4 4-20c1-2 3-3 5-3Z',
-    forearms: front.forearms,
-    glutes: 'M41 121c5-1 11 1 17 4v13c-5 6-16 7-22 1 0-6 2-14 5-18Z',
-    hamstrings: 'M36 144c5 4 12 4 17 1l1 10-4 19-6 7-6-6Z',
-    calves: 'M39 186l5-3 6 6 1 11-4 18-4 8h-3l-2-15Z',
-  };
-
-  const frontMuscles = {
-    'anterior-deltoid': 'M34 57l10-5-3 8-6 12-5 2 2-10Z',
-    'lateral-deltoid': 'M33 58l-2 6-2 11-6 3 2-10 4-7Z',
-    'pectoralis-major': 'M44 59c4-3 9-5 14-4v21c-6 3-12 3-17 0l-4-4c1-5 4-10 7-13Z',
-    'biceps-brachii': front.biceps,
-    'brachioradialis': 'M19 101l4 3-4 10-5 15-2-1 3-16Z',
-    'forearm-flexors': 'M23 105l4-1-3 12-5 13-4 2 4-13Z',
-    'serratus-anterior': 'M37 74l7 5 1 11-5 4-3-9-2-5Z',
-    'rectus-abdominis': 'M47 80l11 1v38l-5 6-6-6 2-12-2-16Z',
-    'obliques': 'M41 96l5-3 2 11-2 14-5 2 1-12Z',
-    'hip-flexors': 'M42 121l5-2 9 8v7l-7-4-8-4Z',
-    'adductors': 'M50 138l6 1-2 13-4 15-3 5 1-16Z',
-    'quadriceps': 'M42 127l7 5 2 7-4 18-2 15-3 9-5-6-2-18c-1-12 1-24 7-30Z',
-    'tibialis-anterior': 'M40 187l6-3 3 13-3 20-4 9-3-15Z',
-  };
-
-  const backMuscles = {
-    'lateral-deltoid': 'M33 58l-2 6-2 11-6 3 2-10 4-7Z',
-    'posterior-deltoid': 'M34 57l10-5-3 8-5 10-6 5 2-10Z',
-    'trapezius': 'M53 46l5-2v44l-7-12-4-12-7-9Z',
-    'rhomboids': 'M46 63l5 15 5 10-3 4-10-12 1-9Z',
-    'infraspinatus': 'M42 62l3 3-2 11-2 4-5-7Z',
-    'latissimus-dorsi': 'M35 77l7 4 9 12-1 13-3 10-7-4 2-13-3-10Z',
-    'erector-spinae': 'M53 91l5-2v30l-7 3-3-5 4-12Z',
-    'triceps-brachii': back.triceps,
-    'brachioradialis': front.brachioradialis,
-    'gluteus-medius': 'M41 117l7 3 9 4-8 4-12 3 2-10Z',
-    'gluteus-maximus': 'M37 132l13-3 8-4v13c-5 6-16 7-22 1Z',
-    'hamstrings': back.hamstrings,
-    'gastrocnemius': 'M39 186l5-3 6 6 1 9-5 11-4 1-4-6Z',
-    'soleus': 'M38 206l4 5 4-1-2 12-3 7-2-7Z',
-  };
-
+  const anatomy=window.ByTimeMuscleDrawing;
   const loadMessages = {
-    estimated: '已结合记录的训练强度', partial: '部分训练有强度记录',
-    'volume-only': '按日期和组数估计', none: '近期未记录该肌群训练', unknown: '近期暂无可估记录',
+    estimated:'已结合训练强度',partial:'部分训练有强度记录',
+    'volume-only':'按日期和组数估计',none:'近期未记录该肌群训练',unknown:'近期暂无可估记录'
   };
-  const loadDate = recent => recent ? shortDate(recent.start) + '至' + shortDate(recent.end) : '近七天';
+  const roleNames={primary:'主要发力',assist:'协同发力',stabilize:'稳定作用'};
+  const layers={surface:'表层',deep:'深层'};
+  const views={all:['全身','0 0 240 486'],upper:['上身','17 50 206 184'],lower:['下身','53 195 134 290'],
+    shoulder:['肩背','38 49 164 103'],arm:['手臂','5 92 110 157'],trunk:['躯干','55 109 130 125'],thigh:['髋腿','52 198 136 166'],calf:['小腿','60 334 120 130']};
+  const options=(items,key)=>Object.entries(items).map(([id,name])=>'<option value="'+escape(id)+'"'+(id===key?' selected':'')+'>'+escape(name)+'</option>').join('');
+  // Frame the actual muscle, including lower back and heads that cross layers.
+  const zoneByGroup={'肩部':'shoulder','胸部':'shoulder','肩袖':'shoulder','背部':'shoulder',
+    '上臂':'arm','手臂':'arm','前臂':'arm','躯干':'trunk','核心':'trunk','髋部':'thigh','大腿':'thigh','小腿':'calf'};
+  const zoneById={'erector-spinae':'trunk',multifidus:'trunk','serratus-anterior':'trunk','hip-flexors':'thigh'};
+  const frameFor=(muscle,view)=>{
+    if(view==='all')return view;
+    const zone=zoneById[muscle.id]||zoneByGroup[muscle.group];
+    if(!['upper','lower'].includes(view))return zone||view;
+    return ['thigh','calf'].includes(zone)?'lower':'upper';
+  };
+  const phaseRole=(action,key)=>Object.keys(roleNames).find(role=>action?.[role].includes(key));
 
-  function figure(outline, side, metric, muscles) {
-    const hotspots = Object.entries(outline).filter(([key]) => muscles[key]).map(([key, path]) => {
-      const muscle = muscles[key];
-      const value = metric === 'volume' ? format(muscle.equivalentSets) + ' 加权组'
-        : muscle.loadScore == null ? '暂无估计' : '负担指数 ' + format(muscle.loadScore);
-      const label = escape(muscle.label + '，' + value);
-      const level = metric === 'volume' ? muscle.volumeLevel : muscle.loadLevel;
-      const status = metric === 'load' && muscle.loadStatus === 'unknown' ? ' data-bh-unknown' : '';
-      return '<g class="bh-hotspot" role="button" tabindex="-1" aria-pressed="false" aria-label="' + label +
-        '" data-bh-region="' + key + '" data-bh-level="' + (level ?? 0) + '"' + status + '><title>' + label +
-        '</title><path d="' + path + '"/><path d="' + path + '" transform="translate(120 0) scale(-1 1)"/></g>';
-    }).join('');
-    return '<figure class="bh-figure"><svg viewBox="0 0 120 246" role="group" aria-label="' + side + '肌群">' +
-      '<path class="bh-body-outline" d="' + silhouette + '"/><path class="bh-body-outline" d="' + head + '"/>' +
-      '<path class="bh-body-seam" d="M60 47v80 M22 108l5 2m66 0 5-2 M36 182l10 4m28 0 10-4"/>' +
-      hotspots + '</svg><figcaption>' + side + '</figcaption></figure>';
-  }
-
-  function mapMarkup(metric, data, muscles) {
-    const volume = metric === 'volume';
-    const title = volume ? '训练量' : '近期肌肉负担（估计）';
-    const scale = volume ? '本期加权组，颜色为图内相对高低' : '近七天负担指数，颜色为图内相对高低';
-    const dates = volume ? shortDate(data.start) + '至' + shortDate(data.end) : loadDate(data.recent);
-    const face = data.detailed ? frontMuscles : front;
-    const rear = data.detailed ? backMuscles : back;
-    return '<section class="bh-map" data-bh-metric="' + metric + '" aria-label="' + title + '">' +
-      '<header><h3>' + title + '</h3><span>' + dates + '</span></header><div class="bh-figures">' +
-      figure(face, '正面', metric, muscles) + figure(rear, '背面', metric, muscles) + '</div>' +
-      '<div class="bh-legend" aria-label="' + scale + '"><span>' + (volume ? '加权组' : '负担指数') + '</span>' +
-      '<i aria-hidden="true" data-bh-level="0"></i><i aria-hidden="true" data-bh-level="1"></i><i aria-hidden="true" data-bh-level="2"></i>' +
-      '<i aria-hidden="true" data-bh-level="3"></i><i aria-hidden="true" data-bh-level="4"></i><span>图内相对高低</span></div></section>';
-  }
-
-  function drawing(data) {
-    const muscles = Object.fromEntries(data.muscles.map(muscle => [muscle.id, muscle]));
-    const groups = new Map();
-    for (const muscle of data.muscles) {
-      if (!groups.has(muscle.group)) groups.set(muscle.group, []);
-      groups.get(muscle.group).push(muscle);
+  function figure(outline,side,metric,model){
+    const {details,layer,action,view}=model;
+    const isFront=side===0;
+    const groups=new Map();
+    // The outside group identifies a composite muscle, each inside path a distinct head.
+    for(const [key,path] of Object.entries(outline)){
+      const m=details[key],parent=m.parent;
+      if(!groups.has(parent))groups.set(parent,[]);
+      const role=phaseRole(action,key);
+      const value=metric==='volume'?format(m.equivalentSets)+' 加权组'
+        :m.loadScore==null?'暂无估计':'负担指数 '+format(m.loadScore);
+      const label=escape([m.label,roleNames[role],value].filter(Boolean).join('，'));
+      const level=metric==='volume'?m.volumeLevel:m.loadLevel;
+      const status=metric==='load'&&m.loadStatus==='unknown'?' data-bh-unknown':'';
+      groups.get(parent).push('<g class="bh-hotspot" role="button" tabindex="-1" aria-pressed="false" aria-label="'+label+
+        '" data-bh-region="'+key+'" data-bh-level="'+(level??0)+'"'+status+(role?' data-role="'+role+'"':'')+'><title>'+label+
+        '</title><path d="'+path+'"/><path d="'+path+'" transform="'+anatomy.mirror+'"/></g>');
     }
-    const options = [...groups].map(([group, rows]) => '<optgroup label="' + escape(group) + '">' +
-      rows.map(row => '<option value="' + escape(row.id) + '">' + escape(row.label) + '</option>').join('') + '</optgroup>').join('');
-    return '<label class="bh-select">查看肌群<select data-bh-select>' + options + '</select></label>' +
-      '<div class="bh-layout">' + mapMarkup('volume', data, muscles) + mapMarkup('load', data, muscles) + '</div>' +
-      '<div class="bh-current" data-bh-current role="status"></div><div class="bh-sources" data-bh-sources></div>';
+    const regions=Array.from(groups,([key,parts])=>model.parents.has(key)
+      ?'<g class="bh-hotspot bh-composite" data-bh-region="'+key+'" role="group" aria-label="'+escape(model.aggregate[key].label)+'">'+parts.join('')+'</g>'
+      :parts.join('')).join('');
+    const label=isFront?'正面':'背面';
+    const outlinePaths=layer==='deep'?Object.values(anatomy.drawings.surface[side]).map(path=>'<path d="'+path+'"/><path d="'+path+'" transform="'+anatomy.mirror+'"/>').join(''):'';
+    return '<figure class="bh-figure"><svg role="group" viewBox="'+views[view][1]+'" aria-label="'+label+layers[layer]+'肌肉">'
+      +anatomy.base(isFront)+'<g class="bh-ghost">'+outlinePaths+'</g>'+regions+anatomy.lines(isFront,layer)
+      +'</svg><figcaption>'+label+'</figcaption></figure>';
   }
 
-  function forDisplay(result) {
-    if (Array.isArray(result.muscles)) return {...result, detailed:true};
-    return {...result, detailed:false, muscleMappedSets:result.mappedSets, muscles:result.regions.map(region => ({
-      ...region, equivalentSets:region.sets, volumeLevel:region.level, loadStatus:'unknown', exercises:[],
-    }))};
+  function mapMarkup(metric,model){
+    const {data,layer}=model;
+    const volume=metric==='volume',title=volume?'训练量':'近期肌肉负担（估计）';
+    const dates=shortDate(volume?data.start:data.recent.start)+'至'+shortDate(data.end);
+    const scale=volume?'加权组':'负担指数';
+    return '<section class="bh-map" data-bh-metric="'+metric+'" aria-label="'+title+'"><header><h3>'+title+'</h3><span>'+dates+'</span></header>'
+      +'<div class="bh-figures" data-bh-view="'+model.view+'">'+anatomy.drawings[layer].map((paths,i)=>figure(paths,i,metric,model)).join('')+'</div>'
+      +'<div class="bh-legend" aria-label="'+scale+'，图内相对高低"><span>'+scale+'　低</span>'
+      +[0,1,2,3,4].map(i=>'<i aria-hidden="true" data-bh-level="'+i+'"></i>').join('')+'<span>高</span></div></section>';
   }
 
-  function detail(muscle, data) {
-    const title = '<h3>' + escape(muscle.label) + '</h3>';
-    const volume = data.muscleMappedSets ? format(muscle.equivalentSets) + ' ' + (data.detailed ? '加权组' : '组') : '暂无肌群记录';
-    const last = muscle.latest ? '最近训练 ' + shortDate(muscle.latest) : '本期未记录该肌群训练';
-    const summary = data.muscleMappedSets && data.detailed
-      ? '<small>主要 ' + format(muscle.primarySets) + ' 组 · 辅助 ' + format(muscle.secondarySets) + ' 组</small>' : '';
-    const load = muscle.loadScore == null ? '暂无估计' : format(muscle.loadScore);
-    const coverage = muscle.recentSets ? ' · ' + format(muscle.recentRatedSets) + '／' + format(muscle.recentSets) + ' 组有强度记录' : '';
-    const loadNote = muscle.loadStatus === 'unknown' && data.recent?.completedSets ? '近期暂无可归入肌群的训练' : loadMessages[muscle.loadStatus];
-    return '<div class="bh-muscle">' + title + '<small>' + last + '</small></div>' +
-      '<dl><div><dt>训练量</dt><dd>' + volume + '</dd>' + summary + '</div>' +
-      '<div><dt>近期负担指数</dt><dd>' + load + '</dd><small>' + loadNote + coverage + '</small></div></dl>';
+  function muscleOptions(model){
+    const groups=new Map();
+    for(const m of Object.values(model.details)){
+      if(m.layer!==model.layer)continue;
+      if(!groups.has(m.group))groups.set(m.group,[]);
+      const list=groups.get(m.group);
+      if(model.parents.has(m.parent)&&!list.includes(m.parent))list.push(m.parent);
+      list.push(m.id);
+    }
+    return [...groups].map(([group,keys])=>'<optgroup label="'+escape(group)+'">'+keys.map(key=>{
+      const m=model.details[key]||model.aggregate[key];
+      return '<option value="'+key+'">'+escape(m.label)+(model.parents.has(key)?'（整体）':'')+'</option>';
+    }).join('')+'</optgroup>').join('');
   }
 
-  function sources(muscle) {
-    if (!muscle.exercises?.length) return '';
-    const actions = muscle.exercises.map(exercise => {
-      const roles = [exercise.primarySets && '主要 ' + format(exercise.primarySets) + ' 组',
-        exercise.secondarySets && '辅助 ' + format(exercise.secondarySets) + ' 组'].filter(Boolean).join(' · ');
-      return '<li><span>' + escape(exercise.name) + '<small>' + roles + '</small></span><strong>' +
-        format(exercise.equivalentSets) + ' 加权组</strong></li>';
+  function exerciseOptions(model){
+    const recent=[],others=[];
+    for(const ex of model.library){
+      const a=model.data.actions[ex.id];
+      const recorded=a?(a.work||a.warmup||a.mobility):model.data.unassigned[ex.id];
+      const row='<option value="'+ex.id+'"'+(ex.id===model.exercise?' selected':'')+'>'+escape(ex.name)+'</option>';
+      (recorded?recent:others).push(row);
+    }
+    return '<option value="">全部动作</option>'+(recent.length?'<optgroup label="本期已练">'+recent.join('')+'</optgroup>':'')
+      +'<optgroup label="动作库">'+others.join('')+'</optgroup>';
+  }
+
+  // Public reading links only. No exercise, date or profile information enters the URL.
+  const textbooks=[
+    ['肩带与上肢','https://openstax.org/books/anatomy-and-physiology-2e/pages/11-5-muscles-of-the-pectoral-girdle-and-upper-limbs'],
+    ['躯干与腹壁','https://openstax.org/books/anatomy-and-physiology-2e/pages/11-4-axial-muscles-of-the-abdominal-wall-and-thorax'],
+    ['骨盆与下肢','https://openstax.org/books/anatomy-and-physiology-2e/pages/11-6-appendicular-muscles-of-the-pelvic-girdle-and-lower-limbs'],
+    ['关节运动','https://pressbooks.bccampus.ca/humanbiomechanics/chapter/9-5-types-of-body-movements/'],
+    ['肌肉协作','https://pressbooks.bccampus.ca/humanbiomechanics/chapter/11-1-interactions-of-skeletal-muscles-their-fascicle-arrangement-and-their-lever-systems/']
+  ];
+  const studies=[
+    ['肩外旋姿势',15296366,[47,83]],['卧推握距',34198674,[4,40]],
+    ['划船与下拉',15228624,[6,8,9,29,44,45]],['三角肌分束',39593452,[7,30,31,34,42,84,85]],
+    ['肩胛运动',12774999,[7,15,16,30,31,60,85]],['屈肘与握法',29409427,[32,33,39,48]],
+    ['深蹲幅度',31230110,[1,13,27,37]],['硬拉变式',32107499,[2,5,35,55]],
+    ['腿弯举姿势',33009197,[51,65]],['直膝与屈膝提踵',38156065,[22,66]],
+    ['间接组折算',41343037,[]]
+  ];
+  function references(exercise){
+    const link=([label,url])=>'<a href="'+url+'" target="_blank" rel="noopener noreferrer">'+label+' ↗</a>';
+    const papers=studies.filter(([, ,ids])=>!exercise||!ids.length||ids.includes(exercise));
+    return '<div class="bh-links"><b>教材</b>'+textbooks.map(link).join('')+'</div>'
+      +'<div class="bh-links"><b>研究</b>'+papers.map(([title,id])=>link([title,'https://pubmed.ncbi.nlm.nih.gov/'+id+'/'])).join('')+'</div>';
+  }
+
+  function rolePanel(model){
+    const {action,details,exercise}=model;
+    if(!exercise)return '';
+    if(!action)return '';
+    const items=Object.entries(roleNames).map(([role,title])=>{
+      const keys=action[role];
+      if(!keys.length)return '';
+      const buttons=keys.map(k=>'<button type="button" data-bh-muscle="'+k+'" aria-pressed="false">'+escape(details[k].label)+'</button>').join('');
+      return '<div data-bh-role="'+role+'"><b>'+title+'</b><div>'+buttons+'</div></div>';
     }).join('');
-    return '<h4>本期贡献动作</h4><ul>' + actions + '</ul>';
+    const note=!action.included?'只示意参与部位，不折算为力量训练组。':!action.work?'没有已完成的正式组，轮廓仅示意参与部位。':'轮廓表示动作分工，填色表示正式组记录。';
+    return '<div class="bh-action"><p>'+escape(action.action)+'</p><div class="bh-roles">'+items+'</div>'
+      +'<small>'+note+'</small></div>';
   }
 
-  function mount(root,ctx,anchor = $(root,'.pf-shell') || $(root,'.fx-head')) {
-    if (!anchor || $(root,'.bh-card')) return;
-    const card = document.createElement('section');
-    card.className = 'fx-card bh-card';
-    card.tabIndex = -1;
+  function detail(m,model){
+    const {data}=model;
+    const title='<h3>'+escape(m.label)+'</h3>';
+    const volume=data.muscleMappedSets?format(m.equivalentSets)+' 加权组':'暂无肌群记录';
+    const involved=phaseRole(model.action,m.id);
+    const last=m.latest?'最近训练 '+shortDate(m.latest):m.stabilizingSets?'仅参与稳定':
+      involved&&model.action.warmup?'热身参与 · 不计正式组':involved?'可能参与 · '+roleNames[involved]:'本期未记录该肌群训练';
+    const parts=[m.primarySets&&'主要 '+format(m.primarySets)+' 组',m.secondarySets&&'辅助 '+format(m.secondarySets)+' 组',
+      m.stabilizingSets&&'稳定 '+format(m.stabilizingSets)+' 组'].filter(Boolean);
+    const summary=parts.length?'<small>'+parts.join(' · ')+'</small>':'';
+    const load=m.loadScore==null?'暂无估计':format(m.loadScore);
+    const coverage=m.recentSets&&m.recentRatedSets?' · '+format(m.recentRatedSets)+'／'+format(m.recentSets)+' 组有强度记录':'';
+    const loadNote=m.loadStatus==='unknown'&&data.recent.completedSets?'近期暂无可归入肌群的训练':loadMessages[m.loadStatus];
+    const children=model.parents.has(m.id)?Object.values(model.details).filter(child=>child.parent===m.id):[];
+    const pieces=children.map(child=>'<button type="button" data-bh-muscle="'+child.id+'">'+escape(child.label)+'</button>').join('');
+    return '<div class="bh-muscle">'+title+'<small>'+last+'</small></div>'
+      +(m.function?'<p>'+escape(m.function)+'</p>':pieces?'<div class="bh-children">'+pieces+'</div>':'')
+      +'<dl><div><dt>训练量</dt><dd>'+volume+'</dd>'+summary+'</div>'
+      +'<div><dt>近期负担指数</dt><dd>'+load+'</dd><small>'+loadNote+coverage+'</small></div></dl>';
+  }
+
+  function sources(muscle){
+    if(!muscle.exercises?.length)return '';
+    const rows=muscle.exercises.map(exercise=>{
+      const roles=[exercise.primarySets&&'主要 '+format(exercise.primarySets)+' 组',
+        exercise.secondarySets&&'辅助 '+format(exercise.secondarySets)+' 组',
+        exercise.stabilizingSets&&'稳定 '+format(exercise.stabilizingSets)+' 组'].filter(Boolean).join(' · ');
+      return '<li><button type="button" data-bh-exercise-id="'+exercise.id+'"><span>'+escape(exercise.name)+'<small>'+roles+'</small></span><strong>'
+        +(exercise.equivalentSets?format(exercise.equivalentSets)+' 加权组':'不计组')+'</strong></button></li>';
+    }).join('');
+    return '<h4>涉及动作</h4><ul>'+rows+'</ul>';
+  }
+
+  function mount(root,ctx,anchor=$(root,'.pf-shell')||$(root,'.fx-head'),through=ctx.state.today){
+    if(!anchor||$(root,'.bh-card'))return;
+    const card=document.createElement('section');
+    card.className='fx-card bh-card';
+    card.tabIndex=-1;
     card.setAttribute('aria-label','全身训练热图');
-    card.innerHTML = '<header class="bh-header"><h2>全身训练热图</h2>' +
-      '<div class="bh-periods" role="group" aria-label="训练量统计时段"><button type="button" data-bh-period="7" aria-pressed="true">近七天</button>' +
-      '<button type="button" data-bh-period="28" aria-pressed="false">近二十八天</button></div></header>' +
-      '<p class="bh-summary" data-bh-summary role="status"></p><div class="bh-main" data-bh-main></div>' +
-      '<p class="bh-caption">主要肌肉按整组计，辅助肌肉按半组计。负担由过去七天的训练组数、日期和已记录的强度估计。肌肉损伤和恢复状态需要另外评估。</p>';
+    card.innerHTML='<header class="bh-header"><h2>全身训练热图</h2>'
+      +'<div class="bh-periods" role="group" aria-label="训练量统计时段"><button type="button" data-bh-period="7" aria-pressed="true">近七天</button>'
+      +'<button type="button" data-bh-period="28" aria-pressed="false">近二十八天</button></div></header>'
+      +'<p class="bh-summary" data-bh-summary role="status"></p><div class="bh-main" data-bh-main></div>'
+      +'<details class="bh-method"><summary>热图怎么看</summary>'
+      +'<p>按动作的常见做法推断。正式组按主要肌肉一组、协同肌肉半组计算。稳定作用、热身、活动度和未完成组不计。左右侧合并显示，同一组可涉及多块肌肉，各部位不能相加。</p>'
+      +'<p>颜色深浅只在同一张图内比较。近七天负担按完成组、日期和已记录的主观强度估计。缺少强度时只看组数和日期。这个指数不能测量肌肉激活、疲劳或损伤。</p>'
+      +'<p>图示简化了层次和重叠关系，点肌肉名称可切换到对应层。不同握距、姿势和活动幅度会改变实际分工。</p>'
+      +'<small>参考《解剖学与生理学》和《人体运动生物力学》。分工和指数是步时的估计。以下链接打开外部原文。</small><div data-bh-refs></div></details>';
     anchor.after(card);
-    const output = $(card,'[data-bh-main]');
-    const summary = $(card,'[data-bh-summary]');
-    let period = 7, active, data, revision = 0;
-
-    function select(key) {
-      const muscle = data?.muscles.find(item => item.id === key);
-      if (!muscle) return;
-      active = key;
-      for (const control of card.querySelectorAll('[data-bh-region]')) {
-        control.setAttribute('aria-pressed', String(control.dataset.bhRegion === key));
-      }
-      $(card,'[data-bh-select]').value = key;
-      $(card,'[data-bh-current]').innerHTML = detail(muscle, data);
-      $(card,'[data-bh-sources]').innerHTML = sources(muscle);
+    const output=$(card,'[data-bh-main]'),summary=$(card,'[data-bh-summary]');
+    const throughDate=day=>day&&day<ctx.state.today?day:ctx.state.today;
+    const model={library:ctx.state.exercises,date:throughDate(through),period:7,exercise:null,view:'all',layer:'surface',active:null,metric:'volume'};
+    function markMetric(key){
+      model.metric=key;
+      for(const b of card.querySelectorAll('[data-bh-show]'))b.setAttribute('aria-pressed',String(b.dataset.bhShow===key));
     }
-
-    async function load() {
-      const request = ++revision;
-      summary.textContent = '正在读取训练记录…';
-      output.innerHTML = '';
-      try {
-        const result = await ctx.api('body-heatmap?days=' + period);
-        if (request !== revision || !card.isConnected) return;
-        data = forDisplay(result);
-        const range = shortDate(data.start) + '至' + shortDate(data.end) + ' · ';
-        summary.textContent = range + (data.muscleMappedSets
-          ? format(data.trainingDays) + ' 天有正式训练 · ' + format(data.muscleMappedSets) + ' 组可归入肌群'
-          : data.completedSets ? '有正式训练，本期暂无可归入肌群的组数' : '本期暂无已完成的正式训练');
-        output.innerHTML = drawing(data);
-        const highest = data.muscles.reduce((first, muscle) => !first || muscle.equivalentSets > first.equivalentSets ? muscle : first, null);
-        const available = data.muscles.some(muscle => muscle.id === active);
-        if (highest) select(available ? active : highest.id);
-      } catch (error) {
-        if (request !== revision || !card.isConnected) return;
-        summary.textContent = error.message;
-        output.innerHTML = '<button class="fx-btn fx-secondary" type="button" data-bh-retry>重新读取</button>';
+    function showMetric(key){
+      markMetric(key);
+      const slider=$(output,'.bh-layout');
+      slider.scrollLeft=key==='volume'?0:slider.scrollWidth;
+    }
+    let revision=0;
+    function choose(key){
+      const muscle=model.details[key]||model.aggregate[key];
+      if(!muscle)return;
+      model.active=key;
+      for(const control of card.querySelectorAll('[data-bh-region]')){
+        const id=control.dataset.bhRegion;
+        const chosen=id===key||model.details[id]?.parent===key;
+        if(control.hasAttribute('role')&&control.getAttribute('role')==='button')control.setAttribute('aria-pressed',String(chosen));
+        control.classList.toggle('is-selected',chosen);
+      }
+      for(const button of card.querySelectorAll('.bh-roles [data-bh-muscle]')){
+        button.setAttribute('aria-pressed',String(button.dataset.bhMuscle===key));
+      }
+      $(card,'[data-bh-select]').value=key;
+      $(card,'[data-bh-current]').innerHTML=detail(muscle,model);
+      if(!model.exercise)$(card,'[data-bh-sources]').innerHTML=sources(muscle);
+    }
+    function select(key){
+      const muscle=model.details[key],old=model.layer;
+      if(muscle)model.layer=muscle.layer;
+      const item=muscle||model.aggregate[key];
+      if(!item)return;
+      const zoom=model.view;
+      model.view=frameFor(item,zoom);
+      if(old!==model.layer||zoom!==model.view){
+        model.active=key;
+        draw('[data-bh-select]');
+      }else choose(key);
+    }
+    function draw(focus){
+      const {action,data,layer,view}=model;
+      const buttons=Object.entries(layers).map(([id,label])=>'<button type="button" data-bh-layer="'+id+'" aria-pressed="'+(layer===id)+'">'+label+'</button>').join('');
+      output.innerHTML='<div class="bh-controls">'
+        +'<label class="bh-select">动作<select data-bh-exercise>'+exerciseOptions(model)+'</select></label>'
+        +'<label class="bh-select">肌肉<select data-bh-select>'+muscleOptions(model)+'</select></label>'
+        +'<div class="bh-switch"><div class="bh-periods" role="group" aria-label="解剖层次">'+buttons+'</div>'
+        +'<label class="bh-select"><select data-bh-zoom aria-label="放大区域">'+options(Object.fromEntries(Object.entries(views).map(([key,item])=>[key,item[0]])),view)+'</select></label></div></div>'
+        +'<div class="bh-periods bh-tabs" role="group" aria-label="热图指标"><button type="button" data-bh-show="volume">训练量</button><button type="button" data-bh-show="load">近期负担</button></div>'
+        +'<div class="bh-layout">'+mapMarkup('volume',model)+mapMarkup('load',model)+'</div>'
+        +'<div class="bh-info"><div class="bh-current" data-bh-current role="status"></div>'
+        +(action?rolePanel(model):'<div class="bh-sources" data-bh-sources></div>')+'</div>';
+      const slider=$(output,'.bh-layout');
+      showMetric(model.metric);
+      slider.addEventListener('scroll',()=>{
+        if(slider.scrollWidth>slider.clientWidth)markMetric(slider.scrollLeft>slider.clientWidth/2?'load':'volume');
+      },{passive:true});
+      const available=[...card.querySelectorAll('[data-bh-select] option')].map(el=>el.value);
+      const visible=available.filter(k=>{
+        const item=model.details[k]||model.aggregate[k];
+        return frameFor(item,model.view)===model.view;
+      });
+      const pool=visible.length?visible:available;
+      const best=pool.map(k=>model.details[k]||model.aggregate[k]).sort((a,b)=>b.equivalentSets-a.equivalentSets)[0];
+      const candidate=action&&[...action.primary,...action.assist,...action.stabilize].find(k=>pool.includes(k));
+      if(model.exercise&&!action){
+        $(card,'[data-bh-current]').textContent='这个动作尚未标注参与肌肉，无法估计训练量和近期负担。';
+        $(card,'[data-bh-select]').value='';
+      }else if(best)choose(pool.includes(model.active)?model.active:candidate||best.id);
+      if(focus)$(card,focus)?.focus({preventScroll:true});
+    }
+    function apply(result){
+      model.data=result;
+      model.aggregate=Object.fromEntries(result.muscles.map(m=>[m.id,m]));
+      model.details=Object.fromEntries(result.anatomy.map(m=>[m.id,m]));
+      model.parents=new Set(result.anatomy.filter(m=>m.parent!==m.id).map(m=>m.parent));
+      model.action=result.actions[model.exercise];
+      $(card,'[data-bh-refs]').innerHTML=references(model.exercise);
+      if(!model.active&&model.action){
+        const a=model.action,key=a.primary[0]||a.assist[0]||a.stabilize[0];
+        model.active=key;
+        model.layer=model.details[key].layer;
+      }
+      if(!model.active&&!model.exercise){
+        const best=result.anatomy.reduce((a,b)=>b.equivalentSets>a.equivalentSets?b:a);
+        if(best.equivalentSets){
+          model.layer=best.layer;
+          model.active=best.parent;
+        }
+      }
+      const range=(result.start.slice(0,4)!==ctx.state.today.slice(0,4)?result.start.slice(0,4)+'年':'')
+        +shortDate(result.start)+'至'+shortDate(result.end)+' · ';
+      const skip=Object.values(result.unassigned).reduce((n,v)=>n+v,0);
+      if(model.exercise){
+        const a=model.action;
+        const label=model.library.find(x=>x.id===model.exercise)?.name||'所选动作';
+        const tally=a?[a.work?'正式 '+a.work+' 组':'',a.warmup?'热身 '+a.warmup+' 组':'',a.mobility?'活动度 '+a.mobility+' 组':''].filter(Boolean).join(' · '):'';
+        summary.textContent=range+label+' · '+(!a?(skip&&result.unassigned[model.exercise]?'正式 '+result.unassigned[model.exercise]+' 组':'自定义动作'):tally||'这段时间未练习')+(a?.warmup&&!a.work?' · 不计正式组':'');
+        return;
+      }
+      summary.textContent=range+(result.muscleMappedSets
+        ? format(result.trainingDays)+' 天有正式训练 · '+format(result.muscleMappedSets)+' 组可归入肌群'
+        : result.completedSets?'有正式训练，本期暂无可归入肌群的组数':'本期暂无已完成的正式训练')
+        +(!model.exercise&&skip?' · '+skip+' 组自定义动作未归类':'');
+    }
+    async function load(focus){
+      const request=++revision;
+      summary.textContent='正在读取训练记录…';
+      output.setAttribute('aria-busy','true');
+      try{
+        const result=await ctx.api('body-heatmap?days='+model.period+'&date='+encodeURIComponent(model.date)+(model.exercise?'&exercise='+model.exercise:''));
+        if(request!==revision||!card.isConnected)return;
+        apply(result);
+        draw(focus);
+      }catch(error){
+        if(request!==revision||!card.isConnected)return;
+        summary.textContent=error.message;
+        output.innerHTML='<button class="fx-btn fx-secondary" type="button" data-bh-retry>重新读取</button>';
+      }finally{
+        if(request===revision)output.removeAttribute('aria-busy');
       }
     }
-
-    card.addEventListener('click', event => {
-      const periodButton = event.target.closest('[data-bh-period]');
-      const region = event.target.closest('[data-bh-region]');
-      if (periodButton && Number(periodButton.dataset.bhPeriod) !== period) {
-        period = Number(periodButton.dataset.bhPeriod);
-        for (const btn of card.querySelectorAll('[data-bh-period]')) btn.setAttribute('aria-pressed', String(btn === periodButton));
+    function setExercise(id){
+      model.exercise=Number(id)||null;
+      model.active=null;
+      model.view='all';
+      model.layer='surface';
+      load('[data-bh-exercise]');
+    }
+    card.addEventListener('bt-through',event=>{
+      const date=throughDate(event.detail);
+      if(model.date===date)return;
+      model.date=date;
+      load();
+    });
+    card.addEventListener('bt-exercise',event=>{
+      const {id,date}=event.detail;
+      if(model.library.some(x=>x.id===id)){
+        model.date=throughDate(date);
+        setExercise(id);
+        card.scrollIntoView({block:'start'});
+      }
+    });
+    card.addEventListener('click',event=>{
+      const target=event.target.closest('button,[data-bh-region]');
+      if(!target)return;
+      const {bhPeriod,bhLayer,bhMuscle,bhRegion,bhExerciseId}=target.dataset;
+      if(bhPeriod&&Number(bhPeriod)!==model.period){
+        model.period=Number(bhPeriod);
+        for(const btn of card.querySelectorAll('[data-bh-period]'))btn.setAttribute('aria-pressed',String(btn===target));
         load();
       }
-      if (event.target.closest('[data-bh-retry]')) load();
-      if (region) select(region.dataset.bhRegion);
+      if(target.hasAttribute('data-bh-retry'))load();
+      if(target.dataset.bhShow)showMetric(target.dataset.bhShow);
+      if(bhExerciseId){
+        setExercise(bhExerciseId);
+        card.scrollIntoView({block:'start'});
+      }
+      if(bhLayer&&bhLayer!==model.layer){
+        model.layer=bhLayer;
+        model.active=null;
+        draw('[data-bh-layer="'+bhLayer+'"]');
+      }
+      if(bhMuscle||bhRegion)select(bhMuscle||bhRegion);
     });
-    card.addEventListener('change', event => {
-      if (event.target.matches('[data-bh-select]')) select(event.target.value);
+    card.addEventListener('change',event=>{
+      if(event.target.matches('[data-bh-select]'))select(event.target.value);
+      if(event.target.matches('[data-bh-exercise]'))setExercise(event.target.value);
+      if(event.target.matches('[data-bh-zoom]')){
+        model.view=event.target.value;
+        draw('[data-bh-zoom]');
+      }
     });
-    card.addEventListener('keydown',event => {
-      const hotspot = event.target.closest('.bh-hotspot');
-      if (!hotspot || !['Enter',' '].includes(event.key)) return;
+    card.addEventListener('keydown',event=>{
+      const hotspot=event.target.closest('.bh-hotspot');
+      if(!hotspot||!['Enter',' '].includes(event.key))return;
       event.preventDefault();
       select(hotspot.dataset.bhRegion);
     });
     load();
   }
-
-  window.ByTimeBodyHeatmap = Object.freeze({mount});
+  window.ByTimeBodyHeatmap=Object.freeze({mount});
 })();

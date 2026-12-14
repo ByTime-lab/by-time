@@ -276,6 +276,17 @@ try {
     return records.items.map(row => [row.weight, row.phase, row.volume, row.setIndex]);
   })()`);
   assert.deepEqual(session, [[20, 'warmup', 0, 1], [60, 'work', 300, 2], [60, 'work', 300, 3]]);
+  const workoutView = await evaluate(`(async () => {
+    const date = ${JSON.stringify(day)};
+    const suffix = '?mode=personal&date=' + date;
+    const chart = await (await fetch('/api/body-heatmap' + suffix + '&exercise=1')).json();
+    const report = await (await fetch('/api/report?mode=personal&from=' + date + '&to=' + date)).json();
+    const card = window.ByTimeShareCard.make(report,['training'],'day',new Set([1]));
+    return [chart.anatomy.length,chart.actions[1].work,chart.actions[1].warmup,
+      chart.anatomy.find(m=>m.id==='vastus-intermedius').equivalentSets,
+      card.canvas.width,card.canvas.height,report.summary.workoutCount,report.summary.sets];
+  })()`);
+  assert.deepEqual(workoutView,[61,2,1,2,1080,1440,1,3],'桌面热图与单页训练卡统计不符。');
   const importCheck = await evaluate(`(async () => {
     const post = async (path, body) => {
       const r = await fetch('/api/workout-import/'+path+'?mode=personal', {
