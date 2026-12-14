@@ -203,6 +203,16 @@
   add(81, 'wall-ball', wallBallLow, wallBallHigh, 'wall-ball', 'wall', 1.2);
   add(82, 'sprint', stride, sprintDrive, '', '', .55);
 
+  add(83, 'shoulder-rotation', bandRotateStart, bandRotateEnd);
+  add(84, 'incline-reverse-fly',
+    pose('46 16 40 22 25 36', '40 34 44 44', '35 31 38 41', '33 45 30 55', '21 45 16 55'),
+    pose('46 16 40 22 25 36', '49 24 58 27', '28 20 18 18', '33 45 30 55', '21 45 16 55'),
+    'dumbbells', 'incline-bench');
+  add(85, 'behind-cable-raise',
+    pose('32 9 31 16 31 34', '35 25 28 34', '23 24 29 32', '34 45 36 55', '28 45 26 55'),
+    pose('32 9 31 16 31 34', '43 18 55 19', '23 24 29 32', '34 45 36 55', '28 45 26 55'),
+    'low-cable', 'low-pulley');
+
   const nameKey = name => String(name ?? '').normalize('NFKC').replace(/\s/g, '').toLowerCase();
   const knownNames = new Map([
     ['深蹲', 1], ['硬拉', 5], ['卧推', 4], ['卷腹', 11], ['核心训练', 20], ['弹跳', 24],
@@ -212,6 +222,8 @@
   ]);
   const support = {
     bench: 'M14 42H47 M19 42V55 M42 42V55',
+    'incline-bench': 'M18 46L43 24 M28 38V55 M38 30V55',
+    'low-pulley': 'M7 10V55 M7 51H12',
     'rear-bench': 'M7 45H20 M9 45V55 M17 45V55',
     'thrust-bench': 'M8 44H22 M10 44V55 M20 44V55',
     'row-bench': 'M10 44H50 M14 44V55 M46 44V55',
@@ -265,6 +277,7 @@
       case 'sled-rope': return segment(hand, [53, 49]);
       case 'high-cable': return segment(hand, [55, 10]);
       case 'face-cable': return segment(hand, [55, 16]);
+      case 'low-cable': return segment([9, 51], hand) + circle([9, 51], 2);
       case 'row-cable': return segment(hand, [55, 29]);
       case 'lat-cable': return segment([31, 6], shift(hand, -11, 0)) + segment(hand, rearHand);
       case 'floor-band': return segment(hand, [33, 55]) + segment(rearHand, [28, 55]);
@@ -289,9 +302,40 @@
   }
 
   const unknown = {name: 'generic', from: standing, peak: marchTop, equipment: '', support: '', speed: 1.4};
-  function icon(exercise) {
+  function resolve(exercise) {
     const id = Number(typeof exercise === 'number' ? exercise : exercise?.exerciseId ?? exercise?.id);
-    const profile = profiles.get(id) || profiles.get(knownNames.get(nameKey(exercise?.name))) || unknown;
+    return profiles.get(id) || profiles.get(knownNames.get(nameKey(exercise?.name))) || unknown;
+  }
+
+  // The still image and the animated library use the same joints and equipment.
+  function draw(ctx, exercise, x, y, size, accent) {
+    const profile = resolve(exercise);
+    if (profile === unknown) return false;
+    const {from, peak, equipment} = profile;
+    const pose = equipment === 'close-bar' ? from : peak;
+    const end = figure(pose), start = figure(pose === from ? peak : from);
+    const stroke = (d, width, color) => {
+      if (!d) return;
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.stroke(new Path2D(d));
+    };
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size / 64, size / 64);
+    ctx.lineCap = ctx.lineJoin = 'round';
+    stroke('M5 56H59', 1, '#465040');
+    stroke(support[profile.support], 1.9, '#939f91');
+    stroke(start.body, 1.6, '#475246');
+    stroke(end.rear, 2.3, '#838f7e');
+    stroke(end.body, 2.9, accent);
+    stroke(props(pose, equipment), 2, '#f6f9f2');
+    ctx.restore();
+    return true;
+  }
+
+  function icon(exercise) {
+    const profile = resolve(exercise);
     const {from, peak, equipment, speed, name} = profile;
     const bench = support[profile.support] || '';
     const a = figure(from), b = figure(peak);
@@ -313,5 +357,5 @@
     button.title = button.getAttribute('aria-label');
   }
 
-  window.ByTimeExerciseMotion = Object.freeze({icon, player, play});
+  window.ByTimeExerciseMotion = Object.freeze({icon, player, play, draw});
 })();

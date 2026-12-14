@@ -3,10 +3,7 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from .store import day
-
-
-def _performed(workout):
-    return workout.get("completedSets", workout["sets"] if workout["done"] else 0)
+from .workout_summary import movements, performed as _performed
 
 
 def _workout(workout):
@@ -50,7 +47,7 @@ def _best_improvements(daily_loads, start):
             if prior is not None and d >= start and w["weight"] > prior:
                 if record is None:
                     before_gain = prior
-                record = {"name": w["name"], "date": d, "previous": before_gain,
+                record = {"exerciseId": w["exerciseId"], "name": w["name"], "date": d, "previous": before_gain,
                           "weight": w["weight"], "delta": round(w["weight"]-before_gain, 2)}
             prior = max(prior or 0, w["weight"])
         if record:
@@ -74,7 +71,7 @@ def _load_changes(daily_loads, start):
         else:
             before = dates[-2]
         a, b = by_day[before], by_day[after]
-        changes.append({"name":b["name"],"firstDate":before,"lastDate":after,"first":a["weight"],
+        changes.append({"exerciseId":b["exerciseId"], "name":b["name"],"firstDate":before,"lastDate":after,"first":a["weight"],
                         "last":b["weight"],"delta":round(b["weight"]-a["weight"],2)})
     return sorted(changes, key=lambda r:(r["delta"]==0,-abs(r["delta"]),r["name"]))
 
@@ -104,7 +101,7 @@ def build_report(state, start, end, bucket="day"):
     days = []
     totals = Counter()
     trend = {}
-    movement_counts = defaultdict(Counter)
+    actions = movements(w for w in workouts if start <= w["date"] <= end)
     dish_counts = Counter()
     for i in range(span):
         d = (first + timedelta(days=i)).isoformat()
@@ -116,9 +113,9 @@ def build_report(state, start, end, bucket="day"):
         load = sum(w["volume"] or 0 for w in logged)
         days.append({"date": d,"meals": meals,"workouts": workouts_today,
                      "weight": weights.get(d)})
-        totals.update(meals=len(meals), mealDays=bool(meals), energyDays=has_energy,
+        totals.update(meals=len(meals), mealDays=int(bool(meals)), energyDays=int(has_energy),
                       incompleteMeals=sum(not m["known"] for m in meals), kcal=kcal,
-                      trainingDays=bool(logged), workoutCount=len(logged),
+                      trainingDays=int(bool(logged)),
                       volume=load, sets=sum(w["actualSets"] for w in logged))
         key = d[:7] if bucket == "year" else d
         t = trend.setdefault(key, {"date": key, "energyDays": 0, "partial": False,
@@ -129,8 +126,7 @@ def build_report(state, start, end, bucket="day"):
         t["trained"] |= bool(logged)
         t["volume"] += load
         dish_counts.update(name for m in meals for name in m["dishes"])
-        for w in logged:
-            movement_counts[w["name"]].update(count=1, sets=w["actualSets"])
+
     for t in trend.values():
         t["kcal"] = round(t["kcal"]/t["energyDays"]) if t["energyDays"] else None
         t["volume"] = round(t["volume"], 1) if t["trained"] else None
@@ -138,13 +134,17 @@ def build_report(state, start, end, bucket="day"):
     first_weight, last_weight = recorded_weights[0] if recorded_weights else (None, None), recorded_weights[-1] if recorded_weights else (None, None)
     totals["volume"] = round(totals["volume"], 1)
     totals["kcal"] = round(totals["kcal"])
+    totals["workoutCount"] = len(actions)
+    for phase in ("warmup", "work", "mobility"):
+        totals[phase] = sum(m[phase] for m in actions)
+    if bucket != "day":
+        actions.sort(key=lambda m: (-m["count"], -m["sets"], m["name"]))
     loads = _daily_loads(workouts, end)
     return {"start": start, "end": end, "mode": state["mode"], "days": days, "summary": dict(totals),
             "trend": list(trend.values()), "weight": {"firstDate": first_weight[0], "first": first_weight[1],
             "lastDate": last_weight[0], "last": last_weight[1], "count": len(recorded_weights),
             "change": round(last_weight[1] - first_weight[1], 2) if len(recorded_weights)>1 else None},
-            "movements": [{"name": name, **count} for name, count in sorted(movement_counts.items(),
-                key=lambda element: (-element[1]["count"], -element[1]["sets"], element[0]))],
+            "movements": actions,
             "dishes": [{"name":name,"count":count} for name,count in sorted(dish_counts.items(),
                 key=lambda element: (-element[1], element[0]))],
             "improvements": _best_improvements(loads, start), "loadChanges": _load_changes(loads, start)}

@@ -57,7 +57,27 @@
 .daily-focus .macro-grid>div:nth-child(3) .bar span{background:#cd985b}
 .daily-focus .work-heading{margin:6px 0 4px}
 .daily-focus .work-heading h3{font-size:15px;color:var(--muted);font-weight:400}
-.daily-focus .work-list{gap:1px}
+.daily-focus .work-list{
+  --action-height:50px;
+  position:relative;z-index:2;gap:1px;max-height:calc(5 * var(--action-height) + 4px);min-height:0;
+  overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#64705e transparent;
+  touch-action:pan-y pinch-zoom;scroll-snap-type:y proximity;padding-right:9px;grid-auto-rows:max-content;
+}
+.daily-focus .work-list:focus-visible{outline:1px solid var(--lime);outline-offset:3px}
+.daily-focus .work-entry{min-height:var(--action-height);scroll-snap-align:start}
+.daily-focus .work-entry .work-label{--exercise-motion-size:34px}
+.daily-focus .work-heading .work-sum{font-variant-numeric:tabular-nums}
+.daily-focus .work-entry .work-metrics{display:grid;justify-items:end;gap:1px;line-height:1.4}
+.daily-focus .work-entry .work-detail{font-variant-numeric:tabular-nums;color:var(--muted)}
+.daily-focus .work-entry .work-weight{font-size:14px;font-weight:600}
+@media(max-width:600px){
+  .daily-focus .training-card .entry-open{display:inline-flex}
+  .daily-focus .work-list{--action-height:52px}
+  .daily-focus .work-entry .work-weight{font-size:13px}
+}
+@media(max-height:560px){
+  .daily-focus .work-list{max-height:calc(3 * var(--action-height) + 2px)}
+}
 .daily-focus .work-entry:not(:last-child){border-bottom:1px solid var(--softline)}
 .daily-stats .chart-wrap{margin-top:auto}
 .daily-stats .trend-svg{height:100px}

@@ -111,7 +111,7 @@
       const presets=!custom&&split?.presets?.length?'<div class="tp-presets" aria-label="常用组合">'+split.presets.map((preset,index)=>
         '<button type="button" class="fx-btn fx-secondary" data-tp="preset" data-tp-index="'+index+'">'+esc(preset.name)+'</button>').join('')+'</div>':'';
       const specialty=pending.goal==='movement-specialty';
-      const exerciseOptions=options(ctx.state.exercises.map(row=>[row.id,row.name]),pending.specialtyExerciseId);
+      const exerciseOptions=options(ctx.state.exercises.filter(row=>!row.custom).map(row=>[row.id,row.name]),pending.specialtyExerciseId);
       return '<section class="tp-settings"><div class="fx-fieldgrid tp-config-fields">'+
         field('训练分化','<select data-tp-setting="split">'+options(catalog.splits.map(row=>[row.id,row.name]),pending.split)+'</select>')+
         field('主要训练目标','<select data-tp-setting="goal">'+options([['','沿用档案的优先目标']],pending.goal||'')+groups+'</select>')+
