@@ -12,7 +12,7 @@ from .formulas import number
 
 SQUAT_EXERCISES = {1, 13, 27}
 PHASES = ("descent", "hold", "ascent")
-PLAN_FIELDS = ("sets", "reps", "weight", "measure", "durationSeconds", "minutes", "phase", "rest", "perSide")
+PLAN_FIELDS = ("sets", "reps", "weight", "measure", "durationSeconds", "distanceMeters", "minutes", "phase", "rest", "perSide")
 FATIGUE_LIMIT = 8
 MINUTES_RANGE = (5, 180)
 PART_OPTIONS = [{"id": key, "name": name} for key, name in training_planner.BODY_PARTS.items()]
@@ -253,6 +253,10 @@ def _option(row, actual, recovery, seasoned, reported_fatigue=False):
         baseline["notes"] = row["notes"]
     proposal = dict(baseline)
     reasons = [row["reason"]] if record is None else []
+    if row.get("phase") == "warmup":
+        # Keep preparation movements distinct from the previous working dose.
+        actual = None
+        reasons.append("沿用计划中的热身安排，热身不计入正式训练量。")
     if actual and actual["sets"] < proposal["sets"]:
         proposal["sets"] = actual["sets"]
         reasons.append(f"上次同动作实际完成 {actual['sets']} 组，按已完成的量重新起步。")
@@ -276,6 +280,7 @@ def _option(row, actual, recovery, seasoned, reported_fatigue=False):
         reasons.append("当前资料支持沿用已排的安排。")
     return {"key": f"p{record}" if record is not None else f"e{row['exerciseId']}", "recordId": record,
             "exerciseId": row["exerciseId"], "name": row["name"], "planned": baseline if record is not None else None,
+            **{field: row[field] for field in ("targets", "setRole", "setGroup", "setIndex") if record and field in row},
             "actual": actual, "proposal": proposal, "reasons": reasons, "canApply": record is None or proposal != baseline}
 
 
@@ -320,25 +325,55 @@ def _session_candidates(state, target, planned, parts, config, effective_goal, m
     return matching, draft["method"]
 
 
-def _estimated_minutes(proposal):
+def _rest_seconds(proposal):
+    return proposal.get("rest", 60 if proposal.get("phase") == "mobility" else 90)
+
+
+def _estimated_seconds(proposal):
     exercise = proposal.get("durationSeconds") or (proposal.get("minutes") or 0) * 60
     if not exercise:
         exercise = max(30, 5 * proposal["reps"])
     if proposal.get("perSide"):
         exercise *= 2
     sets = proposal["sets"]
-    default_rest = 60 if proposal.get("phase") == "mobility" else 90
-    rest = proposal.get("rest", default_rest)
-    # Estimate one minute per exercise for setup and transitions.
-    return ceil((60 + exercise * sets + rest * (sets - 1)) / 60)
+    return exercise * sets + _rest_seconds(proposal) * (sets - 1)
+
+
+def _estimated_minutes(proposal):
+    return ceil((60 + _estimated_seconds(proposal)) / 60)
+
+
+def _estimate_grouped_sets(options):
+    """Charge setup once and rest between sets, rounding only the cumulative minutes."""
+    elapsed = {}
+    for option in options:
+        group = option.get("setGroup")
+        if group is None:
+            continue
+        previous, transition = elapsed.get(group, (0, 60))
+        proposal = option["proposal"]
+        seconds = previous + transition + _estimated_seconds(proposal)
+        option["estimatedMinutes"] = ceil(seconds / 60) - ceil(previous / 60)
+        elapsed[group] = seconds, _rest_seconds(proposal)
 
 
 def _time_limit(options, minutes):
     if minutes is None:
         return options
     slots = []
+    omitted = set()
     for option in options:
         full = option["proposal"]
+        group = option.get("setGroup")
+        if group is not None:
+            # A calendar set is indivisible. Never jump over a lead-in to reach a later heavy set.
+            cost = option["estimatedMinutes"]
+            if group in omitted or cost > minutes:
+                omitted.add(group)
+            else:
+                slots.append((option, full, cost))
+                minutes -= cost
+            continue
         minimum = {**full, "sets": 1}
         if not slots and _estimated_minutes(minimum) > minutes and full.get("measure") == "seconds":
             duration = (minutes - 1) * 60 // (2 if full.get("perSide") else 1)
@@ -351,6 +386,9 @@ def _time_limit(options, minutes):
             minutes -= cost
     result = []
     for option, proposal, cost in slots:
+        if option.get("setGroup") is not None:
+            result.append(option)
+            continue
         full = option["proposal"]
         for sets in range(proposal["sets"] + 1, full["sets"] + 1):
             updated = {**proposal, "sets": sets}
@@ -378,7 +416,7 @@ def preview(state, selected, preferences=None):
     if last is not None and not (pending_today and start == today):
         start = max(start, last + timedelta(days=1))
     upcoming = [row for row in state["workouts"] if row["date"] >= start.isoformat()
-                and not row["completedSets"] and not row.get("failed") and row.get("phase", "work") != "warmup"]
+                and not row["completedSets"] and not row.get("failed")]
     if start == today and pending_today:
         upcoming = pending_today
     note = ""
@@ -422,13 +460,14 @@ def preview(state, selected, preferences=None):
         if prior:
             item.update(proposal={**item["planned"], "sets": prior["sets"] - prior["completedSets"]},
                         reasons=["仅列出剩余组，已完成的记录保持不变。"], canApply=False)
+    _estimate_grouped_sets(options)
     options = _time_limit(options, preferences["minutes"])
     regions = _exercise_parts(state)
     for item in options:
         if item["recordId"] in started:
             item["canApply"] = False
         item["parts"] = [training_planner.BODY_PARTS[k] for k in regions[item["exerciseId"]]]
-        item["restSeconds"] = item["proposal"].get("rest", 60 if item["proposal"].get("phase")=="mobility" else 90)
+        item["restSeconds"] = _rest_seconds(item["proposal"])
     if method and method["active"] in ("interval","block") and not any(
             item["proposal"].get("notes") and item["proposal"].get("durationSeconds",0)>=1200 for item in options):
         method = {**method, "name":"基础安排", "active":"base", "reason":"可用时长或项目不足，本次按平稳节奏安排。"}
@@ -447,7 +486,8 @@ def preview(state, selected, preferences=None):
     if method and upcoming:
         method = {**method, "reason":"保留日历计划，仅对新增动作应用方法。"+method["reason"]}
     for option in options:
-        option["estimatedMinutes"] = _estimated_minutes(option["proposal"])
+        if option.get("setGroup") is None:
+            option["estimatedMinutes"] = _estimated_minutes(option["proposal"])
     session_reasons = []
     if parts:
         session_reasons.append("已按本次选定的部位匹配动作。")

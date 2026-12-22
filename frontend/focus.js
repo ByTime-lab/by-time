@@ -44,12 +44,14 @@
         };
         timer=setInterval(update,250);update();
       }else{
-        const w=current, phase=w.phase==='warmup'?'热身组':w.phase==='mobility'?'活动度':'正式组';
+        const w=current, phase=w.setRole?window.ByTimeTrainingImport.phaseLabel(w):w.phase==='warmup'?'热身组':w.phase==='mobility'?'活动度':'正式组';
+        const target=window.ByTimeTrainingImport.targetLabel(w);
         const index=w.setGroup==null?w.completedSets+1:group.indexOf(w)+1;
         const total=w.setGroup==null?w.sets:group.length;
         const options=exercises.filter(x=>x.id!==w.exerciseId).map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
         host.innerHTML=progress+`<section class="focus-exercise">${window.ByTimeExerciseMotion.player(w)}<div><h3>${esc(w.name)}</h3>
           <p>${phase} <strong>${index} / ${total}</strong>${w.perSide?' · 每侧':''}</p></div></section>
+          ${target?`<p class="fx-note" data-focus-target>计划 · ${esc(target)}</p>`:''}
           <form>${w.measure==='activity'?'':counter('weight',w.weight,'重量（公斤）',2.5,0,1200)+
             (w.measure==='seconds'?counter('durationSeconds',w.durationSeconds,'计时（秒）',5,.01,86400):counter('reps',w.reps,'次数（次）',1,1,500))}
           ${w.distanceMeters?`<p>距离 ${w.distanceMeters} 米</p>`:''}${w.pain?`<p role="alert">不适记录 · ${esc(w.pain)}</p>`:''}

@@ -30,6 +30,35 @@ class NextTrainingTests(unittest.TestCase):
     def read(self, uid=2, preferences=None):
         return next_training.preview(self.store.state(self.db, uid, self.day()), self.day(), preferences)
 
+    def test_calendar_keeps_independent_warmups_and_original_targets(self):
+        self.write_workout(-1, completed=1, exerciseId=83, weight=5)
+        self.write_workout(1, sets=2, exerciseId=83, phase="warmup", weight=0, reps=12)
+        self.write_workout(1, sets=1, exerciseId=4, phase="warmup", weight=20)
+        self.write_workout(1, sets=1, exerciseId=4, phase="work", weight=70, reps=1, setRole="top",
+                           targets={"weight":[70, 75], "effort":[7, 8]})
+        first, ramp, working = self.read()["items"]
+        self.assertEqual(first["exerciseId"], 83)
+        self.assertEqual((first["proposal"]["sets"], first["actual"], first["canApply"]), (2, None, False))
+        self.assertEqual((ramp["exerciseId"], ramp["proposal"]["phase"]), (4, "warmup"))
+        self.assertEqual((working["setRole"], working["targets"]["weight"]), ("top", [70, 75]))
+
+    def test_grouped_plan_counts_rest_between_sets_and_transitions_between_movements(self):
+        from backend import workout_import
+        from backend.store import day
+        text = ("肩袖外旋 2×10（休息30秒）\n卧推 20kg×5（休息4分钟）\n"
+                "顶单 60kg×1（休息4–5分钟）\n回退组 45kg 2×5（休息2分钟）")
+        preview = workout_import.parse_preview(text, "plan", self.store.exercises(self.db, 2))
+        workout_import.apply_batch(self.db, 2, {"date": self.day(), "kind": "plan", "confirm": True,
+                                               "rows": preview["rows"]}, self.store, day)
+        draft = self.read()
+        # 60 + 2×50 + 30 = 190 s. 60 + 4×30 + 240 + 240 + 120 = 780 s.
+        self.assertEqual(draft["estimatedMinutes"], 4 + 13)
+        self.assertEqual([w["estimatedMinutes"] for w in draft["items"]], [2, 2, 2, 4, 5, 2])
+        limit = self.read(preferences={"minutes": 9})
+        self.assertEqual([w["exerciseId"] for w in limit["items"]], [83, 83, 4])
+        self.assertEqual(limit["estimatedMinutes"], 6)
+        self.assertEqual(self.read(), draft)
+
     def test_resume_today_keeps_partial_row_read_only(self):
         ident = self.write_workout(0, 1, sets=3)
         self.write_workout(1,0)

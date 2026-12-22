@@ -61,7 +61,8 @@ class BodyHeatmapTests(unittest.TestCase):
                          [("平板卧推", 3), ("跪姿俯卧撑", 1)])
         self.assertEqual(muscles["triceps-brachii"]["equivalentSets"], 2)
         self.assertEqual(muscles["gastrocnemius"]["equivalentSets"], 5)
-        self.assertEqual(muscles["soleus"]["equivalentSets"], 4)
+        # 直膝和屈膝提踵都直接训练比目鱼肌，屈膝时减少腓肠肌折算。
+        self.assertEqual(muscles["soleus"]["equivalentSets"], 6)
         self.assertEqual(muscles["tibialis-anterior"]["primarySets"], 3)
         self.assertEqual(muscles["serratus-anterior"]["primarySets"], 1)
         self.assertEqual(muscles["quadriceps"]["volumeLevel"], 0)
