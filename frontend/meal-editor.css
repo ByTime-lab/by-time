@@ -6,7 +6,16 @@
 .meal-dialog .dish-form{grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);align-items:start;gap:12px 22px}
 .meal-dialog .fx-dialog-body,.meal-dialog .fx-form,.meal-dialog .dish-form-entry,.meal-dialog .fx-pick,.meal-dialog .fx-draft-row,.meal-dialog .dish-nutrition,.meal-dialog [data-items]{min-width:0}
 .meal-dialog .meal-main{min-width:0;display:grid;gap:14px}
-.meal-dialog .meal-input-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.meal-dialog .meal-input-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.meal-dialog .meal-input-options .canteen-entry[open]{grid-column:1/-1}
+.meal-dialog .canteen-entry[open]>*+*,.meal-dialog .canteen-row+.canteen-row{margin-top:9px}
+.meal-dialog .canteen-entry .canteen-row{display:flex;gap:6px;align-items:end}
+.meal-dialog .canteen-entry .canteen-row .fx-field{flex:1;min-width:0}
+.meal-dialog .canteen-entry .canteen-row .fx-field:nth-child(2){flex:0 0 92px}
+.meal-dialog .canteen-entry .fx-btn{padding:6px 9px;min-height:37px}
+.meal-dialog .canteen-entry p{overflow-wrap:anywhere}
+.meal-dialog .canteen-entry .recipe-controls{display:flex;gap:6px;flex-wrap:wrap}
+.meal-dialog .canteen-entry [data-weigh-add]{margin-left:auto}
 .meal-input-options>.recipe-entry[open],.meal-input-options>[data-meal-attachment]:has(details[open]){grid-column:1/-1;grid-row:2}
 .meal-input-options>.recipe-entry[open]+[data-meal-attachment]:has(details[open]){grid-row:3}
 .meal-dialog .meal-input-options>*,.meal-dialog .meal-input-options details{min-width:0}
@@ -83,4 +92,10 @@
   .meal-dialog .fx-draft-row{grid-template-columns:minmax(0,1fr) 83px 30px}
   .meal-dialog .fx-draft-row label input{width:58px}
   .meal-dialog .meal-summary [data-meal-macros]{font-size:11px}
+}
+
+@media(max-width:450px){
+  .meal-dialog .meal-input-options details:not([open]){padding:8px 5px}
+  .meal-dialog .meal-input-options details:not([open]) summary{font-size:12px;gap:3px;justify-content:center}
+  .meal-dialog .meal-input-options details:not([open]) summary::after{display:none}
 }

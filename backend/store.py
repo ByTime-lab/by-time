@@ -15,9 +15,9 @@ from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal
 from . import mealmedia
-from . import next_meal
+from . import next_meal, meal_plans, diet_patterns
 from . import performance
-from . import workout_sets
+from . import workout_sets, diary_records, diary_sync, diary_targets
 
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
@@ -56,7 +56,7 @@ PROFILE_NUMS = {"age":("年龄",18,110,True), "height":("身高",70,260,False), 
     "proteinTarget":("蛋白质目标",10,400,False),"carbsTarget":("碳水目标",10,1000,False),
     "fatTarget":("脂肪目标",10,350,False),"trainingDays":("每周训练天数",0,7,True)}
 TRAIN_NUMS = {"sets":("组数",1,100,True),"reps":("次数",1,500,True),"weight":("训练重量",0,1200,False),
-    "effort":("主观强度",1,10,False),"reserve":("剩余次数",0,10,True),"rest":("组间休息",0,3600,True),
+    "effort":("主观强度",1,10,False),"effortMax":("主观强度上限",1,10,False),"reserve":("剩余次数",0,10,True),"rest":("组间休息",0,3600,True),
     "minutes":("训练时长",0,1440,False),"fatigue":("主观疲劳",1,10,True)}
 METRIC_NUMS = {"weight":("体重",20,450,False),"sleep":("睡眠时长",0,24,False),
     "fatigue":("主观疲劳",1,10,True),"bodyFat":("体脂率",1,75,False),"waist":("腰围",30,300,False),
@@ -93,8 +93,48 @@ def label(x, limit=120):
     return x.strip()
 
 
+EXTRA_GOALS = {
+    "sessionMinutes":("单次训练时长",5,180,True),
+    "targetWaist":("目标腰围",30,300,False),
+    "sleepGoal":("睡眠目标",.01,24,False),
+}
+
+
+def optional_goals(data):
+    result = {}
+    for k,args in EXTRA_GOALS.items():
+        if k in data:
+            result[k] = number(data[k],*args) if data[k] not in (None,"") else None
+    for k in ("bedGoal","wakeGoal"):
+        if k in data:
+            if data[k] not in (None,""):
+                daily_tasks.minutes(data[k])
+            result[k]=data[k] or None
+    if "dietPattern" in data:
+        key=data["dietPattern"]
+        if key not in (None,"") and (not isinstance(key,str) or diet_patterns.select(key)["recommendation_mode"]!="meal_filter"):
+            raise ValueError("请选择可用于配餐的饮食模式。")
+        result["dietPattern"]=key or None
+    if "canteenPrice" in data:
+        item=data["canteenPrice"]
+        if item is not None:
+            required={"yuanPerUnit","unitGrams"}
+            if not isinstance(item,dict) or not required<=item.keys()<=required|{"riceGramsPerBowl"}:
+                raise ValueError("请同时填写食堂计价金额和克数。")
+            for k,x in item.items():
+                if type(x) not in (int,float) or number(x,"食堂计价",.01,2000 if k=="riceGramsPerBowl" else 10000)!=x:
+                    raise ValueError("请核对食堂计价数值，最多保留两位小数。")
+        result["canteenPrice"]=item
+    return result
+
+
 def profile_update(old, data):
     p = dict(old)
+    for k,v in optional_goals(data).items():
+        if v is None:
+            p.pop(k,None)
+        else:
+            p[k]=v
     if "trainingPlanner" in data:
         from .training_planner import update_settings
 
@@ -165,6 +205,8 @@ def prepare_workout(data, old=None, *, catalog=None):
             result[k] = None
         else:
             result[k] = number(val,*args)
+    if result["effortMax"] is not None and (result["effort"] is None or result["effortMax"]<result["effort"]):
+        raise ValueError("主观强度区间需要同时填写下限，上限不能低于下限。")
     for key, allowed in (("phase", ("work","warmup","mobility")), ("measure", ("reps","seconds","activity"))):
         if key in w:
             if w[key] not in allowed:
@@ -221,6 +263,10 @@ def prepare_workout(data, old=None, *, catalog=None):
 def prepare_metric(data, old=None):
     values = {**(old or {}), **data}
     result = {k:(None if values.get(k) in (None,"") else number(values[k],*args)) for k,args in METRIC_NUMS.items()}
+    for clock in ("bedtime","wakeTime"):
+        if values.get(clock) not in ("",None):
+            daily_tasks.minutes(values[clock])
+            result[clock] = values[clock]
     if not any(v is not None for v in result.values()):
         raise ValueError("请至少填写一项身体或恢复记录。")
     result["date"] = day(values.get("date", date.today().isoformat()))
@@ -356,8 +402,9 @@ class Store:
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
-                              +next_meal.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
-                              +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA)
+                              +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
+                              +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
+                              +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -382,6 +429,8 @@ class Store:
                     con.execute("INSERT INTO user_profiles VALUES (?,?)",(uid,pack(p)))
                     if mode=="demo":
                         self.seed(con)
+                if diary_targets.first_exchange(con,uid):
+                    continue
                 if not con.execute("SELECT 1 FROM energy_targets WHERE user_id=?",(uid,)).fetchone():
                     p=self.read_profile(con,uid)
                     today=date.today().isoformat()
@@ -481,14 +530,28 @@ class Store:
                     **({"batch": batch} if batch else {}),
                     **({"referenceDishId":reference} if reference is not None else {})
                 ))
+            labels = {r["meal_id"]:r for r in db.execute(
+                "SELECT n.* FROM diary_meal_labels n INNER JOIN (SELECT id FROM meals"+where+") m ON m.id=n.meal_id",params)}
             for r in rows:
                 items = grouped.get(r["id"],[])
                 dishes=dishes_by_meal.get(r["id"],[])
                 names=[d["name"] for d in dishes]
                 if not dishes and r["name"] not in GENERIC_MEAL_NAMES:
                     names=[r["name"]]
-                out.append(dict(id=r["id"],date=r["date"],name=r["name"],items=items,totals=meal_totals(items,FOOD_MAP),
-                                dishes=dishes,dishNames=names,totalsKnown=bool(items) and all(d["totalsKnown"] for d in dishes)))
+                totals=meal_totals(items,FOOD_MAP)
+                known=bool(items) and all(d["totalsKnown"] for d in dishes)
+                extra={}
+                if r["id"] in labels:
+                    entry=labels[r["id"]]
+                    nutrients=json.loads(entry["nutrients"])
+                    totals.update(nutrients)
+                    known=all(k in nutrients for k in ("kcal","protein","carbs","fat"))
+                    extra=dict(labelValues=nutrients,labelSource=entry["source"])
+                    if dishes:
+                        dishes[0].update(totals=totals,totalsKnown=known,
+                                         amountSource=diary_records.SOURCES[entry["source"]],**extra)
+                out.append(dict(id=r["id"],date=r["date"],name=r["name"],items=items,totals=totals,
+                                dishes=dishes,dishNames=names,totalsKnown=known,**extra))
         else:
             for r in rows:
                 v = {**json.loads(r["data"]), "id":r["id"],"date":r["date"]}
@@ -508,7 +571,13 @@ class Store:
 
     @staticmethod
     def read_profile(db,uid):
-        return {**DEFAULT_PROFILE,**json.loads(db.execute("SELECT data FROM user_profiles WHERE user_id=?",(uid,)).fetchone()[0])}
+        profile={**DEFAULT_PROFILE,**json.loads(db.execute("SELECT data FROM user_profiles WHERE user_id=?",(uid,)).fetchone()[0])}
+        current=diary_targets.mode_on(db,uid,date.today().isoformat())
+        if current:
+            profile["nutritionMode"]=current
+        else:
+            profile.pop("nutritionMode",None)
+        return profile
 
     def state(self,db,uid,selected):
         from .coach import evaluate
@@ -516,6 +585,8 @@ class Store:
         meals,workouts,metrics=[self.records(db,uid,k) for k in ("meals","workouts","metrics")]
         today_work=[w for w in workouts if w["date"]==selected]
         summary={k:round(sum(m["totals"][k] for m in meals if m["date"]==selected),2) for k in NUTRIENTS}
+        summary["missingMacros"]=[k for k in next_meal.MACROS if any(
+            m["date"]==selected and m.get("labelValues") and k not in m["labelValues"] for m in meals)]
         summary["mealCount"]=sum(m["date"]==selected for m in meals)
         summary["nutritionIncomplete"]=any(m["date"]==selected and not m["totalsKnown"] for m in meals)
         start=(date.fromisoformat(selected)-timedelta(days=29)).isoformat()
@@ -523,9 +594,14 @@ class Store:
         summary.update(done=sum(w["done"] for w in today_work),total=len(today_work),
                        volume=round(sum(w["volume"] for w in today_work),2),
                        weightChange=round(weights[-1]-weights[0],2) if len(weights)>1 else None)
-        return dict(mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
-                    profile=profile,foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=self.exercises(db,uid),meals=meals,workouts=workouts,metrics=metrics,
+        daily_targets,mode,reason=next_meal.planning_targets(db,uid,selected)
+        return dict(dailyTargets=daily_targets,nutritionMode=mode,nutritionReason=reason,mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
+                    profile=profile,mealPatterns=[{"id":v["id"],"title":v["title"]} for v in diet_patterns.library()["patterns"]
+                                                  if v["recommendation_mode"]=="meal_filter"],foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=self.exercises(db,uid),meals=meals,workouts=workouts,metrics=metrics,
                     goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],
+                    plannedMeals=meal_plans.display(db,uid),
+                    liftTests=[{k:r[k] for k in ("date","metric","value")} for r in performance.records(db,uid,date.today().isoformat())
+                               if r["metric"] in ("squat-max","bench-max","deadlift-max")],
                     mealPhotos=mealmedia.list_images(db,uid),mealPhotoConsent=mealmedia.consent(db,uid),
                     summary=summary,coach=evaluate(profile,summary,metrics,today_work,selected),
                     ai={"configured":False,"photo":False,"message":"未连接外部模型，当前使用本地规则。"})
@@ -536,12 +612,29 @@ class Store:
             db.execute("INSERT INTO edits(user_id,kind,object_id,action,recorded_at,fields) VALUES(?,?,?,?,?,?)",
                        (uid,kind,rid,action,datetime.now().astimezone().isoformat(),pack(sorted(data.keys()))))
         if kind=="profile":
+            data=dict(data)
             previous=self.read_profile(db,uid)
+            confirm_fixed=data.get("nutritionMode")=="固定" and previous.get("nutritionMode")!="固定"
+            # Saving an unrelated field must not turn suggested macros into explicit goals.
+            if not confirm_fixed:
+                for field in next_meal.TARGET_FIELDS:
+                    if field in data and type(data[field]) in (int,float) and data[field]==previous[field]:
+                        data.pop(field)
             p = profile_update(previous,data)
             today=date.today().isoformat()
-            if "energyTarget" in data and p["energyTarget"]!=previous["energyTarget"]:
+            diary_targets.track_edit(db,uid,today,previous,p)
+            if data.get("nutritionMode")=="自动" and previous.get("nutritionMode")!="自动":
+                # A legacy undated profile is usable from the explicit opt-in date only.
+                for field,key in diary_targets.FIELDS.items():
+                    if p[key] not in (None,"未填写") and not db.execute(
+                        "SELECT 1 FROM diary_personal_fields WHERE user_id=? AND field=?",(uid,field)).fetchone():
+                        diary_targets.remember(db,uid,today,field,p[key])
+            if "nutritionMode" in data and data["nutritionMode"]!=previous.get("nutritionMode"):
+                diary_targets.set_mode(db,uid,today,data["nutritionMode"] or None)
+            if "energyTarget" in data and (confirm_fixed or p["energyTarget"]!=previous["energyTarget"]):
                 journal.write_target(db,uid,today,p["energyTarget"],"手动设置")
-            if any(p[key]!=previous[key] for key in ("proteinTarget","carbsTarget","fatTarget")):
+            if (confirm_fixed and all(k in data for k in next_meal.TARGET_FIELDS)
+                    or any(p[key]!=previous[key] for key in next_meal.TARGET_FIELDS)):
                 next_meal.write_targets(db,uid,today,p)
             db.execute("UPDATE user_profiles SET data=? WHERE user_id=?",(pack(p),uid))
             mark(uid,"update")
@@ -560,9 +653,16 @@ class Store:
                 return {"ok":True,"id":rec}
         if kind=="meals":
             d,name,dishes=clean_meal(data)
+            label_values=data.get("labelValues")
+            if label_values is not None:
+                if len(dishes)!=1 or not dishes[0][0] or dishes[0][1] or dishes[0][3] or dishes[0][5]:
+                    raise ValueError("同一餐请选择营养标签或食材明细。")
+                diary_records.checked_meal({"slot":"其他","dishes":data["dishes"],
+                                            "nutrients":label_values,"source":data.get("labelSource")},d)
             db.execute("DELETE FROM meal_days WHERE user_id=? AND date IN (?,?)",(uid,d,old["date"] if old else d))
             if old:
                 db.execute("UPDATE meals SET date=?,name=? WHERE id=?",(d,name,rec))
+                db.execute("DELETE FROM diary_meal_labels WHERE meal_id=?",(rec,))
                 db.execute("DELETE FROM meal_items WHERE meal_id=?",(rec,))
                 db.execute("DELETE FROM meal_dishes WHERE meal_id=?",(rec,))
             else:
@@ -576,6 +676,8 @@ class Store:
                         (rec,dish,portion,stored_ingredients,source,pack(batch) if batch else None),
                     ).lastrowid
                 db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
+            if label_values is not None:
+                db.execute("INSERT INTO diary_meal_labels VALUES(?,?,?)",(rec,pack(label_values),data["labelSource"]))
         else:
             if kind=="metrics" and not old:
                 d=day(data.get("date",date.today().isoformat()))

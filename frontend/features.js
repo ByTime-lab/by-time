@@ -118,7 +118,7 @@
       const points=vals.map((v,i)=>[times.at(-1)===times[0]?300:14+572*(times[i]-times[0])/(times.at(-1)-times[0]),115-96*(v-lo)/(hi-lo)]);
       trend='<div class="fx-chart-label"><strong>'+fmt(latest.weight,1)+'</strong><small>公斤</small><span>最近一次记录</span></div><svg class="fx-chart" viewBox="0 0 600 130" role="img" aria-label="体重趋势，从'+fmt(vals[0],1)+'公斤到'+fmt(vals.at(-1),1)+'公斤"><path d="M12 22h576m-576 40h576m-576 40h576" fill="none" stroke="currentColor" opacity=".2" stroke-dasharray="4 5"/><polyline points="'+points.map(p=>p.join(",")).join(" ")+'" fill="none" stroke="var(--fx-accent)" stroke-width="3" stroke-linejoin="round"/>'+points.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="2.8" fill="var(--fx-accent)"/>').join("")+'</svg><div class="fx-chart-axis"><span>'+dateText(grouped[0].date)+'</span><span>'+dateText(grouped.at(-1).date)+'</span></div>';
     }
-    const details=m=>[m.weight!=null?"体重 "+fmt(m.weight,1)+" 公斤":"",m.sleep!=null?"睡眠 "+fmt(m.sleep,1)+" 小时":"",m.sleepQuality!=null?"睡眠质量 "+fmt(m.sleepQuality)+" 级":"",m.fatigue!=null?"疲劳 "+fmt(m.fatigue)+" 级":"",m.bodyFat!=null?"体脂率 "+fmt(m.bodyFat,1)+"%":"",m.waist!=null?"腰围 "+fmt(m.waist,1)+" 厘米":"",m.soreness!=null?"酸痛 "+fmt(m.soreness)+" 级":"",m.motivation!=null?"训练意愿 "+fmt(m.motivation)+" 级":"",m.pulse!=null?"静息心率 "+fmt(m.pulse)+" 次／分":""].filter(Boolean).join(" · ");
+    const details=m=>[m.weight!=null?"体重 "+fmt(m.weight,1)+" 公斤":"",m.sleep!=null?"睡眠 "+fmt(m.sleep,1)+" 小时":"",m.bedtime?"入睡 "+m.bedtime:"",m.wakeTime?"起床 "+m.wakeTime:"",m.sleepQuality!=null?"睡眠质量 "+fmt(m.sleepQuality)+" 级":"",m.fatigue!=null?"疲劳 "+fmt(m.fatigue)+" 级":"",m.bodyFat!=null?"体脂率 "+fmt(m.bodyFat,1)+"%":"",m.waist!=null?"腰围 "+fmt(m.waist,1)+" 厘米":"",m.soreness!=null?"酸痛 "+fmt(m.soreness)+" 级":"",m.motivation!=null?"训练意愿 "+fmt(m.motivation)+" 级":"",m.pulse!=null?"静息心率 "+fmt(m.pulse)+" 次／分":""].filter(Boolean).join(" · ");
     if(grouped.length){
       const end=Date.parse(latest.date+"T00:00:00Z"), recent=grouped.filter(x=>Date.parse(x.date+"T00:00:00Z")>=end-6*86400000);
       const mean=recent.reduce((sum,item)=>sum+item.weight,0)/recent.length;
@@ -136,7 +136,7 @@
     +'<div class="fx-columns">'+section(p.name||"我的档案","运动档案",'<div class="fx-facts">'+pairs.map(([k,v])=>'<div><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join("")+'</div>')
     +section("训练目标","主要目标与专项",'<div data-training-goal-overview><button type="button" class="fx-btn fx-secondary" data-action="training-planner">编辑训练目标</button></div>'+
         (goals.length?'<details class="tp-goal-catalog" open><summary>档案目标优先级</summary><ol class="fx-goals">'+goals.map((g,i)=>'<li><i>'+String(i+1).padStart(2,"0")+'</i><b>'+esc(g)+'</b>'+(i===0?'<small>首要目标</small>':'')+'</li>').join("")+'</ol></details>':""),button("管理目标优先级","goal-settings","secondary","edit"))+'</div>'
-    +section("数据空间","本地设置",'<div class="fx-setting"><div><b>'+ (demo?"当前为演示档案":"当前为个人档案")+'</b><p>'+(demo?"这里的示例记录用于体验页面，切换后可开始记录自己的数据。":"个人记录仅保存在本机，和演示档案分别存储。")+'</p></div>'+button(demo?"使用个人档案":"查看演示档案","switch-mode","secondary","profile")+'</div><div class="fx-setting"><div><b>导出当前档案</b><p>将档案和记录保存为本地数据文件。</p></div>'+button("导出数据","export","secondary","file")+'</div>')
+    +section("数据空间","本地设置",'<div class="fx-setting"><div><b>'+ (demo?"当前为演示档案":"当前为个人档案")+'</b><p>'+(demo?"这里的示例记录用于体验页面，切换后可开始记录自己的数据。":"个人记录默认留在本机，演示档案始终独立。")+'</p></div>'+button(demo?"使用个人档案":"查看演示档案","switch-mode","secondary","profile")+'</div>'+(demo?'':'<div class="fx-setting"><div><b>私有日记</b><p>与已登录的日记双向同步，每次先核对差异。</p></div>'+'<button type="button" class="fx-btn fx-secondary" data-action="private-diary">'+ico("calendar")+'同步日记</button>'+'</div>')+'<div class="fx-setting"><div><b>导出当前档案</b><p>将档案和记录保存为本地数据文件。</p></div>'+button("导出数据","export","secondary","file")+'</div>')
     +section("分享与下载","记录管理",
       '<div class="fx-setting"><div><b>饮食和训练记录</b><p>生成分享卡，按日期导出文字，或下载全部饮食和照片。</p></div><div class="fx-setting-actions"><button type="button" class="fx-btn fx-secondary" data-share-period="day">制作分享卡</button><button type="button" class="fx-btn fx-secondary" data-notebook-export="">按日期导出</button><button type="button" class="fx-btn fx-secondary" data-photo-archive>打包全部饮食</button></div></div>'+
       '<div class="fx-setting"><div><b>照片相册</b><p>按日期生成拼图或压缩包。健身照片仅保存在本机。</p></div><div class="lp-actions">'+
@@ -171,7 +171,23 @@
     qs(m.body,'[data-fx=keep]').onclick=m.finish;const b=qs(m.body,'[data-fx=remove]');
     b.onclick=async()=>{b.disabled=true;try{await api(ctx,resource+"/"+id,"DELETE");m.finish();await ctx.refresh();ctx.toast?.("记录已删除")}catch(e){if(m.dialog.isConnected)m.error(e.message);else notice("记录已删除，请刷新页面查看。");b.disabled=false}};
   }
+  function labelDialog(ctx,entry){
+    const fields=[["热量（千卡）","kcal",30000],["蛋白质（克）","protein",2000],["碳水（克）","carbs",5000],
+      ["脂肪（克）","fat",2000],["膳食纤维（克）","fiber",1000]];
+    const dish=entry.dishes[0];
+    const m=layer("编辑餐食","营养标签",'<form class="fx-form"><div class="fx-fieldgrid">'+dateField(entry.date)+
+      field("餐次","slot",entry.name,{choices:[...new Set(["早餐","午餐","晚餐","加餐","其他",entry.name])]})+
+      field("菜品","name",dish.name,{required:true})+field("来源","source",entry.labelSource,{choices:["标签","估算","实测","照片估算"]})+
+      fields.map(([title,k,max])=>reqNum(title,k,entry.labelValues[k]??"",0,max,.01,k==="kcal")).join("")+
+      '</div><p class="fx-note">填写实际吃下这一份的数值。未知项留空。</p>'+saveButton("保存餐食")+'</form>');
+    submit(m,ctx,qs(m.body,"form"),async v=>{
+      const labelValues=Object.fromEntries(fields.filter(([,k])=>v[k]!=="").map(([,k])=>[k,Number(v[k])]));
+      await api(ctx,"meals/"+entry.id,"PUT",{date:v.date,name:v.slot,labelValues,labelSource:v.source,
+        dishes:[{name:v.name,items:[],portionGrams:dish.portionGrams}]});
+    });
+  }
   function mealDialog(ctx,mode="manual",existing=null,suggestion=null){
+    if(existing?.labelValues)return labelDialog(ctx,existing);
     const {foods}=ctx.state;
     const slots=["早餐","午餐","晚餐","加餐","早午餐"];
     const standard=existing?.dishes||[];
@@ -206,7 +222,8 @@
       '<div class="recipe-example"><span>填入示例</span><button type="button" data-recipe-example="0">一餐多菜</button><button type="button" data-recipe-example="1">整锅分餐</button></div>'+
       '<div data-recipe-result></div><p class="fx-note" role="status" data-recipe-note></p>'+
       '<div class="recipe-controls"><button type="button" class="fx-btn fx-secondary" data-recipe-read>本机识别</button>'+
-      '<button type="button" hidden class="fx-btn fx-primary" data-recipe-accept>加入草稿</button></div></details><div data-meal-attachment></div></div>'+
+      '<button type="button" hidden class="fx-btn fx-primary" data-recipe-accept>加入草稿</button></div></details><div data-meal-attachment></div>'+
+      '<details class="fx-details canteen-entry" data-canteen><summary>'+ico("plus")+'食堂称重</summary></details></div>'+
       '<section class="dish-form-section" aria-label="本餐菜品"><div data-dish-list></div>'+
       '<button class="fx-btn fx-secondary" type="button" data-add-dish>'+ico("plus")+'再加一道菜</button></section>'+
       '<details class="fx-details meal-batch" data-yield-group hidden><summary>整锅分餐<span data-yield-name></span></summary>'+
@@ -705,6 +722,11 @@
       qs(form,".dish-nutrition").open=true;
       qs(form,'button[type=submit]').lastChild.textContent="确认并记录";
     }
+    const hasPendingPrice=window.ByTimeMealEditor.canteenEntry(qs(form,"[data-canteen]"),ctx,rows=>{
+      if(rows.some(r=>r.name==="米饭")&&dishes.some(d=>/米饭|白饭/.test(d.name)))throw Error("草稿中已经有米饭，请先核对是否重复。");
+      appendDraft(rows);
+      list.scrollIntoView({block:"nearest"});
+    });
     const hasPendingText=window.ByTimeMealEditor.textEntry(importPanel,ctx,result=>{
       appendDraft(result.dishes.map(row=>({
         name:row.name,portionGrams:row.portionGrams??null,referenceDishId:row.referenceDishId,
@@ -736,6 +758,7 @@
       if(mode==="photo")photoHost.parentElement.prepend(photoHost);
     }
     submit(m,ctx,form,async v=>{
+      if(hasPendingPrice())throw Error("还有称重菜未加入草稿。请先加入或清空称重信息。");
       if(hasPendingText()){
         importPanel.open=true;qs(importPanel,"textarea").focus();
         throw Error("还有菜谱文字未加入草稿，请先识别并加入，或清空文字。");
@@ -769,13 +792,32 @@
       ["呼吸频率（次／分）","respiratoryRate",1,100,.01],["心率变异性（毫秒）","hrv",0,2000,.01],
       ["日常步数（步）","steps",0,300000,1],["活动能量（千卡）","activeEnergy",0,30000,.01],
       ["运动时长（分钟）","activeMinutes",0,1440,.01],["已完成运动（次）","completedWorkouts",0,100,1]];
-    const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",'<form class="fx-form" novalidate><p class="fx-note">可只填写一项。主观感受数值越高，代表感受越强。</p><div class="fx-fieldgrid">'+dateField(entry?.date||ctx.state.today)+data.map(([l,k,min,max,step])=>reqNum(l,k,entry?.[k]??"",min,max,step,false)).join("")+'</div>'+saveButton("保存记录")+'</form>');
-    submit(m,ctx,qs(m.body,"form"),async v=>{const body={date:v.date};let count=0;for(const [,k] of data)if(v[k]!==""){body[k]=Number(v[k]);count++}else if(entry&&entry[k]!=null){body[k]=null}if(!count)throw new Error("请至少填写一项身体或恢复数据。");await api(ctx,entry?"metrics/"+entry.id:"metrics",entry?"PUT":"POST",body)});
+    const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",'<form class="fx-form" novalidate><p class="fx-note">可只填写一项。主观感受数值越高，代表感受越强。</p><div class="fx-fieldgrid">'+dateField(entry?.date||ctx.state.today)+field("入睡时间","bedtime",entry?.bedtime||"",{type:"time"})+field("起床时间","wakeTime",entry?.wakeTime||"",{type:"time"})+data.map(([l,k,min,max,step])=>reqNum(l,k,entry?.[k]??"",min,max,step,false)).join("")+'</div>'+saveButton("保存记录")+'</form>');
+    submit(m,ctx,qs(m.body,"form"),async v=>{const body={date:v.date};let count=0;for(const k of ["bedtime","wakeTime"])if(v[k]){body[k]=v[k];count++}else if(entry?.[k])body[k]=null;for(const [,k] of data)if(v[k]!==""){body[k]=Number(v[k]);count++}else if(entry&&entry[k]!=null){body[k]=null}if(!count)throw new Error("请至少填写一项身体或恢复数据。");await api(ctx,entry?"metrics/"+entry.id:"metrics",entry?"PUT":"POST",body)});
   }
   function profileDialog(ctx){
     const p=ctx.state.profile;
-    const m=layer("编辑个人档案","个人设置",'<form class="fx-form" novalidate><h3>基本资料</h3><div class="fx-fieldgrid">'+field("称呼","name",p.name,{required:true})+field("性别","sex",p.sex||"未填写",{choices:["未填写","男","女"]})+reqNum("年龄（岁）","age",p.age??"",18,110,1,false)+reqNum("身高（厘米）","height",p.height??"",70,260,.1,false)+reqNum("当前体重（公斤）","weight",p.weight??"",20,450,.1,false)+reqNum("目标体重（公斤）","targetWeight",p.targetWeight??"",20,450,.1,false)+'</div><h3>训练与目标</h3><div class="fx-fieldgrid">'+reqNum("每周训练天数","trainingDays",p.trainingDays??"",0,7,1,false)+field("目标日期","deadline",p.deadline||"",{placeholder:"例如 2027-03-01"})+field("训练经验","experience",p.experience||"")+field("可用设备","equipment",p.equipment||"")+field("饮食偏好或限制","diet",p.diet||"")+field("运动表现目标","performanceGoal",p.performanceGoal||"")+'</div><details class="fx-details"><summary>每日营养目标</summary><div class="fx-fieldgrid">'+reqNum("能量（千卡）","energyTarget",p.energyTarget,1200,8000,1)+reqNum("蛋白质（克）","proteinTarget",p.proteinTarget,10,400,.1)+reqNum("碳水化合物（克）","carbsTarget",p.carbsTarget,10,1000,.1)+reqNum("脂肪（克）","fatTarget",p.fatTarget,10,350,.1)+'</div></details>'+saveButton("保存档案")+'</form>');
-    submit(m,ctx,qs(m.body,"form"),async v=>{const numeric=["age","height","weight","targetWeight","trainingDays","energyTarget","proteinTarget","carbsTarget","fatTarget"];const b={...v};for(const k of numeric){if(v[k]!=="")b[k]=Number(v[k]);else b[k]=null}await api(ctx,"profile","PUT",b)});
+    const extra='<details class="fx-details"><summary>训练时长与恢复目标</summary><div class="fx-fieldgrid">'+
+      reqNum("单次训练（分钟）","sessionMinutes",p.sessionMinutes??"",5,180,1,false)+
+      reqNum("目标腰围（厘米）","targetWaist",p.targetWaist??"",30,300,.01,false)+
+      reqNum("睡眠目标（小时）","sleepGoal",p.sleepGoal??"",.01,24,.01,false)+
+      field("目标入睡","bedGoal",p.bedGoal||"",{type:"time"})+field("目标起床","wakeGoal",p.wakeGoal||"",{type:"time"})+
+      '</div><p class="fx-note">目标时间不会开启或更改系统提醒。</p></details>'+
+      '<details class="fx-details"><summary>配餐与食堂计价</summary><div class="fx-fieldgrid">'+
+      field("配餐目标","nutritionMode",p.nutritionMode||"",{choices:[["","沿用当前固定值"],["自动","按档案估算"],["固定","使用固定值"]]})+
+      field("默认饮食模式","dietPattern",p.dietPattern||"",{choices:[["","不限"],...(ctx.state.mealPatterns||[]).map(x=>[x.id,x.title])]})+
+      reqNum("计价金额（元）","yuanPerUnit",p.canteenPrice?.yuanPerUnit??"",.01,10000,.01,false)+
+      reqNum("对应重量（克）","unitGrams",p.canteenPrice?.unitGrams??"",.01,10000,.01,false)+
+      reqNum("每碗米饭（克）","riceGramsPerBowl",p.canteenPrice?.riceGramsPerBowl??"",.01,2000,.01,false)+
+      '</div></details>';
+    const m=layer("编辑个人档案","个人设置",'<form class="fx-form" novalidate><h3>基本资料</h3><div class="fx-fieldgrid">'+field("称呼","name",p.name,{required:true})+field("性别","sex",p.sex||"未填写",{choices:["未填写","男","女"]})+reqNum("年龄（岁）","age",p.age??"",18,110,1,false)+reqNum("身高（厘米）","height",p.height??"",70,260,.1,false)+reqNum("当前体重（公斤）","weight",p.weight??"",20,450,.1,false)+reqNum("目标体重（公斤）","targetWeight",p.targetWeight??"",20,450,.1,false)+'</div><h3>训练与目标</h3><div class="fx-fieldgrid">'+reqNum("每周训练天数","trainingDays",p.trainingDays??"",0,7,1,false)+field("目标日期","deadline",p.deadline||"",{placeholder:"例如 2027-03-01"})+field("训练经验","experience",p.experience||"")+field("可用设备","equipment",p.equipment||"")+field("饮食偏好或限制","diet",p.diet||"")+field("运动表现目标","performanceGoal",p.performanceGoal||"")+'</div>'+extra+'<details class="fx-details"><summary>每日营养目标</summary><div class="fx-fieldgrid">'+reqNum("能量（千卡）","energyTarget",p.energyTarget,1200,8000,1)+reqNum("蛋白质（克）","proteinTarget",p.proteinTarget,10,400,.1)+reqNum("碳水化合物（克）","carbsTarget",p.carbsTarget,10,1000,.1)+reqNum("脂肪（克）","fatTarget",p.fatTarget,10,350,.1)+'</div></details>'+saveButton("保存档案")+'</form>');
+    submit(m,ctx,qs(m.body,"form"),async v=>{const numeric=["age","height","weight","targetWeight","trainingDays","energyTarget","proteinTarget","carbsTarget","fatTarget","targetWaist","sessionMinutes","sleepGoal"];
+      const b={...v},price={};
+      for(const k of ["yuanPerUnit","unitGrams","riceGramsPerBowl"]) {
+        if(v[k])price[k]=Number(v[k]);delete b[k];
+      }
+      b.canteenPrice=Object.keys(price).length?price:null;
+      for(const k of numeric){if(v[k]!=="")b[k]=Number(v[k]);else b[k]=null}await api(ctx,"profile","PUT",b)});
   }
   function coachDialog(ctx){
     const c=ctx.state.coach;

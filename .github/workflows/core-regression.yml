@@ -45,3 +45,7 @@ jobs:
         run: node tests/browser_next_meal.mjs
       - name: 检查餐食日历与按日详情
         run: node tests/browser_food_calendar.mjs
+      - name: 核对桌面和插件食堂计价
+        run: node --experimental-strip-types tests/check_canteen_parity.mjs
+      - name: 检查私有日记同步和用餐计划
+        run: node tests/browser_diary_sync.mjs

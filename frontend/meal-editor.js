@@ -130,5 +130,87 @@
     };
   }
 
-  window.ByTimeMealEditor=Object.freeze({textEntry,nutritionPreview});
+  function canteenEntry(root,ctx,add){
+    const price=ctx.state.profile.canteenPrice||{};
+    const numberField=(label,key,value,max=10000)=>{
+      const container=el('label',null,'fx-field');
+      const input=el('input');
+      input.type='number';input.min='.01';input.max=max;input.step='.01';input.inputMode='decimal';
+      input.dataset.weigh=key;input.value=value??'';
+      container.append(el('span',label),input);
+      return container;
+    };
+    const button=(text,cls='fx-secondary')=>{
+      const action=el('button',text,'fx-btn '+cls);action.type='button';return action;
+    };
+    const grid=el('div',null,'fx-fieldgrid');
+    grid.append(numberField('计价金额（元）','cost',price.yuanPerUnit),numberField('计价重量（克）','unit',price.unitGrams??100));
+    const amounts=el('div',null,'canteen-rows'),rice=el('div',null,'fx-fieldgrid');
+    rice.append(numberField('另付米饭（碗）','rice',null,20),numberField('每碗（克）','bowl',price.riceGramsPerBowl,2000));
+    const feedback=el('p','','fx-note'),controls=el('div',null,'recipe-controls');
+    feedback.setAttribute('role','status');
+    const more=button('加一道'),clear=button('清空'),accept=button('加入草稿','fx-primary');
+    accept.dataset.weighAdd='';accept.disabled=true;
+    controls.append(more,clear,accept);
+    root.append(grid,el('p','只填称重菜金额，扣除餐盒费和另付的米饭。','fx-note'),amounts,rice,feedback,controls);
+    let version=0,timer,draft;
+    const read=(key,from=root)=>from.querySelector('[data-weigh="'+key+'"]').value;
+    const entries=()=>[...amounts.children].map(r=>({name:read('name',r).trim(),yuan:Number(read('yuan',r))}));
+    function insert(){
+      const row=el('div',null,'canteen-row'),field=el('label',null,'fx-field'),input=el('input');
+      input.dataset.weigh='name';input.maxLength=60;input.placeholder='例如 豆腐';
+      field.append(el('span','菜名'),input);
+      row.append(field,numberField('实付（元）','yuan'));
+      if(amounts.children.length){
+        const remove=button('移除');remove.onclick=()=>{row.remove();more.disabled=false;change()};
+        row.append(remove);
+      }
+      amounts.append(row);more.disabled=amounts.children.length>=12;
+      return input;
+    }
+    function reset(){
+      amounts.replaceChildren();insert();root.querySelector('[data-weigh="rice"]').value='';
+      change();
+    }
+    function change(){
+      const current=++version;
+      clearTimeout(timer);draft=null;accept.disabled=true;
+      const rows=entries(),bowls=read('rice');
+      feedback.textContent='';
+      if(!rows.some(r=>r.name||r.yuan)&&!bowls)return;
+      if(!read('cost')||!read('unit')||rows.some(r=>!r.name||!r.yuan)){
+        feedback.textContent='请补全计价、菜名和实付金额。';return;
+      }
+      const pricing={yuanPerUnit:Number(read('cost')),unitGrams:Number(read('unit'))};
+      if(read('bowl'))pricing.riceGramsPerBowl=Number(read('bowl'));
+      const body={pricing,dishes:rows.map(r=>({yuan:r.yuan,parts:[{name:r.name}]}))};
+      if(bowls)body.riceBowls=Number(bowls);
+      feedback.textContent='正在换算…';
+      timer=setTimeout(async()=>{
+        try{
+          const result=await ctx.api('meals/weigh',{method:'POST',body:JSON.stringify(body)});
+          if(!root.isConnected||version!==current)return;
+          if(!result.items||result.items.some(i=>i.grams<.1))throw Error('每项至少需 0.1 克，请核对计价。');
+          draft=result.items.map(i=>({name:i.name,portionGrams:i.grams,items:[],amountSource:'estimate'}));
+          feedback.textContent=draft.map(d=>d.name+' '+fmt(d.portionGrams)+' 克').join(' · ');
+          accept.disabled=false;
+        }catch(e){if(version===current)feedback.textContent=e.message}
+      },135);
+    }
+    insert();
+    root.addEventListener('input',change);
+    more.onclick=()=>{insert().focus();change()};
+    clear.onclick=reset;
+    accept.onclick=()=>{
+      if(!draft)return;
+      try{add(draft);reset();root.open=false}catch(e){feedback.textContent=e.message}
+    };
+    return ()=>{
+      const pending=entries().some(r=>r.name||r.yuan)||!!read('rice');
+      if(pending)root.open=true;
+      return pending;
+    };
+  }
+
+  window.ByTimeMealEditor=Object.freeze({textEntry,nutritionPreview,canteenEntry});
 })();

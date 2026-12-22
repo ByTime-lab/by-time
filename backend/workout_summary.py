@@ -77,7 +77,7 @@ def _metrics(rows):
                 if w.get("durationSeconds") else (w.get("minutes") or 0) * 60 for w in same)
     distance = sum((w.get("distanceMeters") or 0) * performed(w) * sides(w) for w in same)
     reps = sum(w["reps"] * performed(w) * sides(w) for w in same if w.get("measure", "reps") == "reps")
-    efforts = [w["effort"] for w in same if w.get("effort") is not None]
+    efforts = [w.get("effortMax") or w["effort"] for w in same if w.get("effort") is not None]
     return dict(phase=phase, peak=max(w.get("weight") or 0 for w in same),
                 effort=max(efforts, default=None), seconds=round(timed, 2), meters=round(distance, 2),
                 reps=reps, volume=round(sum(w.get("volume") or 0 for w in same) if phase == "work" else 0, 2))

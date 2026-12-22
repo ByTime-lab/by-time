@@ -405,6 +405,8 @@ def _time_limit(options, minutes):
 
 def preview(state, selected, preferences=None):
     preferences = _preferences(preferences)
+    if preferences["minutes"] is None and state.get("profile",{}).get("sessionMinutes"):
+        preferences["minutes"]=state["profile"]["sessionMinutes"]
     today = date.fromisoformat(state["today"])
     start = max(today, date.fromisoformat(selected))
     if start > today + timedelta(days=90):

@@ -21,7 +21,8 @@ def evaluate(profile,summary,metrics,workouts,selected):
     else:
         title,body="让每一条记录都有用。","把今天的饮食与恢复记录补充完整，再结合一周的变化回顾训练安排。"
     if summary.get("nutritionIncomplete"):
-        nutrition="有些菜品只记录了名称。补充食材分量后，可以估算全天摄入。"
+        nutrition=("营养标签里还有缺项，已记录的热量会保留。" if summary.get("missingMacros") else
+                   "有些菜品只记录了名称。补充食材分量后，可以估算全天摄入。")
     elif summary["kcal"]:
         nutrition=f"已记入 {summary['kcal']:,.0f} 千卡、蛋白质 {summary['protein']:.0f} 克。先确认分量及烹调油是否完整。"
     else:

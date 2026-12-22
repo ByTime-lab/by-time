@@ -222,7 +222,7 @@ def report(workouts, end, days, exercise=None):
 
         if pattern and pattern["included"]:
             muscle_mapped_sets += sets
-            effort = _effort_adjustment(row.get("effort"))
+            effort = _effort_adjustment(row.get("effortMax") or row.get("effort"))
             if recent_weight:
                 recent["mappedSets"] += sets
                 if effort is not None:

@@ -7,7 +7,7 @@
     weight: ['负重（公斤）', 0, 1200, .01], reps: ['次数', 1, 500, 1],
     durationSeconds: ['时长（秒）', .01, 86400, .01], distanceMeters: ['距离（米）', .01, 200000, .01],
     rest: ['组间休息（秒）', 0, 3600, 1], minutes: ['训练时长（分钟）', 0, 1440, .01],
-    effort: ['主观强度（一级至十级）', 1, 10, .1], reserve: ['剩余次数', 0, 10, 1], fatigue: ['疲劳程度（一级至十级）', 1, 10, 1],
+    effort: ['主观强度（一级至十级）', 1, 10, .1], effortMax: ['强度上限（选填）', 1, 10, .1], reserve: ['剩余次数', 0, 10, 1], fatigue: ['疲劳程度（一级至十级）', 1, 10, 1],
   };
   const maxSets = 100;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
@@ -34,7 +34,7 @@
     const phase = phaseNames[row.phase] ? row.phase : 'work';
     const label = text => '第 ' + ordinal + ' 组' + text;
     const field = (title, markup, wide = false) => `<label class="fx-field${wide ? ' fx-wide' : ''}"><span>${title}</span>${markup}</label>`;
-    const optional = ['distanceMeters', ...(measure === 'seconds' ? [] : ['durationSeconds']), 'rest', 'minutes', 'effort', 'reserve', 'fatigue'];
+    const optional = ['distanceMeters', ...(measure === 'seconds' ? [] : ['durationSeconds']), 'rest', 'minutes', 'effort', 'effortMax', 'reserve', 'fatigue'];
     return `<article class="workout-set-row" data-workout-set="${index}">
       <div class="workout-set-grid workout-set-line">
         <span class="workout-set-number" aria-label="第 ${ordinal} 组">${ordinal}</span>

@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from hashlib import sha256
 
 from .workout_summary import comparison, movements, performed
+from . import diary_targets
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS energy_targets(user_id INTEGER NOT NULL REFERENCES users(id),date TEXT NOT NULL,kcal INTEGER NOT NULL,source TEXT NOT NULL,PRIMARY KEY(user_id,date));
@@ -21,6 +22,8 @@ def history(db,uid):
 
 def energy_days(db,uid,meals,end,days):
     targets=history(db,uid)
+    since=diary_targets.first_exchange(db,uid)
+    modes=list(db.execute("SELECT date,mode FROM diary_target_modes WHERE user_id=? AND date<=? ORDER BY date",(uid,end)))
     totals=defaultdict(float)
     meal_dates=set()
     unknown_dates=set()
@@ -28,13 +31,16 @@ def energy_days(db,uid,meals,end,days):
         meal_dates.add(m["date"])
         if not m.get("totalsKnown",True):
             unknown_dates.add(m["date"])
-        if m.get("items") or m.get("totalsKnown",True):
+        if m.get("items") or m.get("labelValues") or m.get("totalsKnown",True):
             totals[m["date"]]+=m["totals"]["kcal"]
     complete={r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=?",(uid,))}
     result=[]
     for i in reversed(range(days)):
         d=(date.fromisoformat(end)-timedelta(days=i)).isoformat()
-        t=next((t["energyTarget"] for t in reversed(targets) if t["date"]<=d),None)
+        t=next((t["energyTarget"] for t in reversed(targets) if t["date"]<=d
+                and (not since or d<since or t["source"] not in ("初始参考","升级时的目标"))),None)
+        if next((m for day,m in reversed(modes) if day<=d),None)=="自动":
+            t=None
         low,high=(round(t*.9),round(t*1.1)) if t is not None else (None,None)
         k=round(totals[d]) if d in totals else None
         status="empty" if d not in meal_dates else "partial" if d not in complete else "unknown" if t is None or d in unknown_dates else "below" if k<low else "above" if k>high else "within"

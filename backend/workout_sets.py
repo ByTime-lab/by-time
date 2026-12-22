@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS workout_set_writes (
 _LIMIT = 100
 _PHASES = ("warmup", "work", "mobility")
 _MEASURES = ("reps", "seconds", "activity")
-_DETAILS = ("rest", "minutes", "effort", "reserve", "fatigue", "durationSeconds",
+_DETAILS = ("rest", "minutes", "effort", "effortMax", "reserve", "fatigue", "durationSeconds",
             "distanceMeters", "perSide", "pain", "notes", "setRole", "targets")
 _ROWS = {*_DETAILS, "id", "phase", "phaseOverride", "measure", "weight", "reps", "done", "failed"}
 
@@ -361,7 +361,7 @@ def step(store, db, uid, data):
         for index, item in enumerate(pending, 1):
             # Never transfer load, subjective feedback or timing to a different exercise.
             store.write(db, uid, 'workouts', 'PUT', item['id'], dict(exerciseId=replacement, weight=0,
-                        notes='', pain='', effort=None, reserve=None, fatigue=None, perSide=False,
+                        notes='', pain='', effort=None, effortMax=None, reserve=None, fatigue=None, perSide=False,
                         distanceMeters=None, minutes=None, videoTiming=None))
             if new_group:
                 db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)',

@@ -157,7 +157,13 @@ def show_window(paths, port):
                                       background_color="#111312", text_select=True)
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
         reminders = DesktopReminders(store, companion)
-        window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile)
+        def open_private_diary():
+            # Only the existing loopback UI, never an address from script arguments.
+            import webbrowser
+            return webbrowser.open_new_tab(url+"diary.html")
+
+        window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile,
+                      open_private_diary)
         window.events.before_show += lambda: attach_tray(window, companion, reminders)
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(paths.webview_profile),
                       icon=str(icon) if icon.is_file() else None)
