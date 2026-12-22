@@ -1,0 +1,615 @@
+{
+  "tools": [
+    {
+      "name": "bytime_diet_plan",
+      "title": "生成饮食计划和下一餐",
+      "description": "按日期读取已吃和待办，按能量、蛋白质、碳水、脂肪余量生成早午晚餐和最多五道备选菜。支持换菜、食材、忌口、过敏原、膳食模式、厨具、时间和预算。details 展开参考配方与微量营养素。缺目标可传临时目标。经用户要求后将选中的 plans[].task 按原日期和 version 交给 bytime_schedule。只读，不把候选菜全加入计划。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "description": "YYYY-MM-DD，默认北京时间当天。睡眠按起床日期记录",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "slot": {
+            "type": "string",
+            "enum": [
+              "早餐",
+              "午餐",
+              "晚餐",
+              "加餐",
+              "其他"
+            ]
+          },
+          "slots": {
+            "description": "要分配余量的餐次，默认跳过已记和已安排的正餐",
+            "minItems": 1,
+            "maxItems": 5,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "早餐",
+                "午餐",
+                "晚餐",
+                "加餐",
+                "其他"
+              ]
+            }
+          },
+          "targets": {
+            "description": "仅本次使用的完整能量和三大营养素目标，不保存",
+            "type": "object",
+            "properties": {
+              "kcal": {
+                "type": "integer",
+                "minimum": 1200,
+                "maximum": 8000
+              },
+              "protein": {
+                "type": "number",
+                "minimum": 10,
+                "maximum": 400
+              },
+              "carbs": {
+                "type": "number",
+                "minimum": 10,
+                "maximum": 1000
+              },
+              "fat": {
+                "type": "number",
+                "minimum": 10,
+                "maximum": 350
+              }
+            },
+            "required": [
+              "kcal",
+              "protein",
+              "carbs",
+              "fat"
+            ],
+            "additionalProperties": false
+          },
+          "example": {
+            "description": "仅用户明确试排时使用桌面初始示例值，不填充个人目标",
+            "type": "boolean"
+          },
+          "diet": {
+            "description": "均衡中式、地中海、得舒、植物性，或不限。其余模式只供查阅",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "avoid": {
+            "maxItems": 24,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "allergens": {
+            "maxItems": 16,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "kitchen": {
+            "type": "object",
+            "properties": {
+              "pantry": {
+                "description": "现有食材，优先匹配",
+                "maxItems": 24,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                }
+              },
+              "maxMinutes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 240
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "budget": {
+                "description": "每餐元数，未知价格单列",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "multipleOf": 0.01
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "equipment": {
+                "description": "炒锅、蒸锅、电饭煲",
+                "maxItems": 3,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "stove",
+                    "steamer",
+                    "rice-cooker"
+                  ]
+                }
+              },
+              "prices": {
+                "maxItems": 144,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "foodId": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "yuanPer100g": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1000,
+                      "multipleOf": 0.01
+                    }
+                  },
+                  "required": [
+                    "foodId",
+                    "yuanPer100g"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "exclude": {
+            "description": "换菜时排除的菜品编号",
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "details": {
+            "description": "候选菜附原料和微量营养素来源",
+            "type": "boolean"
+          },
+          "includeRice": {
+            "description": "午晚餐试排熟米饭，默认开启。有限制时按已知配方筛选",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "生成饮食计划和下一餐",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "bytime_nutrition",
+      "title": "拆解当日、每餐和逐项营养",
+      "description": "查看某日营养素、供能比、已知小计、目标差额、微量元素和维生素。按 mealId 展开指定餐次，details 含原料和来源。部分数据缺失时不作全天判断。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "description": "YYYY-MM-DD，默认北京时间当天。睡眠按起床日期记录",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "mealId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "details": {
+            "description": "显示原料克重和可用来源。按餐食编号可单独展开一餐。",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "拆解当日、每餐和逐项营养",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "bytime_update_meals",
+      "title": "批量更新已有餐食",
+      "description": "先查 bytime_history 的当天详情获取 version 和餐食 id。只在用户要求更新时同日一次替换多餐营养，保留原编号，不会新增。提供完整食材或带来源的营养值，照片估算标明假设。原话中的蛋白质估值只供对照。任一条校验失败则全部不写入。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "description": "YYYY-MM-DD，默认北京时间当天。睡眠按起床日期记录",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000
+          },
+          "updates": {
+            "description": "指定原编号和餐别，每条提供新的完整食材或营养值。省略描述和时间则沿用原记录。",
+            "minItems": 1,
+            "maxItems": 12,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                },
+                "meal": {
+                  "type": "object",
+                  "properties": {
+                    "slot": {
+                      "type": "string",
+                      "enum": [
+                        "早餐",
+                        "午餐",
+                        "晚餐",
+                        "加餐",
+                        "其他"
+                      ]
+                    },
+                    "description": {
+                      "description": "食物名称或未称重时的原始份量",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 300
+                    },
+                    "time": {
+                      "type": "string",
+                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                    },
+                    "items": {
+                      "description": "有明确克数的食物。组合菜可用食材生重加出锅重和实吃份量",
+                      "minItems": 1,
+                      "maxItems": 35,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 80
+                          },
+                          "grams": {
+                            "type": "number",
+                            "minimum": 0.01,
+                            "maximum": 10000,
+                            "multipleOf": 0.01
+                          },
+                          "foodId": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 2147483647
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "grams"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "cookedGrams": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 50000
+                    },
+                    "portionGrams": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 50000
+                    },
+                    "nutrients": {
+                      "description": "用户提供的营养标签或确认过的手工估值。与 items 互斥",
+                      "type": "object",
+                      "properties": {
+                        "kcal": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 30000
+                        },
+                        "protein": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2000
+                        },
+                        "carbs": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 5000
+                        },
+                        "fat": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2000
+                        },
+                        "fiber": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000
+                        }
+                      },
+                      "required": [
+                        "kcal"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "source": {
+                      "description": "仅有照片描述也可标注照片估算，缺失数值留空。",
+                      "type": "string",
+                      "enum": [
+                        "标签",
+                        "估算",
+                        "实测",
+                        "照片估算"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "slot"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "meal"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "mealsComplete": {
+            "description": "默认恢复为未确认，仅在用户明确确认当天已记完时传 true。",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "date",
+          "version",
+          "updates"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "批量更新已有餐食",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "bytime_estimate_canteen",
+      "title": "按食堂金额估算一餐",
+      "description": "只读。按计价单位将称重菜金额换算为熟重，再按各菜食材占比和另付白米饭碗数估算。金额应扣除单独计费项目。照片估算标明来源，缺少依据时只返回重量。保存或批量更新时使用返回的 draft，不要重复计算米饭或用户估计的蛋白质。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "description": "按哪一天的已存单价估算，默认今天。",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "pricing": {
+            "description": "本次单价优先。省略时用当天已保存的食堂偏好。",
+            "type": "object",
+            "properties": {
+              "yuanPerUnit": {
+                "description": "每计价单位的元数",
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 10000,
+                "multipleOf": 0.01
+              },
+              "unitGrams": {
+                "description": "计价单位的克数",
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 10000,
+                "multipleOf": 0.01
+              },
+              "riceGramsPerBowl": {
+                "description": "每碗熟白米饭的克数",
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 2000,
+                "multipleOf": 0.01
+              }
+            },
+            "required": [
+              "yuanPerUnit",
+              "unitGrams"
+            ],
+            "additionalProperties": false
+          },
+          "slot": {
+            "type": "string",
+            "enum": [
+              "早餐",
+              "午餐",
+              "晚餐",
+              "加餐",
+              "其他"
+            ]
+          },
+          "dishes": {
+            "minItems": 1,
+            "maxItems": 12,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "yuan": {
+                  "description": "该份称重菜金额，扣除另付的米饭和固定收费",
+                  "type": "number",
+                  "minimum": 0.01,
+                  "maximum": 10000,
+                  "multipleOf": 0.01
+                },
+                "parts": {
+                  "description": "熟重占比，含油酱。无法拆分时省略，仅返回菜重。",
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "foodId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      },
+                      "percent": {
+                        "description": "该菜内的重量百分比。单一食材默认100，多种必须全部列明并合计100。",
+                        "type": "number",
+                        "minimum": 0.01,
+                        "maximum": 100,
+                        "multipleOf": 0.01
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "yuan"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "riceBowls": {
+            "description": "仅另计的白米饭碗数。菜品已含米饭时省略。",
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 20,
+            "multipleOf": 0.01
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "照片估算",
+              "估算"
+            ]
+          }
+        },
+        "required": [
+          "slot",
+          "dishes"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "按食堂金额估算一餐",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "bytime_estimate_meal",
+      "title": "计算一餐营养",
+      "description": "用步时原始营养表按克数计算每份和整餐的能量、蛋白质、碳水、脂肪及纤维。整锅分餐同时填写 cookedGrams 与 portionGrams。缺少份量请先核对，生重熟重分开，同名时用查到的 foodId。只估算，不记账。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "minItems": 1,
+            "maxItems": 35,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "grams": {
+                  "type": "number",
+                  "minimum": 0.01,
+                  "maximum": 10000,
+                  "multipleOf": 0.01
+                },
+                "foodId": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                }
+              },
+              "required": [
+                "name",
+                "grams"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "cookedGrams": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 50000
+          },
+          "portionGrams": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 50000
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "计算一餐营养",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}
