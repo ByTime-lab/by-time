@@ -17,6 +17,7 @@ from backend.store import Store
 from desktop_companion import Companion
 from desktop_tray import attach_tray
 from desktop_reminders import DesktopReminders
+from desktop_diary import DesktopDiary
 from server import Handler, WEB
 
 
@@ -157,14 +158,18 @@ def show_window(paths, port):
                                       background_color="#111312", text_select=True)
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
         reminders = DesktopReminders(store, companion)
+        diary = DesktopDiary(store, paths.cache, url)
         def open_private_diary():
             # Only the existing loopback UI, never an address from script arguments.
             import webbrowser
             return webbrowser.open_new_tab(url+"diary.html")
 
         window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile,
-                      open_private_diary)
+                      open_private_diary, diary.auto_diary)
         window.events.before_show += lambda: attach_tray(window, companion, reminders)
+        # The tray gets first refusal on the close button. Only a real exit
+        # should dispose the authenticated WebView before the main form closes.
+        window.events.before_show += lambda: diary.attach(window)
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(paths.webview_profile),
                       icon=str(icon) if icon.is_file() else None)
 

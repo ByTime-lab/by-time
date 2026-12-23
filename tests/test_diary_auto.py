@@ -1,0 +1,338 @@
+"""Windows auto-sync contract without sockets, browser cookies or a user database."""
+from contextlib import closing
+from datetime import date, timedelta
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from unittest import TestCase
+from unittest.mock import patch
+
+from backend import diary_auto as auto, diary_sync as sync
+from backend.store import Store
+from desktop_diary import AccountWindow, DesktopDiary, unpack_message, valid_navigation
+
+
+ORIGIN = "https://sample.invalid.chatgpt.site"
+SITE = dict(protocol=sync.PROTOCOL, origin=ORIGIN, autoVersion=auto.AUTO, account="1"*64)
+TODAY = date.today().isoformat()
+EARLIER = (date.today()-timedelta(days=2)).isoformat()
+BEFORE = (date.today()-timedelta(days=3)).isoformat()
+
+
+class Journal:
+    """Versioned, synthetic second store. The private Site has a separate real-worker suite."""
+    def __init__(self, config):
+        self.policy = {**SITE, **config}
+        self.days = {}
+        self.seen = {}
+        self.calls = []
+
+    def records(self, day=TODAY):
+        return self.days.setdefault(day, {"version": 0, "records": {}})
+
+    def change(self, kind, key, value, day=TODAY):
+        self.apply(self.records(day), kind, key, value)
+        self.records(day)["version"] += 1
+
+    @staticmethod
+    def apply(day, kind, key, value):
+        if value is not None:
+            day["records"][kind, key] = value
+        else:
+            day["records"].pop((kind, key), None)
+
+    def __call__(self, q):
+        self.calls.append(q)
+        assert all(q[k] == self.policy[k] for k in ("device","account"))
+        if q["action"] == "index":
+            versions = [dict(day=d, version=r["version"]) for d,r in sorted(self.days.items())
+                        if d >= self.policy["first"] and d > q.get("after","") and r["version"]]
+            return {**self.policy, "versions":versions[:512], "more":len(versions)>512}
+        args = q["args"]
+        day = args["first"]
+        assert not args["analysis"] and day == args["last"] and self.policy["first"] <= day
+        assert args["scopes"] == self.policy["scopes"]
+        row = self.records(day)
+        version = row["version"]
+        if q["action"] == "download":
+            values = [dict(kind=k,id=i,value=v) for (k,i),v in row["records"].items()]
+            return {**self.policy, "result":{**args, **SITE, "days":[dict(date=day,version=version,records=values)]}}
+        packet, = args["days"]
+        batch = args["batch"]
+        if batch not in self.seen and packet["version"] == version:
+            for op in packet["changes"]:
+                self.apply(row, op["kind"], op["id"], op["value"])
+            row["version"] += int(bool(packet["changes"]))
+            self.seen[batch] = row["version"]
+        status = "ok" if batch in self.seen else "stale"
+        receipt = dict(date=day,status=status,version=row["version"],batch=batch)
+        return {**self.policy, "result":{**SITE, "batch":batch, "receipts":[receipt]}}
+
+
+class Automatic(TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.store = Store(self.folder/"test.sqlite3")
+        self.db = self.enterContext(closing(self.store.connect()))
+        self.pc = DesktopDiary(self.store, self.folder, "http://127.0.0.1:1/")
+
+    def bind(self, *scopes):
+        self.config = auto.new_grant(ORIGIN, EARLIER, list(scopes or ["training", "recovery", "meals"]))
+        self.server = Journal(self.config)
+        with self.db:
+            self.config = auto.bind(self.db, self.config, self.server.policy)
+        self.pc.command("mode", {"mode":"personal"})
+
+    def write(self, kind="metrics", day=TODAY, record=None, **data):
+        with self.db:
+            return self.store.write(self.db,2,kind,"PUT" if record else "POST",record,{"date":day,**data})["id"]
+
+    def cycle(self, transport=None, **kwargs):
+        return auto.Cycle(self.store,self.config,transport or self.server,**kwargs).run()
+
+    def row(self):
+        return self.db.execute("SELECT * FROM diary_auto").fetchone()
+
+    def dirty(self):
+        return [r[0] for r in self.db.execute("SELECT day FROM diary_dirty ORDER BY day")]
+
+    def test_enroll_restricts_scope_origin_account_and_first(self):
+        self.assertIsNone(self.row())
+        self.assertIsNone(self.pc.command("open",{}))
+        for scopes in [[], ["personal"], ["meals","meals"], ["album"], [True]]:
+            with self.assertRaises(ValueError):
+                auto.new_grant(ORIGIN, TODAY, scopes)
+        for url in ["http://sample.chatgpt.site", ORIGIN+"/file", ORIGIN+"@x", "https://chatgpt.site.invalid"]:
+            with self.assertRaises(ValueError):
+                auto.new_grant(url, TODAY, ["training"])
+        with self.assertRaises(ValueError):
+            auto.new_grant(ORIGIN, (date.today()+timedelta(days=1)).isoformat(), ["meals"])
+        proposal = dict(auto.new_grant(ORIGIN,TODAY,["training"]), account=SITE["account"])
+        for patch_,code in [({"device":"2"*32},"scope"),({"account":"3"*64},"account"),
+                            ({"scopes":["meals"]},"scope"),({"first":EARLIER},"scope")]:
+            with self.assertRaisesRegex(auto.LinkError,code), self.db:
+                auto.bind(self.db,proposal,{**SITE,**proposal,**patch_})
+        self.assertIsNone(self.row())
+        self.assertFalse(sync.status(self.db,2)["connection"])
+
+    def test_no_bridge_for_wrong_origin_path_or_navigation(self):
+        url = ORIGIN + "/sync/desktop"
+        raw = json.dumps({"version":auto.AUTO,"kind":"ready"})
+        self.assertEqual(unpack_message(url,url,url,raw)["kind"],"ready")
+        for other in [url+"/",url+"#fake",url+"?q=1",ORIGIN,"https://chatgpt.com/","about:blank"]:
+            self.assertIsNone(unpack_message(url,other,url,raw))
+            self.assertIsNone(unpack_message(url,url,other,raw))
+        self.assertTrue(valid_navigation("https://auth.openai.com/signin",ORIGIN))
+        self.assertTrue(valid_navigation(ORIGIN+"/signin-with-chatgpt",ORIGIN))
+        for other in ["file:///C:/","javascript:alert(1)","http://chatgpt.com","https://x.chatgpt.site/",
+                      "https://auth.openai.com.invalid","https://user:pass@chatgpt.com"]:
+            self.assertFalse(valid_navigation(other,ORIGIN))
+        self.assertIsNone(unpack_message(url,url,url,'[]'))
+        self.assertIsNone(unpack_message(url,url,url,'{"version":"wrong"}'))
+
+    def test_trigger_ignores_demo_unselected_rollback_and_noncommitted(self):
+        self.write(weight=69)
+        self.bind("training")
+        self.write(weight=70)
+        item=dict(exerciseId=4,sets=1,reps=5,weight=40,done=True)
+        self.write("workouts",day=BEFORE,**item)
+        with self.db:
+            self.store.write(self.db,1,"workouts","POST",None,dict(item,date=TODAY))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.store.write(self.db,2,"workouts","POST",None,dict(item,date=TODAY))
+        self.db.rollback()
+        self.assertEqual(self.row()["revision"],0)
+        self.assertFalse(self.dirty())
+        rid=self.write("workouts",**item)
+        self.assertEqual(self.dirty(),[TODAY])
+        self.write("workouts",record=rid,day=EARLIER,**item)
+        self.assertEqual(self.dirty(),[EARLIER,TODAY])
+        self.assertEqual(self.cycle()["outgoing"],1)
+        self.assertFalse(self.dirty())
+        self.server.calls.clear()
+        self.cycle()
+        self.assertEqual([q["action"] for q in self.server.calls],["index"])
+
+    def test_independent_fields_sync_during_conflict_and_stale_choice_rejected(self):
+        self.bind()
+        self.write(sleep=7,weight=72)
+        self.cycle()
+        self.server.change("metric","weightKg",73)
+        self.server.change("metric","pulse",64)
+        self.write(sleep=8,weight=71)
+        report=self.cycle()
+        self.assertEqual((report["incoming"],report["outgoing"]),(1,1))
+        conflict,=report["conflicts"]
+        self.assertEqual((conflict["local"],conflict["cloud"]),(71,73))
+        self.assertEqual(self.server.records()["records"]["metric","sleepHours"],8)
+        self.server.change("metric","weightKg",74)
+        new,=self.cycle(choices={conflict["token"]:"local"})["conflicts"]
+        self.assertNotEqual(conflict["token"],new["token"])
+        self.assertEqual(self.cycle(choices={new["token"]:"cloud"})["incoming"],1)
+        self.assertEqual(self.store.records(self.db,2,"metrics")[0]["weight"],74)
+        self.assertFalse(self.cycle()["conflicts"])
+
+    def test_same_row_deleted_on_one_side_delete_against_edit(self):
+        self.bind()
+        self.write(sleep=7,weight=70)
+        self.cycle()
+        self.server.change("metric","weightKg",None)
+        self.server.change("metric","sleepHours",None)
+        self.write(sleep=8,weight=70)
+        report=self.cycle()
+        self.assertEqual(report["incoming"],1)
+        conflict,=report["conflicts"]
+        self.assertEqual(conflict["local"],8)
+        self.assertIsNone(conflict["cloud"])
+        self.assertEqual(self.cycle(choices={conflict["token"]:"local"})["outgoing"],1)
+        self.assertEqual(self.server.records()["records"],{("metric","sleepHours"):8})
+
+    def test_recognition_requires_manual_transfer_and_private_fields_are_absent(self):
+        self.bind()
+        self.write("workouts",exerciseId=1,sets=1,reps=1,completedSets=1,weight=40,notes="私密文字",
+                   videoTiming={"source":"video","segments":[{"descent":1.3,"hold":0.2,"ascent":0.9}]})
+        self.write("meals",name="早餐",dishes=[dict(name="照片",items=[dict(foodId=1,grams=120)],amountSource="photo")])
+        self.write("workouts",exerciseId=4,sets=4,reps=6,completedSets=3,weight=45,notes="私密文字")
+        self.assertEqual(self.cycle()["outgoing"],1)
+        for marker in ["私密文字","timing","照片","apiKey","base64","filePath","sqlite3"]:
+            self.assertNotIn(marker,json.dumps(self.server.calls,ensure_ascii=False))
+
+    def test_repeated_training_groups_wait_and_can_be_resolved(self):
+        self.bind()
+        for _ in range(3):
+            self.write("workouts",exerciseId=4,sets=1,reps=5,weight=50,done=True)
+        grouped=dict(name="平板卧推",sets=3,completedSets=3,reps=5,kg=50,phase="正式",measure="reps")
+        self.server.change("work","aggregate",grouped)
+        conflict,=self.cycle()["conflicts"]
+        self.assertEqual(conflict["action"],"overlap")
+        self.assertEqual(len(self.server.records()["records"]),1)
+        self.assertEqual(len(self.store.records(self.db,2,"workouts")),3)
+        self.cycle(choices={conflict["token"]:"cloud"})
+        self.assertFalse(self.cycle()["conflicts"])
+        self.assertEqual([r["completedSets"] for r in self.store.records(self.db,2,"workouts")],[3])
+
+    def test_ack_lost_and_restarted_replay_without_duplication(self):
+        self.bind()
+        rid=self.write("workouts",exerciseId=4,sets=1,reps=6,weight=50,done=True)
+
+        def lost(q):
+            r=self.server(q)
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return r
+
+        with self.assertRaisesRegex(auto.LinkError,"offline"):
+            self.cycle(lost)
+        self.assertFalse(sync.status(self.db,2)["pending"])
+        batch=self.db.execute("SELECT batch FROM diary_outbox").fetchone()[0]
+        for action in ("retry","discard"):
+            with self.assertRaises(ValueError), self.db:
+                sync.dispatch(self.store,self.db,2,action,dict(batch=batch,confirm=True))
+        self.store=Store(self.store.path)
+        self.assertEqual(auto.grant(self.db),self.config)
+        self.write("workouts",record=rid,exerciseId=4,sets=1,reps=6,weight=60,done=True)
+        self.cycle()
+        self.cycle()
+        row,=self.server.records()["records"].values()
+        self.assertEqual(row["kg"],60)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM diary_outbox").fetchone())
+
+    def test_disable_during_download_prevents_stale_completion(self):
+        self.bind()
+        self.server.change("metric","weightKg",66)
+        def stop(q):
+            r=self.server(q)
+            if q["action"]=="download":
+                self.pc.command("disable",{"confirm":True})
+            return r
+        with self.assertRaisesRegex(auto.LinkError,"revoked"):
+            self.cycle(stop)
+        self.assertEqual([q["action"] for q in self.server.calls],["index","download"])
+        self.assertFalse(self.store.records(self.db,2,"metrics"))
+        self.assertFalse(self.row())
+        self.assertIsNotNone(sync.status(self.db,2)["connection"])
+        self.assertFalse(self.dirty())
+
+    def test_invalid_day_is_separate_and_account_change_is_a_hard_stop(self):
+        self.bind()
+        self.server.change("metric","weightKg",42,EARLIER)
+        self.server.change("metric","weightKg",-1)
+        report=self.cycle()
+        self.assertEqual(report["invalid"],[TODAY])
+        self.assertEqual(report["incoming"],1)
+        self.assertEqual(self.store.records(self.db,2,"metrics")[0]["date"],EARLIER)
+        with self.assertRaisesRegex(auto.LinkError,"account"):
+            self.cycle(lambda q:{**self.server(q),"account":"5"*64})
+        self.assertEqual(self.server.calls[-1]["action"],"index")
+
+    def test_no_auth_popup_after_login_expiry_and_local_pause(self):
+        self.bind()
+        self.pc.local=lambda: True
+        # The private sign-in gateway serves HTML with a non-success HTTP status.
+        # A visible interactive page must remain usable, a hidden one must stop.
+        visible=AccountWindow(self.pc,ORIGIN,True)
+        with patch.object(self.pc,"fail") as fail:
+            for status in (401,403):
+                visible.complete(None,type("Status",(),{"HttpStatusCode":status,"IsSuccess":False})())
+            fail.assert_not_called()
+        link=AccountWindow(self.pc,ORIGIN,False)
+        self.pc.link=link
+        link.complete(None,type("Status",(),{"HttpStatusCode":401,"IsSuccess":False})())
+        self.assertEqual(self.pc.snapshot()["code"],"login")
+        self.pc.next=0
+        with patch.object(self.pc,"open_window") as open_window:
+            self.pc.tick()
+            open_window.assert_not_called()
+            self.pc.command("login",{})
+            open_window.assert_called_once_with(ORIGIN,True)
+        self.pc.command("mode",{"mode":"demo"})
+        self.assertIsNone(self.pc.command("open",{}))
+        self.assertTrue(self.row())
+        self.pc.command("mode",{"mode":"personal"})
+        self.pc.fail("revoked")
+        self.assertIsNone(self.row())
+
+    def test_retries_settle_and_do_not_trigger_for_unselected_categories(self):
+        self.bind("training")
+        self.pc.local=lambda: True
+        self.pc.next=monotonic()+60
+        self.pc.tick()
+        self.write(weight=73)
+        self.pc.last_check=0
+        self.pc.tick()
+        self.assertGreater(self.pc.next,monotonic()+30)
+        self.pc.report={"conflicts":[{"token":"a"}]}
+        self.write("workouts",exerciseId=4,sets=1,reps=8,weight=40,done=True)
+        self.pc.last_check=0
+        self.pc.tick()
+        self.assertLessEqual(self.pc.next,monotonic()+2)
+        self.assertEqual(self.pc.snapshot()["code"],"queued")
+        self.pc.command("editing",{"open":True})
+        self.pc.next=0
+        with patch.object(self.pc,"open_window") as open_window:
+            self.pc.tick()
+            open_window.assert_not_called()
+            self.pc.command("editing",{"open":False})
+            self.pc.tick()
+            open_window.assert_called_once_with(ORIGIN,False)
+        for wait in (10,20,40,80,160,320,640,900,900):
+            self.pc.fail("offline")
+            self.assertAlmostEqual(self.pc.next-monotonic(),wait,delta=.2)
+        self.assertTrue(self.row())
+
+    def test_wake_at_start_and_read_new_dates_with_no_desktop_records(self):
+        self.bind("recovery")
+        self.pc.local=lambda: True
+        with patch.object(self.pc,"open_window") as opening:
+            self.pc.tick()
+            opening.assert_called_once_with(ORIGIN,False)
+        self.server.change("metric","weightKg",61,EARLIER)
+        self.assertEqual(self.cycle()["incoming"],1)
+        self.assertEqual(self.row()["generation"],1)
+        self.server.calls=[]
+        self.cycle()
+        self.assertEqual(len(self.server.calls),1)
+        self.server.change("metric","weightKg",59,EARLIER)
+        self.assertEqual(self.cycle()["incoming"],1)
+        self.assertEqual(self.store.records(self.db,2,"metrics")[0]["weight"],59)

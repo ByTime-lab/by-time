@@ -213,6 +213,7 @@
     }
     const newList=$('.training-card .work-list');
     if(newList&&lastOffset&&oldList.dataset.listKey===newList.dataset.listKey)newList.scrollTop=lastOffset;
+    window.ByTimeAutoDiary?.bind(ctx);
     window.ByTimeSchedule.bind(ctx);
     window.ByTimeCompanion.bind(state);
   }
@@ -245,6 +246,7 @@
     const action=b.dataset.action;if(action==='theme'){const v=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=v;save('bytime-theme',v);theme();return}
     if(action==='retry'){start();return}if(!state)return;
     const ctx=context();
+    if(action==='auto-diary'&&mode==='personal'){window.ByTimeAutoDiary?.open();return}
     if(action==='private-diary'&&mode==='personal'){
       if(window.pywebview?.api?.open_private_diary){
         if(!await window.pywebview.api.open_private_diary())toast('未能打开系统浏览器，请检查默认浏览器设置。');

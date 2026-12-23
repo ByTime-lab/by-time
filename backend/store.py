@@ -17,7 +17,7 @@ from . import journal
 from . import mealmedia
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
-from . import workout_sets, diary_records, diary_sync, diary_targets
+from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto
 
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
@@ -404,7 +404,7 @@ class Store:
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
                               +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
-                              +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA)
+                              +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")

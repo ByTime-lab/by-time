@@ -105,7 +105,8 @@ def status(db,uid):
             **{k:v[0] for k,v in training_planner.SPLITS.items()}, **{k:v["name"] for k,v in training_methods.BY_ID.items()},
             **{k:v["title"]+"（"+v["unit"]+"）" for k,v in performance.METRICS.items()}, "auto":"自动匹配",**records.next_meal.EQUIPMENT}
     auth=db.execute("SELECT origin,account,granted FROM diary_consent WHERE user_id=?",(uid,)).fetchone()
-    pending=db.execute("SELECT batch,count(*) AS days FROM diary_outbox WHERE user_id=? GROUP BY batch",(uid,)).fetchall()
+    pending=db.execute("SELECT batch,count(*) AS days FROM diary_outbox WHERE user_id=? "
+                       "AND json_extract(state,'$.auto') IS NULL GROUP BY batch",(uid,)).fetchall()
     from .store import FOOD_MAP, diet_patterns
     labels.update({v["id"]:v["title"] for v in diet_patterns.library()["patterns"]})
     return dict(protocol=PROTOCOL,labels=labels,foods={k:f["name"] for k,f in FOOD_MAP.items()},connection=dict(auth) if auth else None,pending=[dict(r) for r in pending],
@@ -370,6 +371,11 @@ def prepare(store,db,uid,data):
     require(not config["analysis"] or data.get("confirmAnalysis") is True,"请单独确认本次识别结果。")
     choices=data.get("choices",{})
     require(isinstance(choices,dict))
+    return stage(store,db,uid,config,plans,choices)
+
+
+def stage(store,db,uid,config,plans,choices,*,device=None):
+    """Persist the exact approved delta before crossing the process boundary."""
     batch=uuid4().hex
     for plan in plans:
         day=plan["date"]
@@ -379,6 +385,9 @@ def prepare(store,db,uid,data):
         preview_apply(store,db,uid,day,pulls,config["analysis"])
         state=dict(config=config,localHash=plan["localHash"],version=plan["version"],
                    profileHash=plan["profileHash"],pulls=pulls,pushes=pushes,bases=bases)
+        if device:
+            state["auto"]=device
+            state["partial"]=plan.get("partial",False)
         require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
         db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
     return outgoing(store,db,uid,batch,True,check_fresh=False) if plans else {"batch":None,"days":[]}
@@ -449,7 +458,7 @@ def acknowledge(store,db,uid,obj):
                                (uid,storage_day,kind,lid,rid,digest(shaped[kind,lid]),signature,protected))
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
                        (uid,day,digest([cfg["scopes"],cfg["analysis"]]),receipt["version"],
-                        local_digest(shaped,blocked,day),stamp()))
+                        EMPTY if state.get("partial") else local_digest(shaped,blocked,day),stamp()))
             done.append(day)
         db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=? AND day=?",(uid,batch,day))
     return dict(done=done,stale=stale,already=missing,pending=status(db,uid)["pending"])
@@ -466,7 +475,7 @@ def dispatch(store,db,uid,action,payload):
         return status(db,uid)
     if action=="revoke":
         require(payload.get("confirm") is True,"请先确认断开连接。")
-        for table in ("diary_consent","diary_base","diary_head","diary_outbox","diary_identity"):
+        for table in ("diary_auto","diary_consent","diary_base","diary_head","diary_outbox","diary_identity"):
             db.execute(f"DELETE FROM {table} WHERE user_id=?",(uid,))
         return status(db,uid)
     auth=status(db,uid)["connection"]
@@ -481,6 +490,11 @@ def dispatch(store,db,uid,action,payload):
         return summary(plans,config,blocked)
     if action=="confirm":
         return prepare(store,db,uid,payload)
+    if action in ("retry","receipt","discard"):
+        batch=payload.get("batch")
+        require(isinstance(batch,str) and not db.execute(
+            "SELECT 1 FROM diary_outbox WHERE user_id=? AND batch=? AND json_extract(state,'$.auto') IS NOT NULL",
+            (uid,batch)).fetchone(),"自动同步批次由桌面端处理。")
     if action=="retry":
         return outgoing(store,db,uid,payload.get("batch"),payload.get("confirm"))
     if action=="receipt":

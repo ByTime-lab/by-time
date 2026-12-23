@@ -121,32 +121,7 @@
     }else if(manual)await showPreview(manual);
     else message('已连接，请选择日期和记录类别。');
   }
-  const labels={heightCm:'身高（厘米）',age:'年龄（岁）',sex:'性别',nutrition:'配餐方式',weightKg:'体重（公斤）',waistCm:'腰围（厘米）',bodyFatPct:'体脂率（%）',sleepHours:'睡眠（小时）',bedtime:'入睡',wakeTime:'起床',
-    sleepQuality:'睡眠质量',fatigue:'疲劳',soreness:'酸痛',motivation:'训练意愿',pulse:'静息心率（次/分）',respiratoryRate:'呼吸（次/分）',
-    hrvMs:'心率变异性（毫秒）',steps:'步数',activeKcal:'活动能量（千卡）',activeMinutes:'活动分钟',completedWorkouts:'已完成运动',
-    kcal:'能量（千卡）',carbs:'碳水（克）',fat:'脂肪（克）',protein:'蛋白质（克）',goal:'主目标',split:'分化',method:'训练方法',
-    trainingDays:'每周训练天数',equipment:'器材',emphasis:'专项',allergens:'过敏原',avoid:'不喜欢的食物',targetWeightKg:'目标体重（公斤）',
-    priorities:'目标顺序',pantry:'现有食材',cookMinutes:'备餐时间（分钟）',budget:'每餐预算（元）',kitchen:'厨具',prices:'每百克价格',experienced:'已有训练经验',customDays:'自定义部位',breakfast:'早餐',lunch:'午餐',dinner:'晚餐',training:'训练',bed:'就寝',recovery:'晨间恢复',measure:'身体测量'};
-  function describe(p,v){
-    if(v==null)return '无记录';
-    if(p.kind==='work')return [v.name,v.phase,(v.failed?'失败尝试':v.completedSets?'完成 '+v.completedSets+'/'+v.sets+' 组':'计划 '+v.sets+' 组'),
-      v.kg?v.kg+' 公斤':'',v.reps?v.reps+' 次':'',v.seconds?v.seconds+' 秒':'',v.distanceM?v.distanceM+' 米':'',
-      v.rpe?'强度 '+v.rpe+(v.rpeMax?' 至 '+v.rpeMax:'')+' 级':'',v.restSeconds!=null?'休息 '+v.restSeconds+' 秒':'',v.rir!=null?'剩余 '+v.rir+' 次':'',v.fatigue?'疲劳 '+v.fatigue+' 级':'',v.perSide?'每侧':'',v.failed?'未完成':'',v.timing?'含 '+v.timing.segments.length+' 次节奏':''].filter(Boolean).join(' · ');
-    if(p.kind==='menu')return [labels[p.id]||({snack:'加餐',other:'其他'})[p.id],v.start,
-      ({planned:'待用餐',done:'已用餐',skipped:'已跳过'})[v.status],v.items.map(i=>state.foods[i.foodId]+' '+i.grams+' 克').join('、')].filter(Boolean).join(' · ');
-    if(p.kind==='meal')return v.slot+' · '+v.dishes.map(d=>d.name+(d.portionGrams?' '+d.portionGrams+' 克':d.items?.length?' '+d.items.map(i=>(state.foods[i.foodId]||'食材')+' '+i.grams+' 克').join('、'):'' )+(d.amountSource==='photo'?'（照片估算）':'')).join('、')+(v.nutrients?' · '+v.nutrients.kcal+' 千卡':'');
-    if(p.kind==='complete')return '饮食已记完';
-    if(p.kind==='busy')return v.start+' 至 '+v.end;
-    const key=labels[p.id]||p.label;
-    if(p.kind==='slot')return [key,v.clock,({planned:'待办',done:'完成',active:'进行中',skipped:'跳过'})[v.status]].filter(Boolean).join(' · ');
-    if(p.kind==='test')return (state.labels?.[v.metric]||v.metric)+' · '+v.value+(v.loadKg?' · '+v.loadKg+' 公斤':'');
-    if(p.kind==="setting"&&p.id==="canteen")return "食堂计价 · "+v.yuanPerUnit+" 元／"+v.unitGrams+" 克"+(v.riceGramsPerBowl?" · 每碗米饭 "+v.riceGramsPerBowl+" 克":"");
-    if(p.kind==="setting"&&["minutes","bedtime","wakeTime","sleepHours","targetWaistCm","diet"].includes(p.id))
-      return ({minutes:"单次训练（分钟）",bedtime:"目标入睡",wakeTime:"目标起床",sleepHours:"睡眠目标（小时）",targetWaistCm:"目标腰围（厘米）",diet:"饮食模式"})[p.id]+" · "+(state.labels?.[v]||v);
-    if(p.id==="prices")return key+" · "+v.map(i=>state.foods[i.foodId]+" "+i.value+" 元").join("、");
-    const display=x=>Array.isArray(x)?x.map(display).join('、'):typeof x==='boolean'?x?'是':'否':state.labels?.[x]??x;
-    return key+' · '+display(v);
-  }
+  const describe=(p,v)=>window.ByTimeDiaryDescription(p,v,state);
   const actions={overlap:'组数相同，记录方式不同',conflict:'两端有差异',delete:'一端已删',pull:'接收到本机',push:'发送到日记',clear:'重新确认饮食'};
   async function showPreview(bundle){
     clearPreview();

@@ -107,3 +107,6 @@ await runBrowser(async({view,send,url,js,wait,click,shot,language,fill,submit})=
   assert.equal(meal.totalsKnown,true);
   console.log("通过 个人日记连接、删除选择、回执重放、用餐计划、食堂换算和草稿核对");
 });
+
+// Run both journal flows from the same test entry point, in separate browser profiles.
+await import("./browser_auto_diary.mjs");

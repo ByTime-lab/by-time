@@ -314,9 +314,10 @@ try {
     const response=await fetch('/api/diary/status?mode=personal',{method:'POST',
       headers:{'Content-Type':'application/json','X-ByTime':'diary'},body:'{}'});
     const status=await response.json();
-    return [typeof window.pywebview.api.open_private_diary,page.ok,(await page.text()).includes('本次同步'),
+    return [typeof window.pywebview.api.open_private_diary,typeof window.pywebview.api.auto_diary,
+            typeof window.ByTimeAutoDiary?.open,page.ok,(await page.text()).includes('本次同步'),
             status.protocol,status.connection,status.pending.length];
-  })()`),['function',true,true,'bytime/1',null,0],'桌面日记同步入口未安装或未隔离。');
+  })()`),['function','function','function',true,true,'bytime/1',null,0],'桌面日记同步入口未安装或未隔离。');
   // Only this isolated test database gets a due reminder. The visible page stays in demo mode.
   assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal')`),true,'桌面提醒未连接本机档案。');
   await hideWindow('minimize', nativeWindow.handle);

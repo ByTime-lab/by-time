@@ -34,7 +34,7 @@ function Get-PlainFiles([string] $Directory, [switch] $CheckPersonalData) {
             }
             if ($CheckPersonalData -and
                 ($entry.Name -match '\.(db|sqlite|sqlite3)(-(wal|shm|journal))?$' -or
-                 $entry.Name -in @('database', 'storage', 'photos', 'media', 'exports', 'desktop-webview'))) {
+                 $entry.Name -in @('database', 'storage', 'photos', 'media', 'exports', 'desktop-webview', 'diary-webview'))) {
                 throw "发现可能的个人数据，保留原目录。$($entry.FullName)"
             }
             if ($entry.PSIsContainer) {
