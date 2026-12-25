@@ -15,7 +15,7 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from backend import body_heatmap
+from backend import body_heatmap, canteen, diary_sync, meal_plans
 from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
@@ -27,6 +27,10 @@ from backend import diet_patterns, next_meal, next_training, training_plan_model
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
 CACHE=ROOT/".cache"
+
+
+def forwarded_request(headers):
+    return any(key in headers for key in ("Forwarded","X-Forwarded-For","X-Forwarded-Host"))
 
 
 class Problem(Exception):
@@ -42,6 +46,11 @@ class Handler(BaseHTTPRequestHandler):
         self.store=store
         self.cache_dir=cache_dir
         super().__init__(*args,**kwargs)
+
+    def log_request(self, code="-", size="-"):
+        # Request targets can contain dates, measurements and search strings.
+        # Keep access logs out of the local console and packaged diagnostics.
+        pass
 
     def bytes_out(self,status,body,kind,extra=None):
         self.headers_out(status,len(body),kind,extra)
@@ -82,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(415,"图片格式不受支持。")
             if mealmedia.consent(db,uid) is not True:
                 raise Problem(403,"请先允许把饮食照片保存在本机。")
-            data=self.rfile.read(length)
+            data=self.read_body(length)
             if len(data)!=length:
                 raise Problem(400,"图片未完整传输，请重试。")
             db.execute("BEGIN IMMEDIATE")
@@ -141,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
     def fitness_photo_request(self,db,uid,method,route,q,selected,host):
         origin=self.headers.get("Origin")
         local_site=self.headers.get("Sec-Fetch-Site") in (None,"none","same-origin")
-        forwarded=any(key in self.headers for key in ("Forwarded","X-Forwarded-For","X-Forwarded-Host"))
+        forwarded=forwarded_request(self.headers)
         if not ip_address(self.client_address[0]).is_loopback or not local_site or forwarded or (
             origin is not None and origin!="http://"+host
         ):
@@ -158,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400,"图片大小无效。") from None
             if not 0<length<=mealmedia.MAX_FILE:
                 raise Problem(413,"请选择五兆字节以内的图片。")
-            content=self.rfile.read(length)
+            content=self.read_body(length)
             if len(content)!=length:
                 raise Problem(400,"图片未完整传输，请重试。")
             if uid!=2:
@@ -195,8 +204,27 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise Problem(405,"操作方式不受支持。")
 
+    def read_body(self, length):
+        self.body_read=True
+        return self.rfile.read(length)
+
+    def discard_rejected_body(self):
+        # Windows may reset a closing socket with unread POST bytes, hiding the
+        # 403/503 response. Discard small bodies without parsing or storing them.
+        raw=self.headers.get("Content-Length","")
+        if (getattr(self,"body_read",False) or self.headers.get("Transfer-Encoding")
+            or not re.fullmatch(r"[0-9]{1,5}",raw) or not 0<int(raw)<=65536):
+            return
+        try:
+            self.connection.settimeout(.15)
+            self.read_body(int(raw))
+        except OSError:
+            pass
+
     def json_out(self,status,obj,extra=None):
         self.bytes_out(status,json.dumps(obj,ensure_ascii=False,allow_nan=False).encode("utf-8"),"application/json; charset=utf-8",extra)
+        if status>=400 and self.close_connection:
+            self.discard_rejected_body()
 
     def recognize_photo(self,db,uid,method):
         from backend import foodvision
@@ -217,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
         mime=self.headers.get_content_type()
         if mime not in mealmedia.EXTENSIONS:
             raise Problem(415,"不支持这种图片格式。")
-        photo=self.rfile.read(length)
+        photo=self.read_body(length)
         if len(photo)!=length:
             raise Problem(400,"图片未完整传输。请重新选择照片。")
         token=self.headers.get("X-Photo-Token","")
@@ -235,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
         if n<0 or n>limit:
             raise Problem(413,"提交内容过大。")
         try:
-            val=json.loads(self.rfile.read(n)) if n else {}
+            val=json.loads(self.read_body(n)) if n else {}
         except (ValueError,UnicodeError,RecursionError):
             raise Problem(400,"无法读取提交内容。") from None
         if not isinstance(val,dict):
@@ -243,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
         return val
 
     def run(self):
+        self.body_read=False
         method="GET" if self.command=="HEAD" else self.command
         try:
             raw_host=self.headers.get("Host","")
@@ -282,6 +311,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
+                if route.startswith("diary/"):
+                    if uid!=2 or method!="POST" or self.headers.get("X-ByTime")!="diary" or (
+                        self.headers.get("Origin")!="http://"+raw_host or forwarded_request(self.headers)
+                        or self.headers.get("Sec-Fetch-Site") not in (None,"same-origin")
+                        or self.headers.get_content_type()!="application/json"
+                        or not ip_address(self.client_address[0]).is_loopback):
+                        raise Problem(403,"请在本机个人档案中操作。")
+                    data=self.data(12*1024*1024)
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        result=diary_sync.dispatch(self.store,db,uid,route[6:],data)
+                        if route=="diary/status":
+                            result["suggestedOrigin"]=diary_sync.site_hint(self.cache_dir)
+                    except (KeyError,TypeError,RecursionError):
+                        raise Problem(400,"请检查同步文件内容。") from None
+                    db.commit()
+                    self.json_out(200,result);return
                 if route.split("/")[0] in ("schedule","devices","reminders"):
                     data = self.data(2*1024*1024) if method != "GET" else {}
                     self.json_out(200,local_agenda.dispatch(self.store,db,uid,selected,method,route,data));return
@@ -355,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,{"appearance":current["appearance"]});return
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
-                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,q.get("diet_pattern"),q.get("slot")));return
+                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot")));return
                     if route=="next-training":
                         self.json_out(200,next_training.preview(self.store.state(db,uid,selected),selected));return
                     if route=="training-planner":
@@ -405,6 +451,13 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN IMMEDIATE")
                     result = daily_tasks.update(db,uid,selected,data)
                     db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="meal-plans":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_plans.change(self.store,db,uid,data)
+                    db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="meals/weigh":
+                    price=self.store.read_profile(db,uid).get("canteenPrice")
+                    self.json_out(200,canteen.weigh(data,price));return
                 if method=="POST" and route=="meals/preview":
                     self.json_out(200,meal_preview.estimate(data));return
                 if method=="POST" and route=="recipes/parse":

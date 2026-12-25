@@ -126,14 +126,29 @@
       +'<div class="nut-linked-training"><div><b>饮食照片'+(photos.length?' · '+photos.length+' 张':'')+'</b>'+(thumbs?'<div class="nut-thumbs">'+thumbs+'</div>':'')+'</div>'
       +'<button type="button" class="nut-small" data-photo-day="'+d.date+'">'+(photos.length?'打开相册':'添加照片')+'</button></div></div>';
   }
+  function planned(date,ctx) {
+    const plans=(ctx.state.plannedMeals||[]).filter(m=>m.date===date);
+    if(!plans.length)return '';
+    return '<section aria-label="待用餐" class="nut-records">'+plans.map(p=>
+      '<article class="nut-meal" data-menu="'+p.key+'"><div><h3>'+html((p.start||'')+' '+p.name)+' · 计划</h3>'+
+      '<strong>约 '+fmt(p.totals.kcal)+' <small>千卡</small></strong></div><ul>'+
+      p.items.map((item,i)=>'<li>'+html(item.name)+' <small>'+fmt(item.grams,2)+' 克</small></li>').join('')+'</ul>'+
+      '<details><summary>核对实际份量</summary><div class="fx-fieldgrid">'+
+      p.items.map((item,i)=>'<label class="fx-field"><span>'+html(item.name)+'（克）</span><input type="number" min=".1" max="10000" step=".01" required data-grams="'+i+'" value="'+item.grams+'"></label>').join('')+'</div></details>'+
+      '<footer><span>未计入摄入</span><button type="button" class="nut-text" data-menu-action="skip">跳过</button><button type="button" class="nut-text" data-menu-action="eat">确认吃过</button></footer></article>').join('')+'</section>';
+  }
   function mealDetails(d,list,ctx,failed) {
-    const known=list.filter(m=>m.totals&&(m.totalsKnown!==false||m.items?.length)), totals={protein:0,carbs:0,fat:0};
+    const known=list.filter(m=>m.totals&&(m.totalsKnown!==false||m.items?.length||m.labelValues)), totals={protein:0,carbs:0,fat:0};
     known.forEach(m=>Object.keys(totals).forEach(k=>totals[k]+=Number(m.totals[k]||0)));
+    const current=d.date===ctx.state.today&&ctx.state.dailyTargets;
+    const estimate=!!current&&ctx.state.nutritionMode==='自动';
+    const targetLabel=estimate?(current.kcal==null?'配餐资料待补':'配餐估算 '+fmt(current.kcal)+' 千卡'):
+      d.target==null?'当天目标未知':'当天目标 '+fmt(d.target)+' 千卡';
     const btn=(a,label,id)=>'<button class="nut-text" type="button" data-fx="'+a+'" data-mid="'+id+'">'+label+'</button>';
     const records=list.map(m=>{
       const names=dishes(m);
       const heading=genericTitles.has(m.name)?m.name:(m.mealType||m.mealTime||'餐食');
-      const kcal=m.totals&&(m.totalsKnown!==false||m.items?.length)
+      const kcal=m.totals&&(m.totalsKnown!==false||m.items?.length||m.labelValues)
         ?(m.totalsKnown===false?'<small>部分约</small> ':'')+fmt(m.totals.kcal)+' <small>千卡</small>'
         :'<small>营养待补</small>';
       return '<article class="nut-meal"><div><h3>'+html(heading)+'</h3><strong>'+kcal+'</strong></div>'
@@ -141,22 +156,24 @@
           const dish=m.dishes?.[i];
           const grams=dish?.portionGrams;
           return '<li>'+html(name)+(grams!=null?' <small>'+fmt(grams,2)+' 克</small>':'')+
-            (dish?.totalsKnown===false?' <small>热量待补</small>':'')+'</li>';
+            (dish?.labelValues?' <small>'+html(dish.labelSource)+(dish.totalsKnown?'':' · 部分营养待补')+'</small>':dish?.totalsKnown===false?' <small>热量待补</small>':'')+'</li>';
         }).join('')+'</ul>':'<p>待补菜名</p>')
         +(m.notes?'<p>'+html(m.notes)+'</p>':'')
         +'<footer>'+btn('edit-meal','编辑',m.id)+btn('delete-meal','删除',m.id)+'</footer></article>';
     }).join('');
     return '<section class="fx-card nut-details" aria-label="当日餐食" tabindex="-1"><header class="nut-card-header"><div><h2>'+sm(d.date)+'的饮食</h2><span class="nut-chip" data-n-status="'+knownStatus(d.status)+'">'+dot(d.status)+statusLabel(d)+'</span></div><div class="nut-tools nut-day-actions"><button class="nut-small" type="button" data-share-period="day" data-share-date="'+d.date+'">分享这一天</button><button class="nut-small" type="button" data-notebook-export="'+d.date+'">导出文本</button></div></header>'
-      +'<div class="nut-facts"><div><div class="nut-kcal"><b>'+fmt(d.kcal)+'</b><span>千卡</span></div><div class="nut-readout"><span>'+ (d.target==null?'当天目标未知':'当天目标 '+fmt(d.target)+' 千卡')+'</span><strong>'+html(dayDiff(d))+'</strong></div>'
+      +'<div class="nut-facts"><div><div class="nut-kcal"><b>'+fmt(d.kcal)+'</b><span>千卡</span></div><div class="nut-readout"><span>'+ targetLabel+'</span><strong>'+html(estimate?'仅供配餐参考':dayDiff(d))+'</strong></div>'
       +(d.target!=null?'<p class="nut-limits">参考范围 '+fmt(d.low)+' 至 '+fmt(d.high)+' 千卡</p>':'')
       +'</div><div class="nut-macros">'+[['protein','蛋白质'],['carbs','碳水'],['fat','脂肪']].map(([k,l])=>{
-        const target=d.date===ctx.state.today?ctx.state.profile[k+'Target']:null;
-        const percentage=known.length&&target>0?Math.min(100,100*totals[k]/target):null;
-        return '<div><small>'+l+'</small><span>'+ (known.length?fmt(totals[k],1):'—')+' <em>克</em></span>'
-          +(percentage!==null?'<div class="nut-macro-track"><span style="width:'+percentage+'%"></span></div><small>目标 '+fmt(target)+' 克</small>':'')
+        const target=current?current[k]:null;
+        const complete=known.length&&known.every(m=>!m.labelValues||m.labelValues[k]!=null);
+        const percentage=complete&&target>0?Math.min(100,100*totals[k]/target):null;
+        return '<div><small>'+l+'</small><span>'+ (complete?fmt(totals[k],1):'—')+' <em>克</em></span>'
+          +(percentage!==null?'<div class="nut-macro-track"><span style="width:'+percentage+'%"></span></div><small>'+(estimate?'估算 ':'目标 ')+fmt(target)+' 克</small>':'')
           +'</div>';
       }).join('')+'</div></div>'
       +'<div class="nut-tools"><button type="button" class="fx-btn fx-secondary" data-fx="meal">添加这天的餐食</button><button type="button" class="fx-btn fx-secondary" data-fx="photo">拍照识别</button>'+(list.length&&!failed?'<button type="button" class="nut-small" data-n-confirm="'+(!d.completed)+'">'+(d.completed?'撤销记完':'本日记完')+'</button>':'')+'</div>'
+      +planned(d.date,ctx)
       +(records?'<div class="nut-records">'+records+'</div>':'<p class="nut-empty">这一天还没有餐食记录。</p>')+links(d,ctx)+'</section>';
   }
   function render(container,ctx){
@@ -166,7 +183,7 @@
     function gets(date){
       const d=rows.get(date);
       const list=groups.get(date)||[];
-      const known=list.filter(m=>m.totals&&(m.totalsKnown!==false||m.items?.length));
+      const known=list.filter(m=>m.totals&&(m.totalsKnown!==false||m.items?.length||m.labelValues));
       const unknownMeals=list.filter(m=>m.totalsKnown===false).length;
       const kcal=d?.kcal??(known.length?known.reduce((t,m)=>t+m.totals.kcal,0):null);
       return {date,target:null,low:null,high:null,completed:false,...d,kcal,unknownMeals,
@@ -200,6 +217,22 @@
     root.onchange=e=>{if(e.target.matches('[data-n-month]'))setMonth(e.target.value)};
     root.onclick=async e=>{
       const b=e.target.closest('button');if(!b||b.disabled)return;
+      if(b.dataset.menuAction){
+        const card=b.closest('[data-menu]'),action=b.dataset.menuAction;
+        const plan=ctx.state.plannedMeals.find(m=>m.date===p.selected&&m.key===card.dataset.menu);
+        if(!plan)return;
+        const inputs=[...card.querySelectorAll('[data-grams]')];
+        const invalid=inputs.find(x=>!x.validity.valid);
+        if(action==='eat'&&invalid){card.querySelector('details').open=true;invalid.reportValidity();return}
+        const items=plan.items.map((item,i)=>({foodId:item.foodId,grams:inputs[i].valueAsNumber}));
+        const text=plan.items.map((x,i)=>x.name+' '+items[i].grams+' 克').join('、');
+        if(!confirm(action==='eat'?'确认已吃过 '+text+'，并记入 '+p.selected+' 的'+plan.name+'？':'跳过 '+p.selected+' 的'+plan.name+'计划？已记录的饮食不受影响。'))return;
+        b.disabled=true;
+        try{await ctx.api('meal-plans',{method:'POST',body:JSON.stringify({date:p.selected,key:plan.key,token:plan.token,action,items,confirm:true})});
+          await ctx.refresh();ctx.toast?.(action==='eat'?'已记入当天饮食。':'已跳过这餐计划。')}
+        catch(err){b.disabled=false;ctx.toast?.(err.message||'请刷新后重试。')}
+        return;
+      }
       if(b.dataset.fx){window.ByTimeFeatures.open(b.dataset.fx,{...ctx,entryDate:p.selected},Number(b.dataset.mid));return}
       if(b.hasAttribute('data-n-today')){setDay(today);return}
       if(b.dataset.nDay){setDay(b.dataset.nDay);if(!matchMedia('(max-width: 600px)').matches)jumpToDetails();return}

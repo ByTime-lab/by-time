@@ -1,0 +1,509 @@
+"""Consent-gated, per-day three-way merge. No outbound networking or access tokens."""
+from datetime import date, datetime, timezone
+from hashlib import sha256
+import json
+import re
+from uuid import uuid4
+
+from . import diary_records as records
+from .diary_records import SCOPES, NAMES, require, fields, KEY_RE
+
+PROTOCOL="bytime/1"
+ORIGIN=re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.chatgpt\.site")
+DIGEST=re.compile(r"[a-f0-9]{64}")
+SCHEMA="""
+CREATE TABLE IF NOT EXISTS diary_consent(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id), origin TEXT NOT NULL, account TEXT NOT NULL, granted TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS diary_base(
+ user_id INTEGER NOT NULL REFERENCES users(id),day TEXT NOT NULL,kind TEXT NOT NULL,
+ local_id TEXT NOT NULL, remote_id TEXT NOT NULL, fingerprint TEXT NOT NULL, server_hash TEXT NOT NULL, protected INTEGER NOT NULL,
+ PRIMARY KEY(user_id,day,kind,local_id),UNIQUE(user_id,day,kind,remote_id)
+);
+CREATE TABLE IF NOT EXISTS diary_head(
+ user_id INTEGER NOT NULL REFERENCES users(id),day TEXT NOT NULL, scope TEXT NOT NULL,
+ version INTEGER NOT NULL, fingerprint TEXT NOT NULL, synced TEXT NOT NULL,
+ PRIMARY KEY(user_id,day)
+);
+CREATE TABLE IF NOT EXISTS diary_outbox(
+ user_id INTEGER NOT NULL REFERENCES users(id),batch TEXT NOT NULL,day TEXT NOT NULL,
+ state TEXT NOT NULL, PRIMARY KEY(user_id,day)
+);
+"""
+EMPTY="absent"
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def encode(x):
+    return json.dumps(x,ensure_ascii=False,sort_keys=True,allow_nan=False,separators=(",",":"))
+
+
+def canonical(x):
+    if isinstance(x,dict):
+        return {k:canonical(v) for k,v in x.items()}
+    if isinstance(x,list):
+        return [canonical(v) for v in x]
+    if isinstance(x,float) and x.is_integer():
+        return int(x)
+    return x
+
+
+def digest(x):
+    return sha256(encode(canonical(x)).encode()).hexdigest() if x is not None else EMPTY
+
+
+def local_digest(rows,hidden,day):
+    return digest([sorted((k,i,v) for (k,i),v in rows.items()),
+                   sorted((k,i) for d,k,i in hidden if d==day)])
+
+
+def site_hint(directory):
+    """Optional local default, never included in a build or pushed to the project."""
+    file=directory/"diary-site.txt"
+    if file.is_file() and file.resolve().parent==directory.resolve() and file.stat().st_size<256:
+        origin=file.read_text(encoding="utf-8-sig").strip().rstrip("/")
+        if ORIGIN.fullmatch(origin):
+            return origin
+    return ""
+
+
+def require_site(obj):
+    require(obj.get("protocol")==PROTOCOL and isinstance(obj.get("origin"),str) and
+            ORIGIN.fullmatch(obj["origin"]) and isinstance(obj.get("account"),str)
+            and DIGEST.fullmatch(obj["account"]),"请使用已登录的步时私有站点生成连接信息。")
+
+
+def authorize(db,uid,obj):
+    require_site(obj)
+    current=db.execute("SELECT origin,account FROM diary_consent WHERE user_id=?",(uid,)).fetchone()
+    if current:
+        require(tuple(current)==(obj["origin"],obj["account"]),"站点或账号不同，请切回已授权账号。")
+    else:
+        require(obj.get("confirm") is True,"请先确认私有日记账号。")
+        db.execute("INSERT INTO diary_consent VALUES(?,?,?,?)",(uid,obj["origin"],obj["account"],stamp()))
+
+
+def parse_config(obj):
+    from .store import day
+    require(isinstance(obj,dict))
+    first,last=day(obj.get("first")),day(obj.get("last"))
+    require(0<=(date.fromisoformat(last)-date.fromisoformat(first)).days<31,"每次请选择一至三十一天。")
+    scopes=obj.get("scopes")
+    require(isinstance(scopes,list) and 1<=len(scopes)<=len(SCOPES) and
+            all(isinstance(s,str) and s in SCOPES for s in scopes) and len(set(scopes))==len(scopes),
+            "请至少选择一类日记。")
+    require(type(obj.get("analysis")) is bool)
+    return dict(first=first,last=last,scopes=sorted(scopes),analysis=obj["analysis"])
+
+
+def status(db,uid):
+    from . import training_methods, training_planner, performance
+    labels={**training_planner.BODY_PARTS, **{k:v["name"] for k,v in training_planner.GOAL_BY_ID.items()},
+            **{k:v[0] for k,v in training_planner.SPLITS.items()}, **{k:v["name"] for k,v in training_methods.BY_ID.items()},
+            **{k:v["title"]+"（"+v["unit"]+"）" for k,v in performance.METRICS.items()}, "auto":"自动匹配",**records.next_meal.EQUIPMENT}
+    auth=db.execute("SELECT origin,account,granted FROM diary_consent WHERE user_id=?",(uid,)).fetchone()
+    pending=db.execute("SELECT batch,count(*) AS days FROM diary_outbox WHERE user_id=? "
+                       "AND json_extract(state,'$.auto') IS NULL GROUP BY batch",(uid,)).fetchall()
+    from .store import FOOD_MAP, diet_patterns
+    labels.update({v["id"]:v["title"] for v in diet_patterns.library()["patterns"]})
+    return dict(protocol=PROTOCOL,labels=labels,foods={k:f["name"] for k,f in FOOD_MAP.items()},connection=dict(auth) if auth else None,pending=[dict(r) for r in pending],
+                last=db.execute("SELECT max(synced) FROM diary_head WHERE user_id=?",(uid,)).fetchone()[0])
+
+
+def local(store,db,uid,config):
+    return records.collect(store,db,uid,config["first"],config["last"],config["scopes"],config["analysis"])
+
+
+def changes_request(store,db,uid,config):
+    rows,hidden=local(store,db,uid,config)
+    profile=digest([config["scopes"],config["analysis"]])
+    known={}
+    for r in db.execute("SELECT * FROM diary_head WHERE user_id=? AND day BETWEEN ? AND ?",
+                        (uid,config["first"],config["last"])):
+        d=r["day"]
+        if "goals" in config["scopes"] and d==date.today().isoformat():
+            continue
+        if r["scope"]==profile and r["fingerprint"]==local_digest(rows.get(d,{}),hidden,d):
+            known[d]=r["version"]
+    return {**config,"known":known}
+
+
+def match_value(kind,v):
+    if kind=="meal":
+        # A legacy direct-ingredient meal and its dish projection may have the same weighed portions.
+        if v.get("dishes") and all(d.get("items") and not d.get("yieldGrams") and not d.get("ingredients")
+                                   and not d.get("amountSource") for d in v["dishes"]):
+            return digest([v["slot"],sorted((i["foodId"],i["grams"]) for d in v["dishes"] for i in d["items"])])
+    return digest(v)
+
+
+def workout_identity(v):
+    """Loose link only for first contact with legacy rows missing exercise details."""
+    core = ("name", "phase", "measure", "sets", "completedSets", "reps", "kg", "seconds",
+            "distanceM", "perSide", "failed")
+    return digest([v.get(k) for k in core])
+
+
+def merge_day(db,uid,day,config,local_rows,hidden,remote):
+    from .store import day as valid_day
+    selected={k for s in config["scopes"] for k in SCOPES[s]}
+    require(valid_day(day)==day and config["first"]<=day<=config["last"])
+    is_today=day==date.today().isoformat()
+    if not is_today:
+        selected.discard("setting")
+    fields(remote,("date","version","records","hidden","warnings","profileHash"),("date","version","records"))
+    if "profileHash" in remote:
+        require("setting" in selected and isinstance(remote["profileHash"],str) and DIGEST.fullmatch(remote["profileHash"]))
+    warnings=remote.get("warnings",[])
+    require(isinstance(warnings,list) and all(v=="legacy-meals" for v in warnings))
+    if "legacy-meals" in warnings:
+        selected.difference_update(("meal","complete"))
+        local_rows={k:v for k,v in local_rows.items() if k[0] in selected}
+    require(type(remote["version"]) is int and 0<=remote["version"]<2**53 and remote["date"]==day)
+    prior=db.execute("SELECT version FROM diary_head WHERE user_id=? AND day=?",(uid,day)).fetchone()
+    require(not prior or remote["version"]>=prior[0],"日记包比上次同步的版本更早，请重新读取。")
+    require(isinstance(remote["records"],list) and isinstance(remote.get("hidden",[]),list) and
+            len(remote["records"])+len(remote.get("hidden",[]))<=2000)
+    blocked={(k,i) for d,k,i in hidden if d==day}
+    protected=set()
+    for entry in remote.get("hidden",[]):
+        fields(entry,("kind","id"),("kind","id"))
+        if "legacy-meals" in warnings and entry["kind"] in ("meal","complete"):
+            continue
+        require(entry["kind"] in selected and isinstance(entry["id"],str) and KEY_RE.fullmatch(entry["id"]))
+        protected.add((entry["kind"],entry["id"]))
+    remote_rows={}
+    for item in remote["records"]:
+        fields(item,("kind","id","value"),("kind","id","value"))
+        kind,key,v=item["kind"],item["id"],item["value"]
+        require(isinstance(kind,str) and kind in selected and v is not None)
+        records.check_value(kind,key,v,day,config["analysis"])
+        require((kind,key) not in remote_rows and (kind,key) not in protected,"日记里存在重复编号。")
+        remote_rows[kind,key]=v
+    local_rows=local_rows.copy()
+    pairs=[]
+    # Profile preferences persist when today's date rolls over. Nutrient targets remain dated.
+    for r in db.execute("SELECT * FROM diary_base WHERE user_id=? AND ((day=? AND kind<>'setting') "
+                        "OR (day='profile' AND kind='setting' AND ?)) ORDER BY kind,local_id",(uid,day,is_today)):
+        kind,lid,rid=r["kind"],r["local_id"],r["remote_id"]
+        if kind not in selected:
+            continue
+        a,b=local_rows.pop((kind,lid),None),remote_rows.pop((kind,rid),None)
+        if (kind,lid) in blocked or (kind,rid) in protected or (r["protected"] and not config["analysis"]):
+            continue
+        pairs.append((kind,lid,rid,r["fingerprint"],r["server_hash"],a,b))
+    # Pair each occurrence once, reserving exact IDs before equivalent entries. Only then
+    # try a coarser key for old imports. Missing details require an explicit conflict choice.
+    remaining={k:v for k,v in local_rows.items() if k not in protected}
+    for key in list(remaining):
+        if key in remote_rows:
+            kind,lid=key
+            pairs.append((kind,lid,lid,EMPTY,EMPTY,remaining.pop(key),remote_rows.pop(key)))
+    for loose in (False,True):
+        candidates={}
+        for (kind,rid),b in remote_rows.items():
+            if kind not in records.TABLES or loose and kind!="work" or (kind,rid) in blocked:
+                continue
+            sig=workout_identity(b) if loose else match_value(kind,b)
+            candidates.setdefault((kind,sig),[]).append(rid)
+        for (kind,lid),a in list(remaining.items()):
+            if kind not in records.TABLES or loose and kind!="work":
+                continue
+            sig=workout_identity(a) if loose else match_value(kind,a)
+            matches=candidates.get((kind,sig))
+            if matches:
+                rid=matches.pop(0)
+                remaining.pop((kind,lid))
+                pairs.append((kind,lid,rid,EMPTY,EMPTY,a,remote_rows.pop((kind,rid))))
+    for (kind,lid),a in remaining.items():
+        pairs.append((kind,lid,lid,EMPTY,EMPTY,a,None))
+    for (kind,rid),b in remote_rows.items():
+        if (kind,rid) not in blocked:
+            # Server IDs are scoped to a date. Local identities span the entire table.
+            # Give independent days independent keys even when the same ID is reused.
+            lid=digest([day,kind,rid]) if kind in records.TABLES else rid
+            pairs.append((kind,lid,rid,EMPTY,EMPTY,None,b))
+
+    result=[]
+    for kind,lid,rid,base,remote_base,a,b in pairs:
+        left,right=digest(a),digest(b)
+        if left==right or (left==base and right==remote_base) or (
+                base==EMPTY and a is not None and b is not None and match_value(kind,a)==match_value(kind,b)):
+            action="same"
+        elif base!=EMPTY and (a is None or b is None):
+            action="delete" if left==base or right==remote_base else "conflict"
+        elif left==base:
+            action="pull"
+        elif right==remote_base:
+            action="push"
+        else:
+            action="conflict"
+        result.append(dict(kind=kind,id=lid,remoteId=rid,action=action,local=a,cloud=b))
+    # A grouped log and the same sets typed one at a time have no 1:1 identifier.
+    # Never silently add their volumes or discard the per-set detail.
+    groups={}
+    for p in result:
+        if p["kind"]!="work" or p["action"] not in ("push","pull") or (p["local"] and p["cloud"]):
+            continue
+        v=p["local"] or p["cloud"]
+        if v.get("failed") or v["completedSets"] not in (0,v["sets"]):
+            continue
+        sig=workout_identity(dict(v,sets=1,completedSets=int(bool(v["completedSets"]))))
+        groups.setdefault(sig,[]).append(p)
+    for sig,items in groups.items():
+        counts=[sorted(p[k]["sets"] for p in items if p[k]) for k in ("local","cloud")]
+        if all(counts) and counts[0]!=counts[1] and sum(counts[0])==sum(counts[1]):
+            for p in items:
+                p["group"]=day+"/group/"+sig
+    # A changed meal list always invalidates a previous "finished" flag, unless copying an entire new day.
+    meals=[r for r in result if r["kind"]=="meal"]
+    complete=next((r for r in result if r["kind"]=="complete"),None)
+    if complete and any(r["action"]!="same" for r in meals) and (
+        any(r["local"] for r in meals) and any(r["cloud"] for r in meals) or
+        any(r["action"] in ("delete","conflict") for r in meals)
+    ):
+        complete["action"]="clear"
+    return result
+
+
+def compare(store,db,uid,payload):
+    from .store import day as valid_day
+    bundle=payload.get("bundle")
+    require(isinstance(bundle,dict))
+    authorize(db,uid,bundle)
+    config=parse_config(payload)
+    require(parse_config(bundle)==config,"两端的日期范围或同步类别不同，请重新核对。")
+    if "goals" in config["scopes"] and "profileDate" in bundle:
+        require(bundle["profileDate"]==date.today().isoformat(),"两端的当前日期不同。请先取消同步目标，日期一致后再试。")
+    requested=changes_request(store,db,uid,config)
+    rows,hidden=local(store,db,uid,config)
+    require(isinstance(bundle.get("days"),list) and len(bundle["days"])<=31)
+    known=bundle.get("unchanged",{})
+    require(isinstance(known,dict) and all(type(v) is int and requested["known"].get(d)==v for d,v in known.items()),
+            "本机记录已变化，请重新读取差异。")
+    days={}
+    for row in bundle["days"]:
+        require(isinstance(row,dict))
+        day=valid_day(row.get("date"))
+        require(day not in days and day not in known)
+        days[day]=row
+    # An empty date must be explicitly versioned too. A truncated response is never a tombstone.
+    require(len(days)+len(known)==(date.fromisoformat(config["last"])-date.fromisoformat(config["first"])).days+1,
+            "日期清单不完整，已取消本次同步。")
+    plans=[]
+    blocked=len(hidden)
+    for day,cloud in sorted(days.items()):
+        local_rows=rows.get(day,{})
+        pairs=merge_day(db,uid,day,config,local_rows,hidden,cloud)
+        blocked+=len(cloud.get("hidden",[]))
+        if pairs or cloud["version"] or local_rows:
+            plans.append(dict(date=day,version=cloud["version"],pairs=pairs,warnings=cloud.get("warnings",[]),
+                              profileHash=cloud.get("profileHash"),localHash=local_digest(local_rows,hidden,day)))
+    return config,plans,blocked
+
+
+def summary(plans,config,blocked):
+    changes=[]
+    duplicates=0
+    groups={}
+    for day in plans:
+        for p in day["pairs"]:
+            if "group" in p:
+                key=p["group"]
+                if key not in groups:
+                    groups[key]=dict(date=day["date"],kind="work",action="overlap",key=key,local=[],cloud=[])
+                    changes.append(groups[key])
+                side="local" if p["local"] else "cloud"
+                groups[key][side].append(p[side])
+                continue
+            if p["action"]=="same":
+                duplicates+=int(p["local"] is not None)
+                continue
+            changes.append({**p,"date":day["date"],"label":NAMES[p["kind"]],"key":choice_key(day,p)})
+    return {"token":digest([config,plans]),"changes":changes,"matching":duplicates,"excluded":blocked,
+            "legacyMeals":[p["date"] for p in plans if "legacy-meals" in p["warnings"]],"days":len(plans)}
+
+
+def choice_key(day,p):
+    return "/".join([day["date"],p["kind"],p["id"]])
+
+
+def select_ops(plan, choices):
+    pulls,pushes,bases=[],[],[]
+    for p in plan["pairs"]:
+        kind,lid,rid=p["kind"],p["id"],p["remoteId"]
+        action=p["action"]
+        if "group" in p:
+            choice=choices.get(p["group"])
+            require(choice in ("local","cloud","both"),"请核对合并组与逐组记录是否是同一次训练。")
+            if choice!="both":
+                action="push" if choice=="local" else "pull"
+        if action in ("conflict","delete"):
+            choice=choices.get(choice_key(plan,p))
+            require(choice in ("local","cloud"),"请为每一处冲突或删除选择保留的版本。")
+            action="push" if choice=="local" else "pull"
+        value=None if action=="clear" else p["cloud"] if action=="pull" else p["local"]
+        if action=="pull" or (action=="clear" and p["local"]):
+            pulls.append(dict(kind=kind,id=lid,value=value))
+        if action=="push" or (action=="clear" and p["cloud"]):
+            pushes.append(dict(kind=kind,id=rid,value=value))
+        remote=p["cloud"] if action=="same" else value
+        bases.append([kind,lid,rid,digest(remote),int(value is not None and records.has_analysis(kind,value))])
+    return pulls,pushes,bases
+
+
+def preview_apply(store,db,uid,day,pulls,analysis):
+    db.execute("SAVEPOINT validate_diary")
+    try:
+        records.apply_day(store,db,uid,day,pulls,analysis)
+    finally:
+        db.execute("ROLLBACK TO validate_diary")
+        db.execute("RELEASE validate_diary")
+
+
+def prepare(store,db,uid,data):
+    require(data.get("confirm") is True,"请核对差异并确认本次同步。")
+    config,plans,_=compare(store,db,uid,data)
+    require(data.get("token")==digest([config,plans]),"日记有新变更，请重新预览。")
+    require(not config["analysis"] or data.get("confirmAnalysis") is True,"请单独确认本次识别结果。")
+    choices=data.get("choices",{})
+    require(isinstance(choices,dict))
+    return stage(store,db,uid,config,plans,choices)
+
+
+def stage(store,db,uid,config,plans,choices,*,device=None):
+    """Persist the exact approved delta before crossing the process boundary."""
+    batch=uuid4().hex
+    for plan in plans:
+        day=plan["date"]
+        require(not db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?",(uid,day)).fetchone(),
+                "还有未确认的批次，请先重试或重新比对。")
+        pulls,pushes,bases=select_ops(plan,choices)
+        preview_apply(store,db,uid,day,pulls,config["analysis"])
+        state=dict(config=config,localHash=plan["localHash"],version=plan["version"],
+                   profileHash=plan["profileHash"],pulls=pulls,pushes=pushes,bases=bases)
+        if device:
+            state["auto"]=device
+            state["partial"]=plan.get("partial",False)
+        require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
+        db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
+    return outgoing(store,db,uid,batch,True,check_fresh=False) if plans else {"batch":None,"days":[]}
+
+
+def outgoing(store,db,uid,batch,confirmed,*,check_fresh=True):
+    require(isinstance(batch,str) and confirmed is True,"请确认发送这次变更。")
+    packet={**status(db,uid)["connection"],"protocol":PROTOCOL,"batch":batch,"days":[]}
+    packet.pop("granted")
+    for day,raw in db.execute("SELECT day,state FROM diary_outbox WHERE user_id=? AND batch=? ORDER BY day",(uid,batch)):
+        state=json.loads(raw)
+        if check_fresh:
+            rows,hidden=local(store,db,uid,{**state["config"],"first":day,"last":day})
+            require(local_digest(rows.get(day,{}),hidden,day)==state["localHash"],
+                    "待发送的记录已经变化。请放弃旧批次，重新比对后再发送。")
+        packet["days"].append({"date":day,"version":state["version"],"changes":state["pushes"]})
+        if state.get("profileHash"):
+            packet["days"][-1]["profileHash"]=state["profileHash"]
+        packet.update(state["config"])
+    require(packet["days"],"这次同步已经结束。")
+    return packet
+
+
+def acknowledge(store,db,uid,obj):
+    from .store import day as valid_day
+    require(isinstance(obj,dict))
+    authorize(db,uid,obj)
+    batch=obj.get("batch")
+    require(isinstance(batch,str) and KEY_RE.fullmatch(batch) and isinstance(obj.get("receipts"),list)
+            and 0<len(obj["receipts"])<=31)
+    done,stale,missing=[],[],[]
+    for receipt in obj["receipts"]:
+        fields(receipt,("date","version","status","batch"),("date","version","status","batch"))
+        day=valid_day(receipt["date"])
+        require(receipt["batch"]==batch and type(receipt["version"]) is int and
+                receipt["status"] in ("ok","stale"))
+        row=db.execute("SELECT state FROM diary_outbox WHERE user_id=? AND day=? AND batch=?",
+                       (uid,day,batch)).fetchone()
+        if row is None:
+            missing.append(day)
+            continue
+        state=json.loads(row[0])
+        cfg=state["config"]
+        day_cfg={**cfg,"first":day,"last":day}
+        data,hidden=local(store,db,uid,day_cfg)
+        prior=local_digest(data.get(day,{}),hidden,day)
+        if (receipt["status"]=="stale" or prior!=state["localHash"] or
+                receipt["version"]!=state["version"]+int(bool(state["pushes"]))):
+            stale.append(day)
+            db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?",(EMPTY,uid,day))
+        else:
+            records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
+            # An undated field in a legacy profile is dated only when its transfer succeeds.
+            if day==date.today().isoformat():
+                for op in state["pushes"]:
+                    if op["kind"]=="bio" and op["value"] is not None:
+                        records.diary_targets.remember(db,uid,day,op["id"],op["value"])
+            updated,blocked=local(store,db,uid,day_cfg)
+            shaped=updated.get(day,{})
+            for kind,lid,rid,signature,protected in state["bases"]:
+                storage_day="profile" if kind=="setting" else day
+                db.execute("DELETE FROM diary_base WHERE user_id=? AND day=? AND kind=? AND local_id=?",
+                           (uid,storage_day,kind,lid))
+                if signature!=EMPTY:
+                    # Store only hashes in the long-lived baseline, never archived medical or meal values.
+                    require((kind,lid) in shaped,"本机无法完整表示这条日记，已撤回本次写入。")
+                    db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
+                               (uid,storage_day,kind,lid,rid,digest(shaped[kind,lid]),signature,protected))
+            db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
+                       (uid,day,digest([cfg["scopes"],cfg["analysis"]]),receipt["version"],
+                        EMPTY if state.get("partial") else local_digest(shaped,blocked,day),stamp()))
+            done.append(day)
+        db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=? AND day=?",(uid,batch,day))
+    return dict(done=done,stale=stale,already=missing,pending=status(db,uid)["pending"])
+
+
+def dispatch(store,db,uid,action,payload):
+    require(uid==2,"只有个人档案可以连接私有日记。")
+    require(isinstance(payload,dict))
+    if action=="status":
+        return status(db,uid)
+    if action=="authorize":
+        require(payload.get("confirm") is True)
+        authorize(db,uid,payload)
+        return status(db,uid)
+    if action=="revoke":
+        require(payload.get("confirm") is True,"请先确认断开连接。")
+        for table in ("diary_auto","diary_consent","diary_base","diary_head","diary_outbox","diary_identity"):
+            db.execute(f"DELETE FROM {table} WHERE user_id=?",(uid,))
+        return status(db,uid)
+    auth=status(db,uid)["connection"]
+    require(auth is not None,"请先连接并确认私有日记。")
+    if action=="query":
+        return {**changes_request(store,db,uid,parse_config(payload)),"protocol":PROTOCOL,"account":auth["account"]}
+    if action=="preview":
+        config,plans,blocked=compare(store,db,uid,payload)
+        for plan in plans:
+            if not any("group" in r or r["action"] in ("conflict","delete") for r in plan["pairs"]):
+                preview_apply(store,db,uid,plan["date"],select_ops(plan,{})[0],config["analysis"])
+        return summary(plans,config,blocked)
+    if action=="confirm":
+        return prepare(store,db,uid,payload)
+    if action in ("retry","receipt","discard"):
+        batch=payload.get("batch")
+        require(isinstance(batch,str) and not db.execute(
+            "SELECT 1 FROM diary_outbox WHERE user_id=? AND batch=? AND json_extract(state,'$.auto') IS NOT NULL",
+            (uid,batch)).fetchone(),"自动同步批次由桌面端处理。")
+    if action=="retry":
+        return outgoing(store,db,uid,payload.get("batch"),payload.get("confirm"))
+    if action=="receipt":
+        return acknowledge(store,db,uid,payload)
+    if action=="discard":
+        batch=payload.get("batch")
+        require(payload.get("confirm") is True and isinstance(batch,str))
+        db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day IN (SELECT day FROM diary_outbox "
+                   "WHERE user_id=? AND batch=?)",(EMPTY,uid,uid,batch))
+        db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=?",(uid,batch))
+        return status(db,uid)
+    raise ValueError("未知的同步操作。")

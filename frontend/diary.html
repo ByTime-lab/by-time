@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>同步私有日记 · 步时</title>
+  <link rel="icon" href="/brand.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/diary.css">
+  <script defer src="/diary-description.js"></script>
+  <script defer src="/diary.js"></script>
+</head>
+<body class="diary">
+  <header><div class="wrap"><strong><img src="/brand.svg" alt="">步时</strong><span>个人档案</span></div></header>
+  <main class="wrap">
+    <div class="intro"><div><h1>同步私有日记</h1><p id="last">正在读取本机状态…</p></div><span id="badge">本机</span></div>
+    <section class="panel" id="pending" hidden></section>
+    <section class="panel">
+      <div class="row"><h2>连接账号</h2><button id="revoke" class="quiet" hidden>断开授权</button></div>
+      <div class="connect"><label><span>私有站点地址</span><input id="origin" type="url" autocomplete="off" spellcheck="false" placeholder="粘贴你的步时私有站点地址"></label>
+      <button id="connect">打开私有日记</button></div>
+      <div id="grant" hidden><p id="finger"></p><button id="authorize" class="primary">确认绑定此账号</button></div>
+      <p id="hint">在新窗口中登录，核对两边显示的账号标识。</p>
+    </section>
+    <section class="panel" id="select">
+      <h2>本次同步</h2>
+      <div class="dates"><label>开始日期<input type="date" id="first"></label><label>结束日期<input type="date" id="lastDate"></label>
+      <div class="quick"><button data-days="1">今天</button><button data-days="7">近七天</button><button data-days="30">近三十天</button></div></div>
+      <fieldset id="scopes"><legend>记录类别</legend>
+        <label><input type="checkbox" value="training" checked>训练与计划</label>
+        <label><input type="checkbox" value="meals" checked>餐食与用餐计划</label>
+        <label><input type="checkbox" value="recovery" checked>睡眠与身体</label>
+        <label><input type="checkbox" value="performance">体能成绩</label>
+        <label><input type="checkbox" value="schedule">日程时段</label>
+        <label><input type="checkbox" value="goals">目标与偏好</label>
+        <label><input type="checkbox" value="personal">年龄、身高与性别</label>
+      </fieldset>
+      <p id="personalNote" hidden>未注明日期的旧档案按今天核对。确认同步后才会标记日期，不交换姓名或备注。</p>
+      <label class="analysis"><input type="checkbox" id="analysis">包括已核对的深蹲节奏和照片估算餐食</label>
+      <p>同步只交换所选记录。原始照片、视频、自由备注、密钥和数据库始终留在本机。</p>
+      <p id="goalNote" hidden>营养目标按日期同步。范围包含今天时，也会比对当前训练设置、器材和饮食偏好。</p>
+      <button class="primary" id="preview" disabled>读取私有日记并比对</button>
+    </section>
+    <div id="message" role="status" aria-live="polite"></div>
+    <section id="changes" class="panel" hidden>
+      <div class="row"><h2>核对本次变化</h2><span id="count"></span></div>
+      <div id="stats"></div><div id="list"></div>
+      <p id="recipient"></p><label class="analysis" id="extra" hidden><input id="confirmAnalysis" type="checkbox">同意本次交换上述结构化识别结果</label>
+      <button id="confirm" class="primary">确认同步</button>
+    </section>
+    <details class="panel" id="manual"><summary>窗口无法连接时，用文件交换</summary>
+      <p>在私有日记的「桌面同步」下载日记包，在这里打开。核对后将变更包带回私有日记，最后在此打开回执。交换文件含个人记录，请保存在本机，完成后删除。</p>
+      <label class="file">打开日记包或回执<input type="file" accept=".json,application/json" id="file"></label>
+      <p id="fileStatus"></p>
+    </details>
+    <footer>本页用于手动同步。自动同步请在桌面版「我的」中设置。回到步时后，刷新即可查看更新。</footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,58 @@
+.diary{margin:0;display:block;background:var(--bg);color:var(--text);font-size:16px;line-height:1.55;min-width:0}
+.diary [hidden]{display:none!important}
+.diary .wrap{width:min(830px,calc(100% - 32px));margin:0 auto;padding:0;min-width:0}
+.diary header{border-bottom:1px solid var(--line);background:var(--rail)}
+.diary header .wrap,.diary header strong,.diary .intro,.diary .row,.diary .actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.diary header .wrap{height:66px}
+.diary header strong{font-size:21px;font-weight:780}
+.diary header img{width:32px;border-radius:9px}
+.diary header span,.diary #count{color:var(--muted);font-size:14px}
+.diary .intro{margin:34px 0 22px}
+.diary h1,.diary h2,.diary p{margin:0}
+.diary h1{font-size:clamp(25px,5vw,32px);letter-spacing:-.03em}
+.diary h2{font-size:19px}
+.diary p,.diary footer{color:var(--muted);font-size:14px;margin-top:9px;overflow-wrap:anywhere}
+.diary footer{padding:8px 0 44px;text-align:center}
+.diary #badge{font-size:14px;border-radius:40px;background:var(--banner);color:var(--lime);padding:6px 14px}
+.diary .panel{background:var(--surface);border:1px solid var(--line);border-radius:18px;margin-bottom:16px;padding:22px;min-width:0}
+.diary button,.diary .file{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:9px 15px;min-height:42px;color:var(--text);background:var(--inset);border-radius:10px;border:1px solid var(--line);font-size:15px;font-weight:600}
+.diary button:disabled{opacity:.46;cursor:not-allowed}
+.diary button:not(:disabled):hover,.diary .file:hover{border-color:var(--lime)}
+.diary button.primary{background:var(--lime);color:var(--lime-ink);border-color:transparent;margin-top:16px}
+.diary .quiet{color:var(--muted);border:none;background:none;font-size:14px;padding:0;min-height:30px}
+.diary .connect,.diary .dates,.diary .quick{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin:15px 0 4px}
+.diary .quick{margin:0;gap:6px}
+.diary .quick button{font-size:14px;padding:9px 12px}
+.diary .connect label,.diary .dates label{display:grid;gap:6px;flex:1 1 145px;min-width:0;color:var(--muted);font-size:14px}
+.diary input:not([type=checkbox]):not([type=radio]):not([type=file]){background:var(--bg);border:1px solid var(--line);border-radius:10px;color:var(--text);font:inherit;min-height:42px;width:100%;min-width:0;padding:8px 11px}
+.diary input[type=checkbox],.diary input[type=radio]{flex:none;accent-color:var(--lime);width:17px;height:17px;margin:0}
+.diary fieldset{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:21px 0 15px;border:0;padding:0;min-width:0}
+.diary legend{padding:0;margin-bottom:8px;font-size:14px;color:var(--muted)}
+.diary fieldset label,.diary .analysis,.diary #list label{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:15px}
+.diary fieldset label{background:var(--inset);padding:11px;border-radius:10px;border:1px solid transparent}
+.diary fieldset label:has(:checked){border-color:color-mix(in srgb,var(--lime) 38%,transparent);background:var(--banner)}
+.diary #message:not(:empty){padding:13px 17px;background:var(--banner);border-radius:12px;color:var(--lime);margin:12px 0}
+.diary #message.error{color:#f2ac7b;background:#38281c}
+.diary #extra,.diary .actions,.diary .file{margin-top:14px}
+.diary #stats{display:flex;gap:10px;margin:12px 0;flex-wrap:wrap}
+.diary #stats span{font-size:14px;background:var(--inset);border-radius:8px;padding:6px 10px}
+.diary #list{max-height:min(54vh,540px);overflow:auto;overscroll-behavior:contain}
+.diary #list article{padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;font-size:14px}
+.diary #list b{color:var(--lime);font-size:14px}
+.diary #list p{font-size:15px;margin-top:5px;color:var(--text)}
+.diary #list label{padding:8px 5px 0 0}
+.diary #list .warn,.diary #pending h2{color:#efa777}
+.diary summary{cursor:pointer;font-weight:600}
+.diary .file{position:relative}
+.diary .file:focus-within{outline:2px solid var(--lime)}
+.diary .file input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+@media(max-width:600px){
+ .diary .wrap{width:calc(100% - 22px)}
+ .diary .intro{margin:22px 0 16px}
+ .diary .panel{padding:15px;border-radius:14px}
+ .diary .dates label{flex-basis:110px}
+ .diary .connect label{flex-basis:100%}
+ .diary fieldset{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .diary fieldset label{font-size:14px;padding:10px 8px}
+ .diary .primary{width:100%}
+}

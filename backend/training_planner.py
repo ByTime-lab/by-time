@@ -162,6 +162,21 @@ def working_rows(workouts, end):
 
 
 def _average(rows, key):
+    if key == "effort":
+        # Unequal group sizes must not change the result when sets are logged separately.
+        # Keep top singles in actual volume, separate them from the following back-off work.
+        lighter = {}
+        rated = []
+        for row in reversed(rows):
+            name = (row["date"],row.get("exerciseId",row.get("name")))
+            weight = row.get("weight") or 0
+            if row.get("reps")==1 and weight>lighter.get(name,float("inf")):
+                continue
+            if (row.get("reps") or 0)>1 and weight:
+                lighter[name] = min(lighter.get(name,weight),weight)
+            if row.get("effort") is not None:
+                rated.extend([row.get("effortMax") or row["effort"]]*row.get("completedSets",0))
+        return round(mean(rated),2) if rated else None
     values = [row[key] for row in rows if row.get(key) is not None]
     return round(mean(values),1) if values else None
 
@@ -276,6 +291,34 @@ def _prescription(exercise, goal_kind, seasoned, history, cautious):
     return max(1,sets), reps, weight, None
 
 
+TEST_LIFTS = {"squat-max": 1, "bench-max": 4, "deadlift-max": 5}
+
+
+def lift_references(state, scope, active):
+    """Same recent performance window as the diary. Never turn a test into a completed set."""
+    earliest = (date.fromisoformat(scope) - timedelta(days=29)).isoformat()
+    latest = {}
+    for row in active:
+        if (row["exerciseId"] in TEST_LIFTS.values() and row.get("weight") and
+                1 <= row.get("reps", 0) <= 10 and not row.get("perSide") and row.get("measure","reps")=="reps"):
+            latest[row["exerciseId"]] = row
+    for test in state.get("liftTests", []):
+        eid = TEST_LIFTS.get(test["metric"])
+        if eid and earliest <= test["date"] <= scope and test["date"] >= latest.get(eid, {}).get("date", ""):
+            latest[eid] = dict(date=test["date"], weight=test["value"], reps=1, tested=True)
+    return latest
+
+
+def apply_lift_reference(row, reference, reduced):
+    if not reference or reference["reps"]!=1 or not row.get("reps") or row["reps"]>12:
+        return
+    ratio=.7 if row["reps"]<=5 else .65 if row["reps"]<=8 else .6
+    cap=int(reference["weight"]*(ratio*(.9 if reduced else 1))/2.5)*2.5
+    row["weight"]=min(row.get("weight") or cap,cap)
+    row["reason"]=row["reason"].replace("，待确认负重","").replace("，负重参考近三次同动作记录","")
+    row["reason"]+=f'，参考 {reference["date"]} 实测单次 {reference["weight"]:g} 公斤，按目标次数下调试用重量'
+
+
 def recommend(state, selected, *, manual_fatigue=False):
     profile = state["profile"]
     config = settings(profile)
@@ -314,12 +357,22 @@ def recommend(state, selected, *, manual_fatigue=False):
     if frequency>count:
         draft["notes"].append("本次最多安排六个训练日，保留至少一天机动。")
     available = planning.available_equipment(profile.get("equipment",""),exercises)
-    candidates = [exercise for exercise in exercises if exercise["equipment"] in available]
+    refs=lift_references(state,scope,active)
+    # No equipment entry is not a ban. Infer only the exact lifts performed recently.
+    inferred=set(refs) if not profile.get("equipment","").strip() else set()
+    candidates = [exercise for exercise in exercises if exercise["equipment"] in available or exercise["id"] in inferred]
     parts = {exercise["id"]:_parts_for(exercise) for exercise in exercises}
     first_group = 0 if custom else _resume_cycle(groups,active,parts,scope)
     if first_group:
         draft["notes"].append("根据上次完成训练的主要部位，从分化的下一组开始。")
     preferred = [config["specialtyExerciseId"]] if config["specialtyExerciseId"] else selected_goal["focusExerciseIds"]
+    familiar=[]
+    if selected_goal["id"]=="fat-loss" and config["split"]=="legacy" and not preferred:
+        familiar=sorted((eid for eid,r in refs.items() if eid in {x["id"] for x in candidates}
+                         and r["date"] < (date.fromisoformat(scope)-timedelta(days=1)).isoformat()),
+                        key=lambda eid:(refs[eid]["date"],eid))
+        if familiar:
+            preferred=familiar[:1]
     if not preferred and draft["method"]["active"] in ("block","interval"):
         preferred = [eid for eid in (10,52,54) if training_methods.has_endurance(active, eid, draft["method"]["active"])]
     historical = {row["exerciseId"] for row in active}
@@ -330,9 +383,13 @@ def recommend(state, selected, *, manual_fatigue=False):
         day = (date.fromisoformat(selected)+timedelta(days=offset)).isoformat()
         group_index = (index+first_group) % len(groups)
         scheduled = list(groups[group_index])
-        if config["split"] == "legacy" and goal_kind in ("endurance","mobility"):
+        if (config["split"] == "legacy" and goal_kind in ("endurance","mobility")) or (
+                not custom and goal_kind=="endurance" and selected_goal["id"] in ("running","rowing")):
             target = "aerobic" if goal_kind=="endurance" else "mobility"
             scheduled = [target] + [key for key in scheduled if key!=target]
+        if familiar and index==0:
+            primary=parts[familiar[0]][0]
+            scheduled=[primary]+[key for key in scheduled if key!=primary]
         session, missing = [], []
         picked = set()
         cautious = recovery["status"]=="cautious" and offset<=1
@@ -410,4 +467,6 @@ def recommend(state, selected, *, manual_fatigue=False):
     if any(len(item["bodyPartIds"])>6 for item in days):
         draft["notes"].append("单次优先安排顺序靠前的部位，最多六个动作。")
     training_methods.adapt(draft, {exercise["id"]: exercise for exercise in exercises}, active)
+    for row in draft["workouts"]:
+        apply_lift_reference(row, refs.get(row["exerciseId"]), manual_fatigue or recovery["status"]=="cautious")
     return result

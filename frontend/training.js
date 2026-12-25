@@ -209,7 +209,7 @@
   const muscleButton=w=>'<button type="button" class="bt-see-muscle" data-bt-muscle="'+w.exerciseId+'" data-bt-through="'+esc(w.date)+'">查看肌肉</button>';
   function selectedSet(w){
     const planned=!recorded(w),adjusted=planned&&window.ByTimeTrainingImport.adjustedValues(w);
-    const notes=[planned&&w.targets?.effort?'目标强度 '+w.targets.effort.join('–')+' 级':w.effort!=null?'强度 '+fmt(w.effort,2)+' 级':'',
+    const notes=[planned&&w.targets?.effort?'目标强度 '+w.targets.effort.join('–')+' 级':w.effort!=null?'强度 '+fmt(w.effort,2)+(w.effortMax?' 至 '+fmt(w.effortMax,2):'')+' 级':'',
       w.reserve!=null?'余力 '+fmt(w.reserve,2)+' 次':'',w.rest!=null?'休息 '+fmt(w.rest,2)+' 秒':'',
       adjusted?'已预填 '+adjusted:!planned&&w.targets?'原定 '+window.ByTimeTrainingImport.targetLabel(w):''].filter(Boolean).join(' · ');
     return '<div class="bt-selected-set"><div><b>第 '+w.setIndex+' 组</b>　'+setPhase(w)+' · '+esc(setDose(w))

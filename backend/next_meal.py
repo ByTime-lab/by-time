@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from unicodedata import category, normalize
 
-from . import diet_patterns, meal_micronutrients
+from . import diet_patterns, meal_micronutrients, diary_targets
 from .allergens import ALLERGENS
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS meal_macro_targets(
     carbs REAL NOT NULL,
     fat REAL NOT NULL,
     PRIMARY KEY(user_id,date)
+);
+CREATE TABLE IF NOT EXISTS meal_macro_confirmations(
+    user_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    PRIMARY KEY(user_id,date),
+    FOREIGN KEY(user_id,date) REFERENCES meal_macro_targets(user_id,date) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS diary_macro_changes(
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    date TEXT NOT NULL, nutrient TEXT NOT NULL, amount REAL NOT NULL,
+    PRIMARY KEY(user_id,date,nutrient)
 );
 CREATE TABLE IF NOT EXISTS meal_suggestion_preferences(
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
@@ -78,7 +89,7 @@ def amount_source(raw, reference=False, ratio=False):
     return raw or None
 
 
-def write_targets(db, uid, selected, profile):
+def write_targets(db, uid, selected, profile, *, explicit=True):
     db.execute(
         "INSERT INTO meal_macro_targets VALUES (?,?,?,?,?) "
         "ON CONFLICT(user_id,date) DO UPDATE SET "
@@ -86,24 +97,60 @@ def write_targets(db, uid, selected, profile):
         (uid, selected, *(profile[k] for k in TARGET_FIELDS)),
     )
 
+    if explicit:
+        db.execute("DELETE FROM diary_macro_changes WHERE user_id=? AND date=?",(uid,selected))
+        db.execute("INSERT OR IGNORE INTO meal_macro_confirmations VALUES(?,?)",(uid,selected))
+
 
 def ensure_targets(db, uid, selected, profile):
     if db.execute("SELECT 1 FROM meal_macro_targets WHERE user_id=? LIMIT 1", (uid,)).fetchone():
         return
-    write_targets(db, uid, selected, profile)
+    write_targets(db, uid, selected, profile, explicit=False)
+
+
+def explicit_macros(db, uid, row):
+    """Old desktop versions distinguish edits from first-run reference values in the edit log."""
+    if tuple(row[k] for k in MACROS) != (100,250,65):
+        return True
+    return bool(db.execute("SELECT 1 FROM meal_macro_confirmations WHERE user_id=? AND date=?",
+                           (uid,row["date"])).fetchone() or db.execute(
+        "SELECT 1 FROM edits WHERE user_id=? AND kind='profile' AND substr(recorded_at,1,10)=? AND "
+        "(fields LIKE '%proteinTarget%' OR fields LIKE '%fatTarget%' OR fields LIKE '%carbsTarget%')",
+        (uid,row["date"])).fetchone())
 
 
 def dated_targets(db, uid, selected):
-    macros = db.execute(
-        "SELECT protein,carbs,fat FROM meal_macro_targets WHERE user_id=? AND date<=? "
-        "ORDER BY date DESC LIMIT 1", (uid, selected),
-    ).fetchone()
+    since=diary_targets.first_exchange(db,uid)
+    exchanged=bool(since and since<=selected)
+    candidates=db.execute("SELECT date,protein,carbs,fat FROM meal_macro_targets WHERE user_id=? AND date<=? "
+                          "ORDER BY date DESC",(uid,selected))
+    row=next((r for r in candidates if not exchanged or explicit_macros(db,uid,r)),None)
     energy = db.execute(
         "SELECT kcal FROM energy_targets WHERE user_id=? AND date<=? "
-        "ORDER BY date DESC LIMIT 1", (uid, selected),
+        "AND (?=0 OR source NOT IN ('初始参考','升级时的目标')) ORDER BY date DESC LIMIT 1",
+        (uid, selected,exchanged),
     ).fetchone()
-    return {"kcal": energy[0] if energy else None,
-            **dict(zip(MACROS, macros if macros else (None, None, None)))}
+    # A diary may specify just one nutrient. Preserve the unknowns and only carry forward
+    # actual previous goals. A new full desktop target supersedes earlier partial changes.
+    cutoff=row["date"] if row and explicit_macros(db, uid, row) else ""
+    partial=db.execute("SELECT nutrient,amount FROM diary_macro_changes "
+                       "WHERE user_id=? AND date>=? AND date<=? ORDER BY date",
+                       (uid,cutoff,selected)).fetchall()
+    result={k:row[k] if row and (cutoff or not partial) else None for k in MACROS}
+    result.update({k:v for k,v in partial})
+    if partial and not db.execute(
+        "SELECT 1 FROM energy_targets WHERE user_id=? AND date<=? AND source NOT IN ('初始参考','升级时的目标')",
+        (uid,selected)).fetchone():
+        energy=None
+    return {"kcal": energy[0] if energy else None, **result}
+
+
+def planning_targets(db,uid,selected):
+    mode=diary_targets.mode_on(db,uid,selected)
+    if mode=="自动":
+        values,reason=diary_targets.automatic(db,uid,selected)
+        return values,mode,reason
+    return dated_targets(db,uid,selected),mode,""
 
 
 def _key(value):
@@ -228,25 +275,36 @@ def _intake(meals, selected):
     }
     pending = 0
     recorded = 0
+    # Round each complete meal once, just like the dashboard and the private diary.
+    day_totals = dict.fromkeys(NUTRIENTS, 0.0)
+    unknown = {source:set() for source in amounts}
     for meal in meals:
         if meal["date"] != selected:
             continue
+        if meal.get("totals") is not None:
+            for key in NUTRIENTS:
+                day_totals[key] += meal["totals"][key]
         for dish in meal.get("dishes") or [meal]:
             if not dish.get("totalsKnown", True):
                 pending += 1
-            if not dish.get("items"):
+            if not dish.get("items") and not dish.get("labelValues"):
                 continue
             fallback = "recipe" if dish.get("referenceDishId") else "estimate" if dish.get("ingredients") else "reference"
             source = dish.get("amountSource") or fallback
             bucket = amounts.get(source, amounts["reference"])
+            if dish.get("labelValues"):
+                unknown[source].update(k for k in MACROS if k not in dish["labelValues"])
             values = dish["totals"]
             for nutrient in NUTRIENTS:
                 bucket[nutrient] += values[nutrient]
+                if meal.get("totals") is None:
+                    day_totals[nutrient] += values[nutrient]
             recorded += 1
     return {
         "recorded": recorded, "pending": pending,
-        "totals": {k: round(sum(bucket[k] for bucket in amounts.values()), 2) for k in NUTRIENTS},
-        "amountSources": {name: {k: round(v, 2) for k, v in bucket.items()}
+        "totals": {k: None if any(k in missing for missing in unknown.values()) else round(day_totals[k], 2)
+                   for k in NUTRIENTS},
+        "amountSources": {name: {k: None if k in unknown[name] else round(v, 2) for k, v in bucket.items()}
                           for name, bucket in amounts.items() if any(bucket.values())},
     }
 
@@ -357,11 +415,14 @@ def _suggestions(prefs, targets, remaining, pattern=None, meal_name=None):
 
 
 def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
+    if pattern_id is None:
+        p=db.execute("SELECT data FROM user_profiles WHERE user_id=?",(uid,)).fetchone()
+        pattern_id=json.loads(p[0]).get("dietPattern") if p else None
     pattern = diet_patterns.select(pattern_id)
     prefs = preferences(db, uid)
-    targets = dated_targets(db, uid, selected)
+    targets, mode, reason = planning_targets(db, uid, selected)
     intake = _intake(meals, selected)
-    remaining = {k: None if target is None else round(max(0, target - intake["totals"][k]), 2)
+    remaining = {k: None if target is None or intake["totals"][k] is None else round(max(0, target - intake["totals"][k]), 2)
                  for k, target in targets.items()}
     slots = {meal["name"] for meal in meals if meal["date"] == selected}
     meal_name = ("加餐" if "晚餐" in slots else "晚餐" if {"午餐", "中餐", "早午餐"} & slots
@@ -375,6 +436,9 @@ def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
         status = "completed"
     elif any(value is None for value in targets.values()):
         status = "target_missing"
+    elif intake["pending"] and (not intake["recorded"] or any(
+            m.get("labelValues") and not m["totalsKnown"] for m in meals if m["date"]==selected)):
+        status = "intake_missing"
     elif remaining["kcal"] <= 0 or not any(remaining[k] for k in MACROS):
         status = "target_reached"
     else:
@@ -382,7 +446,7 @@ def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
         suggestions = _suggestions(prefs, targets, remaining, recipe_filter, meal_name)
         if not suggestions:
             status = "no_match"
-    return dict(date=selected, targets=targets, intake=intake, remaining=remaining,
+    return dict(date=selected, targets=targets, targetMode=mode, targetReason=reason, intake=intake, remaining=remaining,
                 targetShares=_share_percentages(_macro_shares(targets)),
                 preferences=prefs, allergenOptions=ALLERGENS, equipmentOptions=EQUIPMENT, suggestions=suggestions,
                 status=status, mealName=meal_name, selected_pattern=None if pattern is None else {

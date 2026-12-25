@@ -47,8 +47,8 @@
   document.documentElement.dataset.theme=read('bytime-theme','dark')==='light'?'light':'dark';theme();
   const title=(i,t)=>'<h2 class="card-title"><span class="title-icon">'+icon(i)+'</span>'+t+'</h2>';
   function cardHead(i,t,extra=''){return '<div class="card-head">'+title(i,t)+extra+'</div>'}
-  function gauge(value,target){const xy=(a,r)=>[(118+r*Math.sin(a*Math.PI/180)).toFixed(2),(109-r*Math.cos(a*Math.PI/180)).toFixed(2)].join(' '),arc='M '+xy(-115,86)+' A 86 86 0 1 1 '+xy(115,86);let ticks='';for(let j=0;j<=40;j++){const a=-115+j*5.75;ticks+='<path d="M '+xy(a,j%5?99:97)+' L '+xy(a,102)+'"/>'}const pct=part(value,target);
-    return '<div class="meter"><svg viewBox="0 0 236 152" aria-hidden="true"><g class="ticks">'+ticks+'</g><path class="arc" d="'+arc+'"/>'+(pct?'<path class="fill" pathLength="100" stroke-dasharray="'+pct+' 100" d="'+arc+'"/>':'')+'</svg><div class="meter-center"><p class="meter-kicker">已摄入</p><p class="meter-number">'+(value==null?'—':n(value,1))+'</p><p class="meter-target">目标 <strong>'+n(target)+'</strong> 千卡</p></div></div>'
+  function gauge(value,target,automatic){const xy=(a,r)=>[(118+r*Math.sin(a*Math.PI/180)).toFixed(2),(109-r*Math.cos(a*Math.PI/180)).toFixed(2)].join(' '),arc='M '+xy(-115,86)+' A 86 86 0 1 1 '+xy(115,86);let ticks='';for(let j=0;j<=40;j++){const a=-115+j*5.75;ticks+='<path d="M '+xy(a,j%5?99:97)+' L '+xy(a,102)+'"/>'}const pct=part(value,target);
+    return '<div class="meter"><svg viewBox="0 0 236 152" aria-hidden="true"><g class="ticks">'+ticks+'</g><path class="arc" d="'+arc+'"/>'+(pct?'<path class="fill" pathLength="100" stroke-dasharray="'+pct+' 100" d="'+arc+'"/>':'')+'</svg><div class="meter-center"><p class="meter-kicker">已摄入</p><p class="meter-number">'+(value==null?'—':n(value,1))+'</p><p class="meter-target">'+(automatic?"估算":"目标")+' <strong>'+(target==null?"—":n(target))+'</strong> 千卡</p></div></div>'
   }
   function entryButton(action,label){return '<button type="button" class="entry-open" data-action="'+action+'" aria-label="'+label+'">'+icon('plus',16)+'<span>'+label+'</span></button>'}
   function pendingEnergy(s){
@@ -58,7 +58,7 @@
       const unresolved=meal.dishes.filter(dish=>dish.totalsKnown===false).map(dish=>dish.name);
       const names=(unresolved.length?unresolved:meal.dishNames).join('、')||meal.name;
       return '<button type="button" class="energy-pending" data-energy-pending="'+Number(meal.id)+'">'+
-        '<span title="'+esc(names)+'">'+esc(names)+'</span><strong>补热量 ›</strong></button>';
+        '<span title="'+esc(names)+'">'+esc(names)+'</span><strong>'+(meal.labelValues?'补营养素':'补热量')+' ›</strong></button>';
     }).join('');
     const remaining=meals.length-2;
     const more=remaining>0?'<button type="button" class="energy-pending" data-journal-route="nutrition">'+
@@ -70,20 +70,23 @@
     const hasMeals=summary.mealCount>0, hasEstimate=today?.kcal!=null;
     const partial=hasEstimate&&summary.nutritionIncomplete;
     const value=hasEstimate?summary.kcal:null;
-    const target=today?.target??profile.energyTarget;
+    const automatic=s.nutritionMode==='自动';
+    const target=s.dailyTargets?s.dailyTargets.kcal:today?.target??profile.energyTarget;
     const difference=Math.round((value-target)*10)/10;
     let caption;
     if(!hasMeals)caption='今天还没有饮食记录';
     else if(!hasEstimate)caption='已记菜品，补充食材和分量后可计算能量';
-    else if(partial)caption='已计入可计算部分，还有食材待补充';
+    else if(partial)caption=summary.missingMacros?.length?'已记热量，部分营养素待补充':'已计入可计算部分，还有食材待补充';
+    else if(target==null)caption=automatic?'补全个人档案后可估算':'尚未设置能量目标';
+    else if(automatic)caption='按档案估算，仅作配餐参考';
     else if(difference===0)caption='已达到今日目标';
     else caption=(difference>0?'超出目标':'距目标还差')+' <b>'+n(Math.abs(difference),1)+'</b> 千卡';
     const macros=[['蛋白质','protein'],['碳水','carbs'],['脂肪','fat']].map(([label,key])=>
       '<div><div class="macro-top">'+label+'</div><div class="macro-amount">'+
-      (hasEstimate?n(summary[key],1):'—')+'<small><span class="macro-target"> / '+n(profile[key+'Target'],1)+'</span> 克</small></div><div class="bar"><span style="width:'+
-      part(summary[key],profile[key+'Target'])+'%"></span></div></div>').join('');
+      (hasEstimate&&!summary.missingMacros?.includes(key)?n(summary[key],1):'—')+'<small><span class="macro-target"> / '+(s.dailyTargets&&s.dailyTargets[key]==null?'—':n(s.dailyTargets?.[key]??profile[key+'Target'],1))+'</span> 克</small></div><div class="bar"><span style="width:'+
+      part(summary.missingMacros?.includes(key)?0:summary[key],s.dailyTargets?s.dailyTargets[key]:profile[key+'Target'])+'%"></span></div></div>').join('');
     return '<section class="dash-card energy-card entry-card">'+cardHead('flame','能量摄入',entryButton('meal','记饮食'))+
-      gauge(value,target)+'<p class="energy-difference'+(!partial&&difference>0?' above':'')+'">'+caption+
+      gauge(value,target,automatic)+'<p class="energy-difference'+(!partial&&difference>0?' above':'')+'">'+caption+
       '</p><div class="macro-grid">'+macros+'</div>'+pendingEnergy(s)+'</section>';
   }
   const workoutDoneSets=w=>w.failed?0:Number(w.completedSets??(w.done?w.sets:0));
@@ -164,7 +167,7 @@
   }
   function intro(s,heading,sub){const today=date(s.today);return '<header class="dash-intro"><div><div class="intro-title"><h1>'+heading+'</h1><span class="space-tag">'+(mode==='demo'?'演示数据':'个人空间')+'</span></div><p>'+sub+'</p></div><div class="date-badge">'+icon('calendar',16)+'<time datetime="'+esc(s.today)+'">'+shortDate(today)+' · 星期'+'日一二三四五六'[today.getDay()]+'</time></div></header>'}
   function coachLoop(s=state){
-    const remaining=s.energyDay?.kcal==null||s.summary.nutritionIncomplete?null:Math.round(s.energyDay.target-s.summary.kcal);
+    const remaining=s.energyDay?.kcal==null||s.energyDay.target==null||s.summary.nutritionIncomplete?null:Math.round(s.energyDay.target-s.summary.kcal);
     const recovery=s.companion?.current?.fatigue;
     const entries=[
       ['next-meal','nutrition','下一餐',remaining>0?'余量 '+n(remaining)+' 千卡':'菜品与份量'],
@@ -210,6 +213,7 @@
     }
     const newList=$('.training-card .work-list');
     if(newList&&lastOffset&&oldList.dataset.listKey===newList.dataset.listKey)newList.scrollTop=lastOffset;
+    window.ByTimeAutoDiary?.bind(ctx);
     window.ByTimeSchedule.bind(ctx);
     window.ByTimeCompanion.bind(state);
   }
@@ -242,6 +246,14 @@
     const action=b.dataset.action;if(action==='theme'){const v=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=v;save('bytime-theme',v);theme();return}
     if(action==='retry'){start();return}if(!state)return;
     const ctx=context();
+    if(action==='auto-diary'&&mode==='personal'){window.ByTimeAutoDiary?.open();return}
+    if(action==='private-diary'&&mode==='personal'){
+      if(window.pywebview?.api?.open_private_diary){
+        if(!await window.pywebview.api.open_private_diary())toast('未能打开系统浏览器，请检查默认浏览器设置。');
+      }else window.open('/diary.html','_blank','noopener');
+      window.addEventListener('focus',()=>{if(mode==='personal'&&!document.querySelector('dialog[open]'))refresh().catch(e=>toast(e.message))},{once:true});
+      return;
+    }
     if(action==='companion'){window.ByTimeCompanion.open(ctx);return}
     if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}
     if(action==='next-training'){window.ByTimeNextTraining.open(ctx);return}

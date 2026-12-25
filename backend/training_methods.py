@@ -156,7 +156,7 @@ def adapt(draft, exercises, active):
                 if not rated:
                     continue
                 last = max(r["date"] for r in rated)
-                effort = max(r["effort"] for r in rated if r["date"]==last)
+                effort = max(r.get("effortMax") or r["effort"] for r in rated if r["date"]==last)
                 row["rest"] = 150 if effort>=8 else 120
                 reason = f"上次主观强度 {effort:g} 级"
                 if effort>=8:

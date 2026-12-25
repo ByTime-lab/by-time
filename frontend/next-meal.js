@@ -12,6 +12,7 @@
   };
   const statuses = {
     completed:"这天已经记完。若还要补记，保存餐食后会重新计算。",
+    intake_missing:"先补全缺失的餐食或营养值，再按余量推荐。",
     target_missing:"这天没有完整的目标记录，暂时无法计算下一餐。可在档案中设置当前目标。",
     target_reached:"按已记入的数据，今天的能量或三大营养素已达到参考目标。仍可补记餐食。",
     no_match:"在目前的条件内没有合适的候选菜。可以调整时间、厨具或预算，也可以继续手动记录。"
@@ -37,6 +38,7 @@
       nutrientLabels[key]+' '+share(profileShares[key])).join(' · ')+'</span></p>' : '';
     return `<section class="nm-targets" aria-label="当日营养进度"><h3>${intake.recorded?'按已记摄入尚余':'当日目标'}<small>${status}${estimated?' · 含估算':''}</small></h3>
       <div class="nm-macros">${rows}</div>
+      ${data.targetMode==="自动"?'<p class="fx-note">自动估算 · '+esc(data.targetReason)+'</p>':''}
       ${intake.pending?`<p class="nm-alert">${intake.pending} 项营养数据待补全，未计入缺失部分。</p>`:''}
       <details class="nm-breakdown"><summary>目标与摄入来源</summary>${proportions}<ul>${sourceRows||'<li>暂无已知摄入</li>'}</ul>
       <p class="fx-note">称重和包装标示的是份量，营养按参考值估算。</p></details></section>`;
@@ -115,6 +117,7 @@
       '<form class="nm-price" data-nm-price="'+row.id+'" novalidate><label class="fx-field"><span>每百克价格（元）</span>'+
       '<input type="number" name="price" min="0" max="1000" step=".01" value="'+esc(row.pricePer100g)+'"></label>'+
       '<button type="submit" class="fx-btn fx-secondary">保存价格</button></form></details>'+
+      '<button type="button" class="nm-exclude" data-nm-plan="'+row.id+'">放入用餐计划</button>'+
       '<button class="nm-exclude" type="button" data-nm-dislike="'+row.id+'" aria-label="不喜欢'+esc(row.name)+'">不喜欢</button></div></article>';
   }
 
@@ -155,12 +158,12 @@
     layer.dialog.classList.add("nm-dialog");
     const catalog = ctx.api('diet-patterns').then(data => data.patterns).catch(() => []);
     let working = false, filtering = false, version = 0;
-    let patternId = initialPattern, activeData;
+    let patternId = initialPattern || ctx.state.profile?.dietPattern || '', activeData;
 
     function getRecommendations(id) {
       const query = new URLSearchParams({date:selected});
       if (ctx.mealSlot) query.set('slot',ctx.mealSlot);
-      if (id) query.set('diet_pattern',id);
+      if (id || ctx.state.profile?.dietPattern) query.set('diet_pattern',id||'none');
       return ctx.api('next-meal?'+query.toString());
     }
 
@@ -223,7 +226,7 @@
           save({priceUpdate:{id:Number(priceForm.dataset.nmPrice),value:value(priceForm,'price')}},
             priceForm.elements.price.value === '' ? '已清除这道菜的价格。' : '价格已保存。');
         };
-        layer.body.onclick = event => {
+        layer.body.onclick = async event => {
           const button = event.target.closest("button");
           if (!button || working) return;
           if(button.hasAttribute('data-nm-swap')){
@@ -232,9 +235,19 @@
             cards[active].hidden=true;next.hidden=false;
             next.querySelector('[data-nm-swap]').focus({preventScroll:true});return;
           }
-          const dishId = button.dataset.nmUse || button.dataset.nmAdjust || button.dataset.nmDislike;
+          const dishId = button.dataset.nmUse || button.dataset.nmAdjust || button.dataset.nmDislike || button.dataset.nmPlan;
           const row = activeData.suggestions.find(option => String(option.id) === dishId);
-          if (row && button.matches("[data-nm-use],[data-nm-adjust]")) {
+          if (row && button.dataset.nmPlan) {
+            const key=({"早餐":"breakfast","午餐":"lunch","晚餐":"dinner","加餐":"snack"})[activeData.mealName]||"other";
+            if(!confirm('把「'+row.name+'」'+row.grams+' 克放入今天的'+activeData.mealName+'计划？确认吃过后才计入摄入。'))return;
+            working=true;button.disabled=true;
+            try{
+              await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action:"add",confirm:true,
+                items:[{foodId:row.id,grams:row.grams}]})});
+              layer.finish();await ctx.refresh();ctx.toast?.('已放入用餐计划，可在饮食页核对。');
+            }catch(e){layer.error(e.message||'计划未保存，请重试。')}
+            finally{working=false;button.disabled=false}
+          } else if (row && button.matches("[data-nm-use],[data-nm-adjust]")) {
             const current = {...ctx,entryDate:selected};
             window.ByTimeFeatures.open("suggested-meal",current,{...row,mealName:activeData.mealName});
             if(button.dataset.nmAdjust)requestAnimationFrame(()=>document.querySelector('dialog[open] [data-dish-portion]')?.select());
