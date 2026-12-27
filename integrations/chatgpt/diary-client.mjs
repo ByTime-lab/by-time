@@ -33,8 +33,13 @@ const summary = day => Object.fromEntries(macros.map(k=>{
   const value=day.nutrition?.totals?.[k];
   return [k,nutrient(value)?value:null];
 }));
-const maybe = err => err instanceof DiaryIssue ? err.code : 'failed';
-class DiaryIssue extends Error { constructor(code) { super(messages[code]); this.code=code; } }
+// Never interpret values supplied by a host exception, including accessors.
+const issues=new WeakMap();
+const maybe = err => issues.get(err)??'failed';
+export {maybe as issueCode};
+class DiaryIssue extends Error {
+  constructor(code) { super(messages[code]); this.code=code; issues.set(this,code); }
+}
 function requireValid(ok,code='failed') { if (!ok) throw new DiaryIssue(code); }
 const object = v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 // Tool envelopes may carry a transport status as well as a typed result.
@@ -47,8 +52,8 @@ const domainStatus={
 function accepted(response,name) {
   requireValid(object(response));
   const normalized=v=>String(v).trim().toLowerCase();
-  requireValid(!response.isError&&!response.error&&response.ok!==false&&response.success!==false&&
-    response.authorized!==false&&response.allowed!==false&&!response.errors?.length,'rejected');
+  requireValid(!response.isError&&!response.error&&!response.errors?.length &&
+    ['ok','success','authorized','allowed'].every(k=>!(k in response)||response[k]===true),'rejected');
   for(const k of ['code','statusCode','errorCode','status']){
     if(response[k]===undefined||response[k]===null)continue;
     const value=response[k];
@@ -65,13 +70,30 @@ export const writing=new WeakSet();
 // Only compare like-for-like identifiers when a host exposes them. A missing
 // field is never evidence of identity. Never log it or return it to the model.
 const subjects=new WeakMap();
+const revoked=new WeakMap();
+function retire(access,generation){
+  let closed=revoked.get(access);
+  if(!closed)revoked.set(access,closed=new Set());
+  closed.add(generation);
+}
+const identifiers=['account','accountId','subject','userId','diaryAccount'];
+function checkFlags(envelope){
+  requireValid(object(envelope),'failed');
+  for(const key of ['authorized','allowed','connected','diaryConnected'])
+    requireValid(!(key in envelope)||envelope[key]===true,'authorization');
+  for(const key of ['revoked','expired','disconnected'])
+    requireValid(!(key in envelope)||envelope[key]===false,'authorization');
+  for(const key of ['stale','truncated','partial','unsynced'])
+    requireValid(!(key in envelope)||envelope[key]===false,'conflict');
+}
 function checkSubject(access,generation,envelope) {
   let binding=subjects.get(access);
   if(!binding||binding.generation!==generation){
+    if(binding)retire(access,binding.generation);
     binding={generation,values:new Map()};
     subjects.set(access,binding);
   }
-  for(const key of ['account','accountId','subject','userId','diaryAccount']){
+  for(const key of identifiers){
     if(!Object.hasOwn(envelope,key))continue;
     const id=envelope[key];
     requireValid((typeof id==='string'&&id.trim().length>0&&id.length<=128)||Number.isSafeInteger(id),'authorization');
@@ -83,25 +105,93 @@ export function diarySession({getAccess,invoke}) {
   const access=getAccess();
   requireValid(access&&Array.isArray(access.tools),'authorization');
   const generation=access.generation;
+  const accountKeys=identifiers.filter(k=>Object.hasOwn(access,k));
+  const initialTools=new Set(access.tools);
+  const initialWrite=access.write instanceof Set ? new Set(access.write) : new Set();
+  const used=new Map();
+  function assertScope(envelope) {
+    // Explicit logout invalidates all outstanding drafts under this grant.
+    // Granting access again requires a fresh object or a fresh generation.
+    if(getAccess()!==access||access.generation!==generation)retire(access,generation);
+    requireValid(!revoked.get(access)?.has(generation),'authorization');
+    try {checkFlags(access)}
+    catch(e){if(maybe(e)==='authorization')retire(access,generation);throw e}
+    requireValid(Array.isArray(access.tools)
+      && accountKeys.every(k=>Object.hasOwn(access,k))
+      && identifiers.every(k=>!Object.hasOwn(access,k)||accountKeys.includes(k)),'authorization');
+    // A decision assembled from several reads is no longer authorized if
+    // one of those sources disappears while a later call is in flight.
+    for(const [tool,write] of used){
+      requireValid(Array.prototype.includes.call(access.tools,tool),'authorization');
+      if(write)requireValid(access.write instanceof Set && Set.prototype.has.call(access.write,tool),'authorization');
+    }
+    checkSubject(access,generation,access);
+    if(envelope!==undefined){
+      checkFlags(envelope);
+      checkSubject(access,generation,envelope);
+    }
+  }
+  assertScope();
   function allow(name,write=false) {
-    requireValid(getAccess()===access&&generation===access.generation,'authorization');
+    assertScope();
     const tool='bytime_'+name;
-    requireValid((write?writable:readable).has(name)&&access.tools?.includes(tool),'unsupported');
-    if(write) requireValid(access.write?.has(tool),'authorization');
+    requireValid((write?writable:readable).has(name)&&initialTools.has(tool)
+      && Array.prototype.includes.call(access.tools,tool),'unsupported');
+    if(write) requireValid(initialWrite.has(tool)&&access.write instanceof Set
+      && Set.prototype.has.call(access.write,tool),'authorization');
     return tool;
   }
   async function call(name,args={},write=false) {
     const tool=allow(name,write);
-    const raw=await invoke(tool,structuredClone(args),access);
+    used.set(tool,write);
+    const input=structuredClone(args);
+    allow(name,write);
+    let raw;
+    try { raw=await invoke(tool,input,access); }
+    catch { allow(name,write); throw new DiaryIssue('failed'); }
     allow(name,write);
     accepted(raw,name);
     requireValid(!('content' in raw) || raw.structuredContent,'failed');
     const value=raw.structuredContent??raw;
     if(value!==raw)accepted(value,name);
-    checkSubject(access,generation,raw);
-    if(value!==raw)checkSubject(access,generation,value);
-    // Protect the checked snapshot if the host reuses an object across calls.
-    return structuredClone(value);
+    assertScope(raw);
+    if(value!==raw)assertScope(value);
+    // Validate the immutable-in-practice snapshot after copying, not only a
+    // transient object returned by a host that may reuse a response buffer.
+    const snap=structuredClone(value);
+    accepted(snap,name);
+    assertScope(snap);
+    if(name==='history'&&Array.isArray(snap.daily)){
+      for(const day of snap.daily){
+        requireValid(object(day),'conflict');
+        assertScope(day);
+        for(const key of ['tasks','workouts','meals','benchmarks']){
+          if(Array.isArray(day[key]))for(const record of day[key]){
+            requireValid(object(record),'conflict');
+            assertScope(record);
+            if(key==='tasks'){
+              requireValid(!Object.hasOwn(record,'date')||record.date===day.date,'conflict');
+              checkSlot(record);
+              if(record.meal){
+                requireValid(!Object.hasOwn(record.meal,'date')||record.meal.date===day.date,'conflict');
+                assertScope(record.meal);
+              }
+              for(const rows of [record.movements,record.meal?.items]){
+                if(rows===undefined)continue;
+                requireValid(Array.isArray(rows),'conflict');
+                for(const detail of rows){
+                  requireValid(object(detail)&&(!Object.hasOwn(detail,'date')||detail.date===day.date),'conflict');
+                  assertScope(detail);
+                }
+              }
+            }
+          }
+        }
+        for(const key of ['recovery','training','nutrition','breakdown','targets'])
+          if(object(day[key]))assertScope(day[key]);
+      }
+    }
+    return snap;
   }
   async function connect() {
     const c=await call('connect');
@@ -169,7 +259,45 @@ export function diarySession({getAccess,invoke}) {
     }
     return copy;
   }
-  return {allow,call,connect,day,access,generation};
+  return {allow,call,connect,day,access,generation,assertScope};
+}
+
+// Desktop slot rows are reminder clocks. The diary stores an adopted menu
+// or a training plan separately, with meal or movement details. A clock
+// alone neither consumes a meal nor identifies a workout to complete.
+const mealClocks=new Map([['breakfast','早餐'],['lunch','午餐'],['dinner','晚餐']]);
+const clockKinds=new Map([['training','训练'],['bed','就寝'],['measure','其他'],['recovery','其他']]);
+function checkSlot(task){
+  const key=task.slotKey;
+  if(key!==undefined){
+    const type=mealClocks.has(key)?'用餐':clockKinds.get(key);
+    requireValid(type!==undefined&&task.type===type,'conflict');
+  }
+  if(task.slotStatus!==undefined)
+    requireValid(['planned','active','skipped','done'].includes(task.slotStatus),'conflict');
+  if(task.meal!==undefined)requireValid(task.type==='用餐'&&slots.has(task.meal?.slot)&&
+    (key===undefined||mealClocks.get(key)===task.meal.slot),'conflict');
+  if(task.movements!==undefined)requireValid(task.type==='训练'&&Array.isArray(task.movements)&&
+    task.movements.length>0,'conflict');
+}
+export function hasPendingMeal(tasks,slot){
+  return tasks.some(t=>{
+    checkSlot(t);
+    return t.status==='待办'&&t.meal?.slot===slot;
+  });
+}
+export function hasPendingTraining(tasks,match){
+  return tasks.some(t=>{
+    checkSlot(t);
+    return t.status==='待办'&&t.type==='训练'&&t.movements?.some(match);
+  });
+}
+export function sameReminderClock(t,plan){
+  checkSlot(t);
+  if(t.type!==plan.type||t.meal||t.movements||t.end!==undefined||
+     t.slotStatus!==undefined&&t.slotStatus!=='planned')return false;
+  return plan.type==='训练'?t.slotKey==='training':plan.type==='用餐'&&mealClocks.has(t.slotKey)&&
+    mealClocks.get(t.slotKey)===plan.meal?.slot;
 }
 
 function mealIntent(d,intent,extra) {
@@ -181,8 +309,11 @@ function mealIntent(d,intent,extra) {
     if (!extra) {
       const exact=period.filter(m=>m.items?.length===1&&m.items[0].name===name&&m.items[0].grams===grams);
       if(period.length===1&&exact.length===1&&exact[0].items.every(isItem)&&!exact[0].portionGrams&&!exact[0].cookedGrams&&!exact[0].dishes) return result('same',{id:exact[0].id,date:d.date,version:d.version,totals:summary(d)});
-      if(period.length||d.tasks.some(t=>t.status==='待办'&&t.meal?.slot===slot)) return result('clarify');
+      if(period.length)return result('clarify');
     }
+    // A distinct extra portion only makes sense as an addition if there
+    // already is an actual. Do not bypass an unfulfilled meal plan.
+    if(hasPendingMeal(d.tasks,slot)&&!period.length)return result('clarify');
     return {op:'add',input:{slot,items:[{name,grams}]}};
   }
   const hits=[];

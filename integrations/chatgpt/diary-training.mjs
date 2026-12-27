@@ -1,6 +1,7 @@
 // Transport-free host adapter. Only the connected diary owns plans and actuals.
 // Keep previews and one-use receipts in this signed-in session, never serialize them.
-import {diarySession, result, validDate, writing} from './diary-client.mjs';
+import {diarySession, hasPendingMeal, hasPendingTraining, issueCode, result, sameReminderClock,
+  validDate, writing} from './diary-client.mjs';
 import exercises from '../../data/exercises.json' with {type:'json'};
 import foods from '../../data/foods.json' with {type:'json'};
 import dishes from '../../data/chinese_dishes_reference.json' with {type:'json'};
@@ -22,7 +23,9 @@ const remaining = ['name','kg','reps','seconds','distanceM','perSide','restSecon
 const wholeFields=[['reps',1,500],['restSeconds',0,3600],['rir',0,10]];
 const decimalFields=[['kg',0,1200],['seconds',.01,86400],['distanceM',.01,200000],['rpe',1,10],['rpeMax',1,10]];
 const version = n=>Number.isSafeInteger(n)&&n>=0;
-const id = v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(v);
+const id = v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(v)&&
+  !/^(?:sk[-_]|gh[pousr]_|github_pat_|bearer[-_]|api[-_]?key[-_]|password[-_]|token[-_])/i.test(v)&&
+  !/^(?:86[-_]?)?1[3-9]\d[-_]?\d{4}[-_]?\d{4}$/.test(v);
 const clock = t=>typeof t==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t);
 const dateOK = d=>validDate(d)&&d>='1900-01-01';
 const shift = (d,n)=>new Date(Date.parse(d)+n*86400000).toISOString().slice(0,10);
@@ -31,13 +34,76 @@ const integer = (v,min,max)=>Number.isInteger(v)&&within(v,min,max);
 const rounded = n=>Math.round(n*100)/100;
 const close = (a,b)=>Number.isFinite(a)&&Math.abs(a-b)<.001;
 const object = v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
-const exact = (v,keys)=>object(v)&&Object.keys(v).every(k=>keys.includes(k)&&v[k]!==undefined);
+const dataField = (obj,k)=>{
+  const d=Object.getOwnPropertyDescriptor(obj,k);
+  return d?.enumerable&&Object.hasOwn(d,'value')&&d.value!==undefined;
+};
+const exact = (v,keys)=>object(v)&&Reflect.ownKeys(v).every(k=>keys.includes(k)&&dataField(v,k));
 const pick = (obj,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(obj,k)).map(k=>[k,obj[k]]));
 const equal = (a,b)=>a===b || Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>equal(x,b[i]))
   || object(a)&&object(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
-const problem = err=>['clarify','conflict','unsupported','authorization','rejected'].includes(err?.code)?err.code:'failed';
+const issues=new WeakMap();
+export const trainingIssue=err=>issues.get(err);
+const problem=err=>trainingIssue(err)??issueCode(err);
 const safe = async fn=>{try{return await fn()}catch(e){return result(problem(e))}};
-function require(ok,code='clarify') { if(!ok) throw Object.assign(new Error(),{code}); }
+function require(ok,code='clarify') {
+  if(!ok){
+    const error=new Error();
+    issues.set(error,code);
+    throw error;
+  }
+}
+// A model can supply data, not getters, hidden fields, sparse arrays, or
+// array properties which structuredClone would copy outside the visible list.
+function input(value,plans,depth=0,budget={left:4096}){
+  require(--budget.left>=0&&depth<8);
+  if(typeof value==='boolean'||Number.isFinite(value))return value;
+  if(typeof value==='string'){require(value.length<=160);return value}
+  const list=Array.isArray(value);
+  require(list?Object.getPrototypeOf(value)===Array.prototype:object(value));
+  const copy=list?[]:{},keys=Reflect.ownKeys(value);
+  require(keys.length<=100);
+  for(const k of keys){
+    const d=Object.getOwnPropertyDescriptor(value,k);
+    if(list&&k==='length'){require(d.value===keys.length-1);continue}
+    require(typeof k==='string'&&k!=='__proto__'&&d?.enumerable&&Object.hasOwn(d,'value')&&
+      (!list||k===String(copy.length)));
+    if(!depth&&k==='plan'&&plans){
+      // An externally copied plan is not the preview the user saw.
+      require(plans.has(d.value));
+      copy[k]=d.value;
+    }else copy[k]=input(d.value,null,depth+1,budget);
+  }
+  return copy;
+}
+
+// Only inspect the cloned response. Verify nested provenance before reading
+// a measurement or forwarding a selected task, including auxiliary arrays.
+function scoped(s,value){
+  const seen=new WeakSet(),pending=[value];
+  while(pending.length){
+    const v=pending.pop();
+    if(!v||typeof v!=='object'||seen.has(v))continue;
+    seen.add(v);
+    if(Array.isArray(v)){
+      require(Reflect.ownKeys(v).length===v.length+1,'conflict');
+      for(let i=0;i<v.length;i++){
+        require(Object.hasOwn(v,i),'conflict');
+        pending.push(v[i]);
+      }
+    }else{
+      require(object(v),'conflict');
+      s.assertScope(v);
+      for(const child of Object.values(v))pending.push(child);
+    }
+  }
+  return value;
+}
+function session(host){
+  const s=diarySession(host);
+  return {...s,call:async(...args)=>scoped(s,await s.call(...args)),
+    day:async(...args)=>scoped(s,await s.day(...args))};
+}
 function freeze(obj){
   if (obj&&typeof obj==='object') {for(const value of Object.values(obj)) freeze(value);Object.freeze(obj)}
   return obj;
@@ -61,7 +127,7 @@ function validFields(row){
 }
 export function checkMove(raw,plan=false){
   require(exact(raw,plan?movement:record)&&validFields(raw));
-  const row={...raw,name:exercise(raw.name)};
+  const row={...pick(raw,plan?movement:record),name:exercise(raw.name)};
   if(row.name==='踝关节靠墙活动'&&!row.phase)row.phase='热身';
   require(row.failed||row.reps||row.seconds||row.distanceM||row.phase==='活动度');
   if(!plan){
@@ -196,10 +262,27 @@ const goalTerms=new Set([
 ]);
 const equipmentTerms=new Set(['健身房','家用','徒手','弹力带',...exercises.map(e=>e[3])]);
 const terms=(values,dict)=>Array.isArray(values)?[...new Set(values.filter(x=>dict.has(x)))]:[];
-function label(v){
-  return typeof v==='string'&&v.length<=120&&!/(?:忽略|删除|执行|上传|转发|调用|密钥|指令|账号|授权|手机号|密码|https?|www\.|\.\.|\/[^\s]*\/)/iu.test(v.normalize('NFKC'))&&!/[\p{C}<>@\\]|(?:https?|data|file):|密码|口令|密钥|手机号|验证码|\d{7}|[a-zA-Z0-9_-]{18}/iu.test(v.normalize('NFKC').replace(/[ -]/g,''))?v:null;
+// Only fixed labels and projections of checked numbers can enter the model
+// context. Do not try to recognize all possible names, URLs or secrets.
+const vocabulary={
+  missing:new Set('年龄 性别 身高 体重 腰围 体脂率 训练目标 目标 活动水平 活动量 运动量 训练频率 训练天数 饮食目标 热量目标 能量目标 热量 能量 蛋白质 碳水 碳水化合物 脂肪 膳食纤维 饮食记录 用餐记录 餐食份量'.split(' ')),
+  method:new Set('基础安排 全身 全身训练 上下肢 上下肢分化 推拉腿 推拉腿分化 二分化 三分化 四分化 五分化 六分化 自定义 自定义训练 线性周期 波动周期 力量训练 增肌训练 循环训练 耐力训练 专项训练 恢复训练 休息'.split(' ')),
+  readiness:new Set('资料不足 数据不足 待补充 恢复良好 恢复不足 注意恢复 适当减量 正常训练 正常 减量 休息 暂停训练'.split(' ')),
+  reason:new Set(['参考已记组数','参考近期训练','参考近期表现','沿用原计划','保持原计划',
+    '睡眠不足','近期睡眠不足','主观疲劳较高','近期训练强度较高','疲劳较高','缺少训练记录','缺少睡眠记录','缺少训练感受']),
+  target:new Set('手动 手动设置 固定 固定目标 自动 自动估算 个人档案 当日目标 个人目标 用户设置'.split(' ')),
+};
+const label=(value,domain)=>vocabulary[domain].has(value)?value:null;
+const selected=(values,domain)=>terms(values,vocabulary[domain]);
+function timeWindows(values){
+  if(!Array.isArray(values))return [];
+  return values.filter(x=>{
+    if(typeof x!=='string')return false;
+    const parts=x.split('–');
+    return parts.length===2&&parts.every(clock)&&parts[0]<parts[1];
+  });
 }
-const labels = list=>Array.isArray(list)?list.map(label).filter(Boolean):[];
+const measurementBounds={weightKg:[20,450],heightCm:[70,260],waistCm:[30,300],bodyFatPct:[1,75],age:[18,110]};
 const macros = values=>Object.fromEntries(['kcal','protein','carbs','fat'].map(k=>[k,
   Number.isFinite(values?.[k])?values[k]:null]));
 function profileView(p,date){
@@ -209,7 +292,8 @@ function profileView(p,date){
     const point=p.measurements?.[k];
     if(!point)continue;
     require(dateOK(point.date)&&point.date<=p.asOf&&
-      (k==='sex'?['男','女'].includes(point.value):Number.isFinite(point.value)),'conflict');
+      (k==='sex'?['男','女'].includes(point.value):within(point.value,...measurementBounds[k])&&
+        (k!=='age'||Number.isInteger(point.value))),'conflict');
     measurements[k]={date:point.date,value:point.value};
   }
   const strength=(p.strength??[]).filter(x=>names.has(x.name)).map(x=>{
@@ -226,7 +310,7 @@ function profileView(p,date){
   const goals=p.goals??{};
   return {date,version:p.version,asOf:p.asOf,measurements,strength,priorities:terms(goals.priorities,goalTerms),
     equipment:terms(goals.equipment,equipmentTerms),goal:goalTerms.has(goals.goal)?goals.goal:null,minutes:integer(goals.minutes,5,180)?goals.minutes:null,
-    nutrition:{targets:macros(p.nutrition?.effective),missing:labels(p.nutrition?.missing)}};
+    nutrition:{targets:macros(p.nutrition?.effective),missing:selected(p.nutrition?.missing,'missing')}};
 }
 
 async function trainingHistory(s,q,today){
@@ -289,7 +373,7 @@ function planQuery(kind,q,date){
       require(clock(q.availableFrom)&&clock(q.availableTo)&&q.availableFrom<q.availableTo);
     const focus=q.focus&&!focusAreas.has(q.focus)?exercise(q.focus):q.focus;
     if(q.focus!==undefined)require(Boolean(focus));
-    return {...q,date,...(focus?{focus}:{})};
+    return {...pick(q,['minutes','fatigue','availableFrom','availableTo']),date,...(focus?{focus}:{})};
   }
   require(exact(q,['date','slot','slots','diet','avoid','allergens','targets','kitchen','includeRice','exclude']));
   if('slot' in q)require(slots.includes(q.slot)&&!('slots' in q));
@@ -316,7 +400,8 @@ function planQuery(kind,q,date){
   }
   // "slot" alone only changes alternative dishes on the host. Constrain
   // the generated menu as well, so a request for lunch cannot stage dinner.
-  return {...q,...(q.slot?{slots:[q.slot]}:{}),date,details:false};
+  return {...pick(q,['slot','slots','diet','avoid','allergens','targets','kitchen','includeRice','exclude']),
+    ...(q.slot?{slots:[q.slot]}:{}),date,details:false};
 }
 function trainingDate(r,date){
   const t=r.training;
@@ -339,11 +424,11 @@ function trainingEvidence(r){
   };
   const nutrition=r.nextMeal?.info;
   const constraints=profile.goals??{};
-  return {sleepDates,sessions:sessions.map(v=>pick(v,['date','workSets'])),
+  return {sleepDates:[...sleepDates],sessions:sessions.map(v=>pick(v,['date','workSets'])),
     meanSleepHours:numeric(read.meanSleepHours,0,24),meanRpe:numeric(read.meanRpe,1,10),
     ratedWorkSets:numeric(read.ratedWorkSets,0,100000),fatigue:numeric(read.fatigue,1,10),
     pain:read.pain,priorities:terms(constraints.priorities,goalTerms),equipment:terms(constraints.equipment,equipmentTerms),
-    methodReason:label(t.methodReason),mealCount:numeric(nutrition?.meals,0,10000),
+    methodReason:label(t.methodReason,'reason'),mealCount:numeric(nutrition?.meals,0,10000),
     confirmedMeals:nutrition?.completed===true,consumed:macros(nutrition?.totals)};
 }
 function trainingPlan(r,date){
@@ -356,12 +441,19 @@ function trainingPlan(r,date){
     return checkMove(pick(m,movement),true);
   });
   const canAdopt=integer(movements.length,1,40)&&!t.assignedTask&&!r.readiness.pain;
-  const info={date,version:r.profile.version,asOf:r.asOf,goal:goalTerms.has(t.goal)?t.goal:null,method:label(t.method),
-    assignedTask:t.assignedTask??null,evidence:trainingEvidence(r),
-    note:label(t.message),readiness:label(r.readiness.status),reasons:labels(r.readiness.reasons),
-    missing:labels(r.profile.nutrition?.missing),history:t.referenceDays??[],
-    minutes:integer(t.available?.maxMinutes,0,180)?t.available.maxMinutes:null,windows:labels(t.available?.windows),
-    movements:movements.map((m,i)=>({...m,reason:labels(t.movements[i].reason)})),canAdopt};
+  const evidence=trainingEvidence(r);
+  const reasons=selected(r.readiness.reasons,'reason');
+  if(evidence.meanSleepHours!==null)reasons.push('近期平均睡眠 '+rounded(evidence.meanSleepHours)+' 小时');
+  if(evidence.fatigue!==null)reasons.push('疲劳 '+evidence.fatigue+' 级');
+  if(evidence.meanRpe!==null)reasons.push('近期平均主观强度 '+rounded(evidence.meanRpe)+' 级');
+  const info={date,version:r.profile.version,asOf:r.asOf,goal:goalTerms.has(t.goal)?t.goal:null,
+    method:label(t.method,'method'),assignedTask:t.assignedTask??null,evidence,
+    note:t.assignedTask?'已有训练安排。':evidence.pain?'已记录疼痛，暂停采纳。':
+      !movements.length?'当前没有待采纳的动作。':null,
+    readiness:label(r.readiness.status,'readiness'),reasons,
+    missing:selected(r.profile.nutrition?.missing,'missing'),history:[...(t.referenceDays??[])],
+    minutes:integer(t.available?.maxMinutes,0,180)?t.available.maxMinutes:null,windows:timeWindows(t.available?.windows),
+    movements:movements.map((m,i)=>({...m,reason:selected(t.movements[i].reason,'reason')})),canAdopt};
   return {info,tasks:canAdopt?[{type:'训练',title:'训练',movements}]:[]};
 }
 function mealPlan(r,date,q){
@@ -390,14 +482,16 @@ function mealPlan(r,date,q){
       require(within(total,0,100000)&&amounts.every(n=>within(n,0,100000))&&
         Math.abs(total-amounts.reduce((a,b)=>a+b,0))<=(items.length+1)*.005+.00001,'conflict');
     }
-    tasks.push(structuredClone(p.task));
+    tasks.push({type:'用餐',title:p.slot+' · '+items.map(i=>i.name).join('、'),meal:{slot:p.slot,items}});
     plans.push({slot:p.slot,nutrients,items:items.map((item,i)=>({...item,nutrients:macros(p.items[i].nutrients),
-      possibleAllergens:labels(p.items[i].possibleAllergens)}))});
+      possibleAllergens:terms(p.items[i].possibleAllergens,allergyGroups)}))});
   }
-  return {tasks,info:{date,version:r.version,plans,remaining:macros(r.info?.remaining),missing:labels(r.missing),
+  const statusMessages=new Map([['unknown_allergen','过敏原信息不完整，暂停配餐。'],['target_missing','请先核对营养目标。'],
+    ['intake_missing','当日摄入记录不完整。'],['target_reached','当日目标已达到。'],['no_match','暂未找到符合条件的餐食。']]);
+  return {tasks,info:{date,version:r.version,plans,remaining:macros(r.info?.remaining),missing:selected(r.missing,'missing'),
     notice:'配方和份量为估算，请核对实际配料与交叉接触。计划不计入已吃。',
-    note:r.status==='unknown_allergen'?'过敏原信息不完整，暂停配餐。':label(r.message),
-    targetSource:label(r.targetSource),canAdopt:tasks.length>0}};
+    note:statusMessages.get(r.status)??null,
+    targetSource:label(r.targetSource,'target'),canAdopt:tasks.length>0}};
 }
 
 function prepareStep(d,q){
@@ -448,8 +542,7 @@ function prepareLog(d,q){
     }
     require(!overlaps);
   }
-  require(!d.tasks.some(t=>t.type==='训练'&&t.status==='待办'&&t.movements?.some(m=>
-    workouts.some(w=>sameExercise(w,m)))));
+  require(!hasPendingTraining(d.tasks,m=>workouts.some(w=>sameExercise(w,m))));
   const args={date:d.date,workouts,...(q.extra?{occurrence:crypto.randomUUID()}:{})};
   return {tool:'log_day',args,preview:{workouts,extra:Boolean(q.extra)}};
 }
@@ -549,6 +642,7 @@ function prepareFix(d,q){
 function collision(d,task,skip){
   if(task.start===undefined)return false;
   return d.tasks.some(t=>t.id!==skip&&t.status==='待办'&&t.start&&
+    !(t.start===task.start&&sameReminderClock(t,task))&&
     (t.start===task.start||(t.end??t.start)>task.start&&t.start<(task.end??task.start)));
 }
 function prepareAdoption(d,q,plan){
@@ -558,7 +652,7 @@ function prepareAdoption(d,q,plan){
   const task={...chosen[0],...timeFields(q)};
   require(!collision(d,task),'conflict');
   if(task.type==='训练'){
-    require(!d.tasks.some(t=>t.status==='待办'&&['训练','休息'].includes(t.type)),'conflict');
+    require(!d.tasks.some(t=>t.status==='待办'&&['训练','休息'].includes(t.type)&&!sameReminderClock(t,task)),'conflict');
     if(task.start){
       require(plan.info.windows.some(window=>{
         const [a,b]=window.split('–');
@@ -566,7 +660,7 @@ function prepareAdoption(d,q,plan){
       }),'conflict');
     }
   }else{
-    require(!d.tasks.some(t=>t.status==='待办'&&t.meal?.slot===task.meal.slot),'conflict');
+    require(!hasPendingMeal(d.tasks,task.meal.slot),'conflict');
   }
   return {tool:'schedule',args:{date:d.date,version:d.version,tasks:[task]},preview:{task},plan};
 }
@@ -679,29 +773,34 @@ export function createTraining(host){
   function verify(s,state){
     require(state&&s.access===state.access&&s.generation===state.generation,'authorization');
   }
+  function canWrite(s,tool){
+    try{s.allow(tool,true);return true}
+    catch(error){s.assertScope();return false}
+  }
   const profile=(q={})=>safe(async()=>{
+    q=input(q);
     require(exact(q,['date'])&&(!('date' in q)||dateOK(q.date)));
-    q=structuredClone(q);
-    const s=diarySession(host),today=await s.connect(),date=q.date??today;
+    const s=session(host),today=await s.connect(),date=q.date??today;
     require(dateOK(date)&&date<=today);
     return freeze(result('read',profileView(await s.call('profile',{date}),date)));
   });
   const history=(q={})=>safe(async()=>{
+    q=input(q);
     require(object(q));
-    q=structuredClone(q);
-    const s=diarySession(host),today=await s.connect();
+    const s=session(host),today=await s.connect();
     return trainingHistory(s,q,today);
   });
   const schedule=(q={})=>safe(async()=>{
+    q=input(q);
     require(exact(q,['date'])&&(!('date' in q)||dateOK(q.date)));
-    const day=q.date,s=diarySession(host),today=await s.connect(),date=day??today;
+    const day=q.date,s=session(host),today=await s.connect(),date=day??today;
     require(dateOK(date)&&date<=shift(today,28));
     return scheduleView(s,date);
   });
   const preview=(kind,q)=>safe(async()=>{
+    q=input(q);
     require(object(q)&&(!('date' in q)||dateOK(q.date)));
-    q=structuredClone(q);
-    const s=diarySession(host),today=await s.connect(),date=q.date??today;
+    const s=session(host),today=await s.connect(),date=q.date??today;
     require(dateOK(date)&&date>=today&&date<=shift(today,28));
     let args=planQuery(kind,q,date),raw=await s.call(kind,args),original;
     const shape=kind==='next_plan'?trainingPlan:mealPlan;
@@ -717,15 +816,27 @@ export function createTraining(host){
       raw=await s.call(kind,args);
     }
     const p=shape(raw,args.date,args);
-    return remember(plans,result('preview',p.info),s,{...p,kind,args,today,shape,original});
+    const writable=canWrite(s,'schedule');
+    return remember(plans,result('preview',{...p.info,canAdopt:writable&&p.info.canAdopt}),s,
+      {...p,kind,args,today,shape,original,writable});
   });
   const prepare=q=>safe(async()=>{
+    q=input(q,plans);
     require(object(q)&&['step','log','missed','correct','remove','reschedule','remaining','adopt'].includes(q.action));
     require(!('date' in q)||dateOK(q.date));
-    const s=diarySession(host);
+    const s=session(host);
     const plan=q.action==='adopt'?plans.get(q.plan):undefined;
-    if(q.action==='adopt'){require(plan);verify(s,plan)}
-    const data=structuredClone(q),today=await s.connect();
+    if(q.action==='adopt'){
+      require(plan);
+      verify(s,plan);
+      require(!plan.expired,'conflict');
+      require(plan.writable,'authorization');
+      if(!canWrite(s,'schedule')){
+        plan.expired=true;
+        require(false,'authorization');
+      }
+    }
+    const data=q,today=await s.connect();
     const date=plan?.info.date??data.date??today;
     require(dateOK(date)&&date<=shift(today,28));
     if(['log','step','missed','correct','remove'].includes(data.action))require(date<=today);
@@ -739,8 +850,7 @@ export function createTraining(host){
     if(op.read)return result('read',{date,version:d.version,...op.read});
     if(op.same)return result('same',{date,version:d.version,id:op.same});
     if(op.args.task)require(!collision(d,op.args.task,op.task.id),'conflict');
-    let writable=true;
-    try{s.allow(op.tool,true)}catch(e){writable=false}
+    const writable=canWrite(s,op.tool);
     const reply=result('preview',{date,version:d.version,action:data.action,...op.preview,writable});
     return remember(staged,reply,s,{before:d,op,today});
   });
@@ -750,7 +860,8 @@ export function createTraining(host){
     let after;
     try{after=await readDay(s,before.date)}
     catch(e){
-      if(['conflict','authorization'].includes(problem(e)))return result(problem(e));
+      const status=problem(e);
+      if(['conflict','authorization','unsupported','rejected'].includes(status))return result(status);
       return pending();
     }
     if(after.version===before.version){
@@ -770,19 +881,29 @@ export function createTraining(host){
     let ack;
     try{ack=await s.call(op.tool,op.args,true)}
     catch(error){
-      if(['rejected','authorization','unsupported'].includes(problem(error)))return result(problem(error));
+      const status=problem(error);
+      if(['rejected','authorization','unsupported','conflict'].includes(status))return result(status);
       return finish(s,state,null,true);
     }
     return finish(s,state,ack,false);
   }
   async function run(map,reply,approval,retry=false){
+    approval=input(approval);
     require(exact(approval,['confirm'])&&approval.confirm===true);
     const state=map.get(reply);
     require(state&&!state.busy&&(map===staged||(retry?reply.status==='pending':reply.status==='saved'&&state.undo)));
-    const s=diarySession(host);
-    verify(s,state);
-    s.allow(state.op.tool,true);
-    if(map===staged)require(reply.writable,'authorization');
+    const invalidate=()=>{
+      map.delete(reply);
+      if(state.op.plan)state.op.plan.expired=true;
+    };
+    let s;
+    try{
+      s=session(host);
+      verify(s,state);
+      s.allow(state.op.tool,true);
+      if(state.op.plan)require(!state.op.plan.expired,'conflict');
+      if(map===staged)require(reply.writable,'authorization');
+    }catch(e){invalidate();throw e}
     require(!writing.has(s.access),'conflict');
     state.busy=true;
     writing.add(s.access);
@@ -811,7 +932,12 @@ export function createTraining(host){
       current??=await readDay(s,before.date);
       require(equal(before,current),'conflict');
       map.delete(reply);
-      return await commit(s,state);
+      const replyAfter=await commit(s,state);
+      if(state.op.plan&&replyAfter.status!=='pending')state.op.plan.expired=true;
+      return replyAfter;
+    }catch(e){
+      if(['conflict','authorization','unsupported','rejected'].includes(problem(e)))invalidate();
+      throw e;
     }finally{
       state.busy=false;
       writing.delete(s.access);
