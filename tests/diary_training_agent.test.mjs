@@ -433,6 +433,21 @@ test('按餐次只采纳指定计划，拒绝混入其他餐次、禁选菜、�
   assert.equal(f.writes().length,0);
 });
 
+test('定时训练只接纳本日该动作的余组编号，不能借用其他日或其他计划',async()=>{
+  for(const [d,k,expected] of [[today,plan.id,'saved'],[yesterday,plan.id,'conflict'],[today,'other','conflict']]){
+    const f=fixture();f.assign();
+    const data=new TextEncoder().encode(JSON.stringify(['remaining/1',d,k+'_1']));
+    const next=Buffer.from(await crypto.subtle.digest('SHA-256',data)).toString('hex').slice(0,32);
+    f.after=(name,r)=>{
+      if(name!=='step')return;
+      const [t]=f.day().tasks;
+      t.syncIds=[next];f.day().workouts[0].id=r.ids[0]=t.id+'_1';
+    };
+    assert.equal((await f.confirm(step())).status,expected);
+    assert.equal(f.writes().length,1);
+  }
+});
+
 test('未完成最后一组时不得提前挪用同步标识，漏报负重不从计划猜测',async()=>{
   const f=fixture();f.assign();
   const draft=await f.agent.prepare(parseTraining('第一组做了3个').input);

@@ -166,6 +166,8 @@ def advertised(reply):
         return {}
     return dict(editableRange=flags.get("editableSyncRange") is True,
                 trainingClock=flags.get("trainingClock") is True,
+                checkBatch=flags.get("checkBatch") is True,
+                trainingSteps=flags.get("trainingSteps") is True,
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device")
@@ -234,6 +236,8 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
         for row in db.execute("SELECT day FROM diary_outbox WHERE user_id=? AND json_extract(state,'$.auto')=? "
                               "AND (day<? OR ?)",(UID,cfg["device"],first,changed)).fetchall():
             abort_outbox(db,row[0])
+        db.execute("DELETE FROM diary_work_splits WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"training" not in target["scopes"]))
         db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
         db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                    "WHERE user_id=? AND day>=? AND (day<? OR ?)", (UID,first,cfg["first"],changed))
@@ -287,9 +291,74 @@ def require_current(db, cfg):
         raise LinkError("revoked")
 
 
-def split_plan(plan, cfg, choices):
+def grouped_steps(db, plan, choices):
+    """Resolve the local actual and all its split remainders as one unit."""
+    links=dict(sync.step_links(db,UID,plan["date"]))
+    if not links:
+        return []
+    indexed={p["id"]:p for p in plan["pairs"] if p["kind"]=="work"}
+    issues=[]
+    for root in links.keys()-set(links.values()):
+        ids=[root]
+        while ids[-1] in links:
+            successor=links[ids[-1]]
+            require(successor not in ids)
+            ids.append(successor)
+        group=[indexed.get(ident) for ident in ids]
+        require(all(group) and not any("group" in p for p in group),
+                "有关联的训练余组尚未核对，请先检查本机记录。")
+        if all(p["action"]=="push" for p in group):
+            continue
+        # When both devices executed the same step, the common prefix
+        # already has durable remote IDs. Keep its remainder attached even
+        # if the user must choose between two different actual weights.
+        settled=[a["id"] for a,b in zip(group,group[1:])
+                 if a["cloud"] and a["cloud"]["completedSets"]==1 and b["cloud"] and
+                 b["id"]==b["remoteId"]==digest(["remaining/1",plan["date"],a["remoteId"]])[:32]]
+        # A matching prefix can be followed by further sets on one device.
+        # Compare the next opaque ID before accepting a shorter remainder.
+        if settled and [p["id"] for p in group[:len(settled)]]==settled and all(
+                p["action"]=="same" for p in group[:len(settled)]):
+            tail=group[len(settled):]
+            pending=tail[0]
+            left,right=pending["local"],pending["cloud"]
+            remote_extra=any(p["kind"]=="work" and p["cloud"] and p["action"]=="pull"
+                             and p["remoteId"]==digest(["remaining/1",plan["date"],pending["remoteId"]])[:32]
+                             for p in plan["pairs"])
+            if len(tail)==1 and (pending["action"]=="same" or
+                    left and right and not left["completedSets"] and right["completedSets"]==1 and
+                    right["sets"]==1 and (left["sets"]==1 or remote_extra)):
+                plan.setdefault("settledSteps",[]).extend(settled)
+                if pending["action"]!="same":
+                    pending["action"]="pull"
+                continue
+            if (len(tail)>1 and right and not right["completedSets"] and
+                    sum(p["local"]["sets"] for p in tail if p["local"])==right["sets"] and
+                    all(p["action"]=="push" for p in tail[1:]) and
+                    digest(dict(tail[-1]["local"],sets=right["sets"]))==digest(right)):
+                plan.setdefault("settledSteps",[]).extend(settled)
+                pending["action"]="push"
+                continue
+        local=[p["local"] for p in group if p["local"]]
+        cloud=[p["cloud"] for p in group if p["cloud"]]
+        item=dict(date=plan["date"],kind="work",action="split",local=local,cloud=cloud,label="原计划和关联余组")
+        token=digest([plan["version"],ids,item])
+        choice=choices.get(token)
+        if choice not in ("local","cloud"):
+            issues.append({**item,"token":token})
+        if choice in ("local","cloud"):
+            plan.setdefault("settledSteps",[]).extend(settled)
+        for p in group:
+            if choice in ("local","cloud") and p["action"]=="same" and settled:
+                continue
+            p["action"]="push" if choice=="local" else "pull" if choice=="cloud" else "defer"
+    return issues
+
+
+def split_plan(plan, cfg, choices, db):
     """Keep unresolved pairs on their old baseline, even on partially synced days."""
-    options, conflicts = {}, []
+    options = {}
+    conflicts = grouped_steps(db,plan,choices) if "training" in cfg["scopes"] else []
     for item in sync.summary([plan], cfg, 0)["changes"]:
         if item["action"] not in ("overlap", "conflict", "delete"):
             continue
@@ -311,6 +380,8 @@ def split_plan(plan, cfg, choices):
     defer_meals=any(c["kind"]=="meal" for c in conflicts)
     kept = []
     for p in plan["pairs"]:
+        if p["action"]=="defer":
+            continue
         if defer_meals and p["kind"] in ("meal","complete","menu"):
             continue
         key = p.get("group") or sync.choice_key(plan,p)
@@ -337,6 +408,7 @@ def abort_outbox(db, day):
 def remember_pushes(db, day, state):
     # A save may race with a successful upload. If so, the version just sent
     # (not the newer local edit) is the new common ancestor, for pushes only.
+    sync.consume_step_links(db,UID,day,state)
     keys = {(op["kind"],op["id"]) for op in state["pushes"]}
     for kind,lid,rid,signature,protected in state["bases"]:
         if (kind,rid) not in keys:
@@ -462,7 +534,11 @@ class Cycle:
             # only those exact values become the prior shared baseline.
             remote=None
             if state["pushes"] and self.latest.get(day,0)>state["version"]:
-                remote,_=self.download(day)
+                probe=None
+                if self.flags.get("checkBatch") and any(op["kind"]=="work" for op in state["pushes"]):
+                    require(DEVICE.fullmatch(pending["batch"]) and type(state["version"]) is int and state["version"]>=0)
+                    probe=dict(batch=pending["batch"],version=state["version"])
+                remote,_,applied=self.download(day,probe)
             with self.locked() as db:
                 row=db.execute("SELECT batch FROM diary_outbox WHERE user_id=? AND day=?",(UID,day)).fetchone()
                 if not row or row[0]!=pending["batch"]:
@@ -475,9 +551,9 @@ class Cycle:
                     values={(x["kind"],x["id"]):x["value"] for x in cloud["records"]}
                     hidden={(x["kind"],x["id"]) for x in cloud.get("hidden",[])}
                     if (cloud["version"]>state["version"] and not cloud.get("warnings") and
-                            all((p["kind"],p["id"]) not in hidden and
+                            (applied or all((p["kind"],p["id"]) not in hidden and
                                 digest(values.get((p["kind"],p["id"])))==digest(p["value"])
-                                for p in state["pushes"])):
+                                for p in state["pushes"]))):
                         remember_pushes(db,day,state)
                 abort_outbox(db,day)
             return False
@@ -489,7 +565,19 @@ class Cycle:
         if not packet["days"]:
             return
         require(len(packet["days"])==1 and packet["days"][0]["date"]==day and not packet["analysis"])
-        result = self.request("upload",args=packet).get("result")
+        extra={}
+        if "training" in self.cfg["scopes"]:
+            with self.locked() as db:
+                pending=db.execute("SELECT state FROM diary_outbox WHERE batch=? AND day=? AND user_id=?",
+                                   (packet["batch"],day,UID)).fetchone()
+                require(pending)
+                state=json.loads(pending[0])
+                if state.get("workSplits"):
+                    require(self.flags.get("trainingSteps"),"私有日记暂不支持关联余组，已保留本机记录。")
+                    expected=sync._linked_steps(db,UID,day,packet["days"][0]["changes"],state["bases"],state.get("settledSteps",()))
+                    require(expected and expected==state["workSplits"])
+                    extra["workSplits"]=expected
+        result = self.request("upload",args=packet,**extra).get("result")
         require(isinstance(result,dict) and result.get("batch")==packet["batch"] and
                 isinstance(result.get("receipts"),list) and len(result["receipts"])==1)
         receipt = result["receipts"][0]
@@ -511,6 +599,9 @@ class Cycle:
                 abort_outbox(db,day)
                 self.again=True
                 return
+            if sync.needs_workout_readback(state):
+                state["partial"]=True
+                self.again=True
             accepted=0
             if releases:
                 # Only an authenticated, current download has this side channel.
@@ -529,13 +620,17 @@ class Cycle:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             mark_ready(db,day)
 
-    def download(self, day):
+    def download(self, day, probe=None):
         cfg=one(self.cfg,day)
         args={**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
         extra={"assistant":1} if self.flags.get("assistant") and "reviews" in cfg["scopes"] else {}
         if extra and self.flags.get("perMeal") and "meals" in cfg["scopes"]:
             extra["reviewMeals"]=1
-        data=self.request("download",args=args,**extra).get("result")
+        if probe:
+            extra["checkBatch"]=probe
+        reply=self.request("download",args=args,**extra)
+        applied=probe is not None and reply.get("applied")==probe and type(reply["applied"]["version"]) is int
+        data=reply.get("result")
         approvals=[]
         if isinstance(data,dict) and isinstance(data.get("days"),list):
             for cloud in data["days"]:
@@ -544,13 +639,13 @@ class Cycle:
                 require(extra.get("reviewMeals")==1 and len(data["days"])==1)
                 from . import diary_assistant
                 approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day)
-        return data,approvals
+        return data,approvals,applied
 
     def process(self, day):
         cfg = one(self.cfg,day)
         if self.resume(day):
             return
-        data,releases = self.download(day)
+        data,releases,_ = self.download(day)
         with self.locked() as db:
             if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID,day)).fetchone():
                 self.holds.append(day)
@@ -559,7 +654,7 @@ class Cycle:
             if not plans:
                 mark_ready(db,day)
                 return
-            plan,options,issues = split_plan(plans[0],config,self.choices)
+            plan,options,issues = split_plan(plans[0],config,self.choices,db)
             self.conflicts.extend(issues)
             # Even if no other operation can commit, an unresolved or
             # ambiguous clock must retire the stale local reminder now.
@@ -578,7 +673,8 @@ class Cycle:
                 plan["releaseRead"]=True
                 if any(i["kind"]=="meal" for i in issues):
                     releases=[]
-            packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"],assistant=self.flags.get("assistant",False))
+            packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"],
+                                assistant=self.flags.get("assistant",False),training_steps=self.flags.get("trainingSteps",False))
         self.send(day,packet,releases=releases)
 
     def run(self):

@@ -21,6 +21,19 @@ CREATE TABLE IF NOT EXISTS diary_training_holds(
  user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+CREATE TABLE IF NOT EXISTS diary_work_splits(
+ user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,day TEXT NOT NULL,
+ actual INTEGER PRIMARY KEY REFERENCES workouts(id) ON DELETE CASCADE,
+ remainder INTEGER NOT NULL UNIQUE REFERENCES workouts(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS diary_remainder_version(
+ actual INTEGER PRIMARY KEY REFERENCES diary_work_splits(actual) ON DELETE CASCADE,
+ version TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS diary_split_redate AFTER UPDATE OF date ON workouts WHEN NEW.date<>OLD.date
+BEGIN
+ DELETE FROM diary_work_splits WHERE actual=OLD.id OR remainder=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS diary_base(
  user_id INTEGER NOT NULL REFERENCES users(id),day TEXT NOT NULL,kind TEXT NOT NULL,
  local_id TEXT NOT NULL, remote_id TEXT NOT NULL, fingerprint TEXT NOT NULL, server_hash TEXT NOT NULL, protected INTEGER NOT NULL,
@@ -489,7 +502,39 @@ def prepare(store,db,uid,data):
     return stage(store,db,uid,config,plans,choices)
 
 
-def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False):
+def step_links(db,uid,day):
+    return db.execute("""
+        SELECT a.stable_id,b.stable_id FROM diary_work_splits s
+        JOIN diary_identity a ON a.user_id=s.user_id AND a.kind='work' AND a.local_id=CAST(s.actual AS TEXT)
+        JOIN diary_identity b ON b.user_id=s.user_id AND b.kind='work' AND b.local_id=CAST(s.remainder AS TEXT)
+        WHERE s.user_id=? AND s.day=? ORDER BY s.actual""",(uid,day))
+
+
+def consume_step_links(db,uid,day,state):
+    if not state.get("workSplits") and not state.get("settledSteps"):
+        return
+    owners={remote:local for kind,local,remote,_,_ in state["bases"] if kind=="work"}
+    db.executemany("""DELETE FROM diary_work_splits WHERE user_id=? AND day=? AND actual=(
+                      SELECT CAST(local_id AS INTEGER) FROM diary_identity WHERE user_id=? AND kind='work' AND stable_id=?)""",
+                   [(uid,day,uid,owners[join["actual"]]) for join in state.get("workSplits",())] +
+                   [(uid,day,uid,key) for key in state.get("settledSteps",()) if key in owners.values()])
+
+
+def _linked_steps(db,uid,day,pushes,bases,settled=()):
+    """Only attach identities already approved for this exact batch."""
+    keys={lid:rid for kind,lid,rid,_,_ in bases if kind=="work"}
+    values={c["id"]:c["value"] for c in pushes if c["kind"]=="work" and c["value"]}
+    if len(values)<2:
+        return []
+    joins=[]
+    for left,right in step_links(db,uid,day):
+        source,target=keys.get(left),keys.get(right)
+        if left not in settled and source in values and target in values and values[source]["completedSets"]==values[source]["sets"]==1:
+            joins.append(dict(actual=source,remainder=target))
+    return joins
+
+
+def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,training_steps=False):
     """Persist the exact approved delta before crossing the process boundary."""
     batch=uuid4().hex
     for plan in plans:
@@ -500,12 +545,22 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False):
         preview_apply(store,db,uid,day,pulls,config["analysis"])
         state=dict(config=config,localHash=plan["localHash"],version=plan["version"],
                    profileHash=plan["profileHash"],pulls=pulls,pushes=pushes,bases=bases)
+        submitted={c["id"] for c in pushes if c["kind"]=="work"}
+        if any(p["kind"]=="work" and p["cloud"] and not p["cloud"]["completedSets"]
+               and p["remoteId"] in submitted for p in plan["pairs"]):
+            state["projectedWork"]=True
         if "trainingTimeHeld" in plan and "schedule" in config["scopes"]:
             state["trainingTimeHeld"]=plan["trainingTimeHeld"]
         if "reviews" in plan:
             state["reviews"]=plan["reviews"]
         if device:
             state["auto"]=device
+            if training_steps and "training" in config["scopes"]:
+                if plan.get("settledSteps"):
+                    state["settledSteps"]=plan["settledSteps"]
+                joins=_linked_steps(db,uid,day,pushes,bases,state.get("settledSteps",()))
+                if joins:
+                    state["workSplits"]=joins
             state["assistant"]=assistant and "reviews" in config["scopes"]
             if plan.get("releaseRead"):
                 state["releaseRead"]=True
@@ -531,19 +586,37 @@ def outgoing(store,db,uid,batch,confirmed,*,check_fresh=True):
         require(type(state["version"]) is int and 0<=state["version"]<2**53)
         if state.get("profileHash"):
             require("setting" in allowed and isinstance(state["profileHash"],str) and DIGEST.fullmatch(state["profileHash"]))
+        # A journal row ID can contain a long run of digits by chance.
+        # Only echo a server-generated ID already recorded for this owner
+        # and date. Do not relax the label, nested values or free text.
+        known_ids={tuple(x) for x in db.execute(
+            "SELECT kind,remote_id FROM diary_base WHERE user_id=? AND day=?",(uid,day))}
         for change in state["pushes"]:
             fields(change,("kind","id","value"),("kind","id","value"))
             require(isinstance(change["kind"],str) and change["kind"] in allowed and
                     isinstance(change["id"],str) and KEY_RE.fullmatch(change["id"]))
             if change["value"] is not None:
                 records.check_value(change["kind"],change["id"],change["value"],day,state["config"]["analysis"])
-        records.ensure_safe_text(state["pushes"])
+            if ((change["kind"],change["id"]) in known_ids and change["kind"] in records.TABLES and
+                    re.fullmatch(r"[a-f0-9]{16}(?:_[1-9][0-9]?)?",change["id"])):
+                records.ensure_safe_text(change["value"])
+            else:
+                records.ensure_safe_text(change)
         packet["days"].append({"date":day,"version":state["version"],"changes":state["pushes"]})
         if state.get("profileHash"):
             packet["days"][-1]["profileHash"]=state["profileHash"]
         packet.update(state["config"])
     require(packet["days"],"这次同步已经结束。")
     return packet
+
+
+def needs_workout_readback(state):
+    # Only plan mutations can materialize extra actuals or new remainder IDs.
+    # Editing the load of a completed workout leaves the representation alone.
+    return state.get("projectedWork",False) or any(
+        c["kind"]=="slot" and c["id"]=="training" or
+        c["kind"]=="work" and (not c["value"] or c["value"]["completedSets"]<c["value"]["sets"])
+        for c in state["pushes"])
 
 
 def hold_training(db,uid,day,held):
@@ -580,6 +653,7 @@ def acknowledge(store,db,uid,obj):
             stale.append(day)
             db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?",(EMPTY,uid,day))
         else:
+            consume_step_links(db,uid,day,state)
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
             if "schedule" in cfg["scopes"] and "trainingTimeHeld" in state:
                 hold_training(db,uid,day,state["trainingTimeHeld"])
@@ -610,6 +684,11 @@ def acknowledge(store,db,uid,obj):
                         state["partial"]=True
                     db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
                                (uid,storage_day,kind,lid,rid,local_signature,signature,protected))
+            # A timed session may project a grouped actual into individual
+            # steps plus a remainder, with the same acknowledged version.
+            # Never mark that projection as read before seeing it.
+            if needs_workout_readback(state):
+                state["partial"]=True
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
                        (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],
                         EMPTY if state.get("partial") or state.get("releaseRead") else local_digest(shaped,blocked,day),stamp()))

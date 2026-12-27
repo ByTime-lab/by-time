@@ -76,6 +76,27 @@ class DiaryPrivacy(unittest.TestCase):
             with self.subTest(example=index), self.assertRaises(ValueError):
                 records.ensure_safe_text([{"id": "test", "value": {"dishes": [{"ingredients": [{"name": value}]}]}}])
 
+    def test_opaque_remote_id_never_loosens_text_checks(self):
+        tmp=self.enterContext(TemporaryDirectory())
+        store=Store(Path(tmp)/"rows.sqlite3")
+        db=self.enterContext(closing(store.connect()))
+        cfg=auto.new_grant(ORIGIN,TODAY,["training"])
+        journal=Journal(cfg)
+        with db:
+            grant=auto.bind(db,cfg,journal.policy)
+        key="ab"+"0"*13+"c"
+        journal.change("work",key,dict(name="平板卧推",sets=1,completedSets=1,kg=38,
+                                       phase="正式",measure="reps",reps=5))
+        self.assertEqual(auto.Cycle(store,grant,journal).run()["incoming"],1)
+        row,=store.records(db,2,"workouts")
+        with db:
+            store.write(db,2,"workouts","PUT",row["id"],{"weight":42})
+        self.assertEqual(auto.Cycle(store,grant,journal).run()["outgoing"],1)
+        self.assertEqual(journal.records()["records"]["work",key]["kg"],42)
+        for payload in ({"id":key},{"id":key+"_2"},{"name":key},{"name":key+"_2"},{"id":key,"value":{"name":key}}):
+            with self.assertRaises(ValueError):
+                records.ensure_safe_text(payload)
+
     def test_rechecks_a_legacy_outbox_even_when_reading_a_lost_receipt(self):
         tmp = self.enterContext(TemporaryDirectory())
         store = Store(Path(tmp) / "isolated.sqlite3")

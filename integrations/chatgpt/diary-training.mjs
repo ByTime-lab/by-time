@@ -638,20 +638,27 @@ function prepareAdoption(d,q,plan){
   return {tool:'schedule',args:{date:d.date,version:d.version,tasks:[task]},preview:{task},plan};
 }
 const unchanged=(before,after,exclude)=>equal(before.filter(x=>x.id!==exclude),after.filter(x=>x.id!==exclude));
-function checkSyncIds(op,nextTask,ids,progress){
+async function checkSyncIds(op,nextTask,ids,progress){
   const {task,args}=op;
   const old=task.syncIds,updated=nextTask.syncIds;
   if(equal(old,updated))return;
-  // On a movement's last successful set the server transfers its sync ID
-  // to the actual set and rotates only that one pending identity.
+  // A scheduled set may consume its plan ID early, but only with the
+  // deterministic follow-up ID. This is an identity check, not authority.
   require(op.tool==='step'&&args.actual.completedSets===1&&Array.isArray(updated)&&
     updated.length===task.movements.length&&new Set(updated).size===updated.length&&updated.every(id),'conflict');
   const index=args.movementNumber-1;
   const baseline=old??task.movements.map((_,i)=>task.id+'_'+(i+1));
-  require(progress[index].completed===progress[index].sets&&ids[0]===baseline[index]&&
-    updated.every((key,i)=>i===index?key!==baseline[i]:key===baseline[i]),'conflict');
+  require(ids[0]===baseline[index]&&updated.every((key,i)=>i===index?
+    key!==baseline[i]:key===baseline[i]),'conflict');
+  if(progress[index].completed!==progress[index].sets){
+    require(task.start&&args.setNumber===progress[index].completed,'conflict');
+    const data=new TextEncoder().encode(JSON.stringify(['remaining/1',args.date,baseline[index]]));
+    const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',data));
+    const next=Array.from(hash.slice(0,16),byte=>byte.toString(16).padStart(2,'0')).join('');
+    require(updated[index]===next,'conflict');
+  }
 }
-function checkReceipt(before,after,op,ack){
+async function checkReceipt(before,after,op,ack){
   const {tool,args}=op;
   const {date,version}=after;
   require(date===before.date&&version===before.version+1,'conflict');
@@ -702,7 +709,7 @@ function checkReceipt(before,after,op,ack){
       const {syncIds:oldIds,...oldTask}=op.task;
       const {syncIds:newIds,...nextTask}=t??{};
       require(equal({...oldTask,status:expected},nextTask),'conflict');
-      checkSyncIds(op,t,ids,progress);
+      await checkSyncIds(op,t,ids,progress);
       if(ack&&tool==='step')require(ack.status===expected&&equal(ack.progress,progress),'conflict');
     }
   }
@@ -841,7 +848,7 @@ export function createTraining(host){
       require(!ack?.duplicate&&equal(before,after),'conflict');
       return pending();
     }
-    const info=checkReceipt(before,after,op,ack);
+    const info=await checkReceipt(before,after,op,ack);
     const status=uncertain||ack?.duplicate?'recovered':'saved';
     const reversal=ack&&!ack.duplicate&&!state.undo?inverse(op,after,info):null;
     const reply=result(status,{...info,undoable:Boolean(reversal)});

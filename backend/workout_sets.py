@@ -416,6 +416,63 @@ def revision(db, uid, workouts):
     return _digest([uid, sequence, diary_guard.stamp(db, uid), workouts, tasks, stamps])
 
 
+def _split_linked_step(store, db, uid, workout):
+    """Keep the stable key on the actual. Leave the original dose on the remainder."""
+    linked=db.execute("""SELECT COALESCE(b.remote_id,i.stable_id) FROM diary_identity i LEFT JOIN diary_base b
+                          ON b.user_id=i.user_id AND b.kind=i.kind AND b.local_id=i.stable_id
+                          JOIN diary_auto a ON a.user_id=i.user_id
+                          JOIN diary_features f ON f.user_id=i.user_id
+                          LEFT JOIN diary_work_splits s ON s.user_id=i.user_id AND s.remainder=?
+                          WHERE i.user_id=? AND i.kind='work' AND i.local_id=?
+                          AND ((b.day=? AND b.day>=a.first AND b.protected=0) OR (s.day=? AND s.day>=a.first))
+                          AND instr(a.scopes,'"training"')>0
+                          AND json_extract(f.features,'$.trainingSteps')=1""",
+                      (workout["id"],uid,str(workout["id"]),workout["date"],workout["date"])).fetchone()
+    if not linked or workout["completedSets"] or workout.get("setGroup") or workout.get("videoTiming"):
+        return False
+    from . import diary_sync
+    ident=workout["id"]
+    # Both devices derive the same opaque remainder ID from the shared
+    # transfer ID, never from the weight, notes or the SQLite row number.
+    pending={k:v for k,v in workout.items() if k not in
+             ("id","done","volume","e1rm","name","minutes","fatigue","pain","notes")}
+    pending.update(sets=workout["sets"]-1,completedSets=0)
+    rid=store.write(db,uid,"workouts","POST",None,pending)["id"]
+    stable=diary_sync.digest(["remaining/1",workout["date"],linked[0]])[:32]
+    if db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND stable_id=?",
+                  (uid,stable)).fetchone():
+        raise StaleWorkout("余组已变化，请先同步再继续。")
+    db.execute("INSERT INTO diary_identity VALUES(?,'work',?,?)",(uid,str(rid),stable))
+    store.write(db,uid,"workouts","PUT",ident,dict(sets=1,completedSets=0))
+    db.execute("INSERT INTO diary_work_splits VALUES(?,?,?,?)",(uid,workout["date"],ident,rid))
+    db.execute("INSERT INTO diary_remainder_version VALUES(?,?)",(ident,_digest(_versions(db,uid,[rid]))))
+    return True
+
+
+def _undo_unpublished(store, db, uid, row, workouts):
+    """Rejoin a still-local split only while its remaining prescription is intact."""
+    match=db.execute("""SELECT s.remainder,v.version FROM diary_work_splits s
+      JOIN diary_remainder_version v ON s.actual=v.actual
+      WHERE s.user_id=? AND s.day=? AND s.actual=? AND
+      NOT EXISTS(SELECT 1 FROM diary_outbox o WHERE o.day=s.day AND o.user_id=s.user_id)""",
+      (uid,row["date"],row["id"])).fetchone()
+    if not match:
+        return False
+    pending=next((w for w in workouts if w["id"]==match[0] and w["date"]==row["date"]),None)
+    if (not pending or pending["completedSets"] or pending["exerciseId"]!=row["exerciseId"]
+            or _digest(_versions(db,uid,[pending["id"]]))!=match[1]):
+        raise StaleWorkout("余组也有修改，请先同步或从最后一组开始撤销。")
+    fields={k:pending.get(k) for k in ("reps","weight","durationSeconds")}
+    fields.update(sets=pending["sets"]+1,completedSets=0,weightUnknown=bool(pending.get("weightUnknown")))
+    store.write(db,uid,"workouts","PUT",row["id"],fields)
+    store.write(db,uid,"workouts","DELETE",pending["id"],{})
+    # Unwinding the last split restores the parent's untouched remainder.
+    db.execute("""UPDATE diary_remainder_version SET version=? WHERE actual=(
+      SELECT actual FROM diary_work_splits WHERE user_id=? AND remainder=?)""",
+      (_digest(_versions(db,uid,[row["id"]])),uid,row["id"]))
+    return True
+
+
 def _split_legacy(store, db, uid, workout):
     """Preserve the original row id and group order when one set diverges."""
     group = db.execute('INSERT INTO workout_set_sessions(user_id) VALUES (?)', (uid,)).lastrowid
@@ -468,8 +525,12 @@ def step(store, db, uid, data):
     group = row.get('setGroup')
     explicit_weight = "weight" in changes and row.get("weightUnknown")
     affected = [ident]
-    if row['sets'] > 1 and ((action == 'complete' and (explicit_weight or any(row.get(k) != v for k,v in changes.items())))
-                            or (action == 'replace' and row['completedSets'])):
+    if row['sets'] > 1 and action == 'complete' and _split_linked_step(store,db,uid,row):
+        # Even at the prescribed weight, preserve individual IDs when a
+        # subsequent set is edited before the next exchange.
+        row = dict(row,sets=1)
+    elif row['sets'] > 1 and ((action == 'complete' and (explicit_weight or any(row.get(k) != v for k,v in changes.items())))
+                              or (action == 'replace' and row['completedSets'])):
         group = _split_legacy(store, db, uid, row)
         workouts = store.records(db, uid, 'workouts', selected, selected)
         affected = [w['id'] for w in workouts if w.get('setGroup') == group]
@@ -491,7 +552,7 @@ def step(store, db, uid, data):
             if new_group:
                 db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)',
                            (item['id'], new_group, index, item.get('phaseOverride')))
-    else:
+    elif action!='undo' or not _undo_unpublished(store,db,uid,row,workouts):
         changes['completedSets'] = row['completedSets'] + (1 if action == 'complete' else -1)
         store.write(db, uid, 'workouts', 'PUT', ident, changes)
     if action != 'replace':

@@ -188,7 +188,8 @@
   function compare(p,side){
     const v=p[side];
     if(v==null)return '已删除 · 选择后将从两端移除';
-    const rows=p.action==='overlap'?v:[v];
+    const rows=['overlap','split'].includes(p.action)?v:[v];
+    if(!rows.length)return '已删除 · 选择后移除另一端对应的记录';
     return rows.map(x=>window.ByTimeDiaryDescription(p,x,names||{})).join('，');
   }
   function conflict(p,i){
