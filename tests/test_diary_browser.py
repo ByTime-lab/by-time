@@ -61,7 +61,9 @@ class BrowserTest(TestCase):
         h={"Origin":ORIGIN,"Content-Type":"application/json","X-ByTime":"browser-1",
            "Sec-Fetch-Site":"cross-site","Sec-Fetch-Mode":"cors",**(headers or {})}
         with closing(HTTPConnection("127.0.0.1",self.port,timeout=5)) as c:
-            c.request(method,path,json.dumps(data or {}),headers=h)
+            # A browser preflight carries no payload. Sending a second packet
+            # after the server has answered can provoke a TCP reset on Windows.
+            c.request(method,path,None if data is None else json.dumps(data),headers=h)
             res=c.getresponse()
             return res.status,dict(res.getheaders()),res.read()
 

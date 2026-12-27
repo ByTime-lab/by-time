@@ -527,7 +527,7 @@ def apply_targets(store, db, uid, day, changes):
 def apply_day(store, db, uid, day, operations, analysis):
     """Apply to the same native tables and validators as manual entry, in a caller transaction."""
     from .store import METRIC_NUMS, pack
-    from .workout_import import ALIASES
+    from .workout_import import ALIAS_KEYS
     changes = {k:{} for k in ("metric","target","setting","complete","mode","bio")}
     for op in operations:
         kind, key, v=op["kind"],op["id"],op["value"]
@@ -568,9 +568,10 @@ def apply_day(store, db, uid, day, operations, analysis):
                 data=checked_work(v,day,analysis)
                 catalog=store.exercises(db,uid)
                 name=exercise_catalog.key(v["name"])
-                eid=next((x["id"] for x in catalog if exercise_catalog.key(x["name"])==name),None)
+                by_name={exercise_catalog.key(x["name"]): x["id"] for x in catalog}
+                eid=by_name.get(name) or by_name.get(ALIAS_KEYS.get(name))
                 if not eid:
-                    eid=exercise_catalog.register(db,uid,{"name":v["name"],"confirm":True},catalog,ALIASES)
+                    eid=exercise_catalog.register(db,uid,{"name":v["name"],"confirm":True},catalog,ALIAS_KEYS)
                 data["exerciseId"]=eid
                 if analysis and "timing" not in v:
                     data["videoTiming"]=None

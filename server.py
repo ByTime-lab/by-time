@@ -476,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
                 data=self.data()
                 if method == "PUT" and route == "daily-task":
                     db.execute("BEGIN IMMEDIATE")
-                    result = daily_tasks.update(db,uid,selected,data)
+                    result = local_agenda.update_task(db,uid,selected,data)
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="meal-plans":
                     db.execute("BEGIN IMMEDIATE")

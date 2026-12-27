@@ -78,13 +78,18 @@ def _meal_tasks(db, uid, selected):
 
 def _revisions(db, uid, selected, changes, clocks, meals):
     """Only opaque change markers and public schedule fields enter task revisions."""
+    from . import diary_guard
+    grant = diary_guard.stamp(db, uid)
     marks = {(day, key): token for day,key,token in db.execute(
         "SELECT date,task,revision FROM daily_task_revisions WHERE user_id=? AND date IN ('',?)",
         (uid, selected))}
     result = {}
     for key, (_, default) in SLOTS.items():
         custom = changes.get(key, (None,))[0] or meals.get(key, (None,))[0]
-        result[key] = digest([uid, selected, key, changes.get(key), meals.get(key),
+        override = changes.get(key)
+        if override and not any(override):
+            override = None
+        result[key] = digest([uid, grant, selected, key, override, meals.get(key),
                               custom or clocks.get(key, default), marks.get((selected, key)),
                               None if custom else marks.get(('', key))])
     return result
@@ -154,7 +159,7 @@ def timeline(db, uid, state, now=None, clocks=None):
             derived = meal_status
         if status == 'active' and (not total or actual):
             status = None
-        if status == 'planned' and started and not actual:
+        if status == 'planned' and (actual or started):
             status = None
         if key == 'training' and not total:
             label = '安排训练'

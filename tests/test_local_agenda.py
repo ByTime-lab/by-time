@@ -160,6 +160,38 @@ class AgendaTests(TestCase):
         self.assertEqual(device_data.status(self.db,2)['history'],[])
         self.assertEqual(len(device_data.preview(self.store,self.db,2,file)['rows']),7)
 
+    def test_device_confirmation_bound_to_original_record_and_grant(self):
+        at=(datetime.now(timezone.utc)-timedelta(days=3)).replace(microsecond=0)
+        day=at.astimezone().date().isoformat()
+        file=dict(source='离线样本',records=[dict(at=at.isoformat(),values={'pulse':[54,'bpm']})])
+        def write(values):
+            return self.store.write(self.db,2,'metrics','POST',None,dict(date=day,**values))['id']
+        first=write(dict(pulse=64,fatigue=3))
+        def preview():
+            draft=device_data.preview(self.store,self.db,2,file)
+            return dict(confirm=True,overwrite=True,file=file,token=draft['token'])
+        def refuse(payload):
+            with self.assertRaisesRegex(ValueError,'重新预览'):
+                device_data.apply(self.store,self.db,2,payload)
+            self.assertEqual(device_data.status(self.db,2)['history'],[])
+            self.assertEqual(self.store.records(self.db,2,'metrics')[0]['pulse'],64)
+        stale=preview()
+        write(dict(pulse=65));write(dict(pulse=64))
+        refuse(stale)
+        stale=preview()
+        self.store.write(self.db,2,'metrics','DELETE',first,{})
+        write(dict(pulse=64,fatigue=3))
+        refuse(stale)
+        stale=preview()
+        self.db.execute("INSERT INTO diary_consent VALUES(2,'sample','example',?)",(day,))
+        self.db.execute("DELETE FROM diary_consent WHERE user_id=2")
+        refuse(stale)
+        fresh=preview()
+        self.assertEqual(device_data.apply(self.store,self.db,2,fresh)['saved'],1)
+        live=self.store.records(self.db,2,'metrics')[0]
+        self.assertEqual((live['pulse'], live['fatigue']), (54,3))
+        self.assertFalse(device_data.preview(self.store,self.db,2,file)['rows'])
+
     def test_stale_preview_invalid_vitals_and_trends(self):
         at=(datetime.now(timezone.utc)-timedelta(days=1)).replace(microsecond=0)
         file={'source':'设备','records':[{'at':at.isoformat(),'values':{'respiratoryRate':[15,'rpm']}}]}

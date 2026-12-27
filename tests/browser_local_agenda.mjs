@@ -100,7 +100,7 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
     return r.status})()`);
   const stamp=await js(`new Date().toTimeString().slice(0,5)`);
   const other=stamp<'12:00'?'17:00':'06:00';
-  assert.equal(await change('schedule',{breakfast:stamp,lunch:other,dinner:other,notifyMeal:true,
+  assert.equal(await change('schedule',{revision:(await get()).revision,breakfast:stamp,lunch:other,dinner:other,notifyMeal:true,
     notifyRecovery:false,notifyTraining:false,notifyBed:false,quietFrom:'00:00',quietTo:'00:00'}),200);
   await send('Page.reload');await see('.training-card');
   const poll=()=>js(`document.dispatchEvent(new Event('visibilitychange'))`);
@@ -125,12 +125,12 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await click('[data-daily-item=breakfast] .task-time');await fill('[name=clock]',other);await submit();
   const revised=await event('breakfast');
   assert.ok(!revised||revised.at===today+'T'+other,'修改早餐时间后旧提醒应失效');
-  assert.equal(await change('schedule',{lunch:stamp}),200);
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:stamp}),200);
   await poll();await see('.ag-banner');await wait(async()=>(await event('lunch'))?.status==='accepted','午餐消息没有受理');
   await op('dismiss');await wait(async()=>(await event('lunch'))?.status==='dismissed','关闭消息未生效');
   const state=()=>js(`fetch('/api/state?mode=personal').then(r=>r.json())`);
   assert.equal((await state()).agenda.items.find(x=>x.key==='lunch').status,'planned','关闭消息不能完成日程');
-  assert.equal(await change('schedule',{dinner:stamp}),200);
+  assert.equal(await change('schedule',{revision:(await get()).revision,dinner:stamp}),200);
   await poll();await see('.ag-banner');
   await wait(async()=>(await event('dinner'))?.status==='accepted','晚餐消息没有受理');
   await op('view');await see('[data-agenda-op=skip]');await op('skip');

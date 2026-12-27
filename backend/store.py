@@ -411,6 +411,23 @@ def name_demo_dishes(db):
             db.executemany("UPDATE meal_items SET dish_id=? WHERE id=?",[(dish_id,i) for i,food in items if recipe[food]==dish])
 
 
+def can_move_workout(db,uid,first,last,rec=None):
+    """Two days cannot be updated atomically over the private diary protocol."""
+    if first==last:
+        return True
+    if diary_guard.changing(db,uid):
+        return False
+    if db.execute("""SELECT 1 FROM diary_identity i JOIN workouts w
+                      ON i.user_id=w.user_id AND i.local_id=CAST(w.id AS TEXT)
+                      WHERE w.user_id=? AND w.date=? AND i.kind='work'
+                      AND (? IS NULL OR w.id=?) LIMIT 1""",(uid,first,rec,rec)).fetchone():
+        return False
+    return not db.execute("""SELECT 1 FROM diary_outbox WHERE user_id=? AND day IN (?,?)
+                      UNION ALL SELECT 1 FROM diary_decision WHERE user_id=?
+                      AND day IN (?,?) AND state='queued' LIMIT 1""",
+                          (uid,first,last,uid,first,last)).fetchone()
+
+
 class Store:
     def __init__(self,path):
         self.path = Path(path).resolve()

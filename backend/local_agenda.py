@@ -1,6 +1,6 @@
 """Local-only operations. File previews are read-only and revalidated before acceptance."""
 from datetime import date
-from . import daily_tasks, device_data, reminders, schedule
+from . import daily_tasks, device_data, diary_guard, reminders, schedule
 
 
 def attach(db,uid,state):
@@ -31,7 +31,8 @@ def overview(store,db,uid):
     for span in (*busy, *other):
         span['revision'] = revisions[span['id']]
     return dict(settings=schedule.settings(db,uid),schedule=state['schedule'],busy=busy,
-                revision=device_data.digest([uid,schedule.overrides(db,uid)]),muted=reminders.muted(db,uid,today),
+                revision=schedule.preference_revision(db,uid),muted=reminders.muted(db,uid,today),
+                muteRevision=reminders.mute_revision(db,uid,today),
                 otherBusy=other,
                 events=reminders.events(store,db,uid),deliveries=reminders.history(db,uid),
                 device=device_data.status(db,uid),
@@ -50,11 +51,33 @@ def remove(db,uid,data):
     return {'ok':True}
 
 
+def update_task(db, uid, selected, data):
+    # Legacy local-only clients had no task revisions. After any grant, an
+    # older editor cannot prove it still refers to this profile and task.
+    if not isinstance(data, dict) or ('revision' not in data and diary_guard.stamp(db, uid) is not None):
+        raise ValueError('档案或日程已变化，请重新打开日程。')
+    return daily_tasks.update(db, uid, selected, data)
+
+
+def _save(db, uid, data):
+    if not isinstance(data, dict) or 'revision' not in data:
+        raise ValueError('请重新打开日程设置。')
+    return schedule.save(db, uid, data)
+
+
+def _mute(db, uid, data):
+    today = date.today().isoformat()
+    if (not isinstance(data, dict) or set(data) != {'date', 'muted', 'muteRevision'} or
+            data['date'] != today or data['muteRevision'] != reminders.mute_revision(db, uid, today)):
+        raise ValueError('静音设置已变化，请重新核对。')
+    return reminders.mute(db, uid, data)
+
+
 def dispatch(store,db,uid,selected,method,route,data):
     actions={
         ('GET','schedule'):lambda:overview(store,db,uid),
         ('GET','schedule/day'):lambda:day_tasks(store,db,uid,selected),
-        ('PUT','schedule'):lambda:schedule.save(db,uid,data),
+        ('PUT','schedule'):lambda:_save(db,uid,data),
         ('POST','schedule/busy'):lambda:schedule.add_busy(db,uid,selected,data),
         ('POST','schedule/remove'):lambda:remove(db,uid,data),
         ('POST','schedule/choose'):lambda:schedule.reschedule(store,db,uid,selected,data),
@@ -68,7 +91,7 @@ def dispatch(store,db,uid,selected,method,route,data):
         ('POST','reminders/claim'):lambda:dict(event=reminders.claim(store,db,uid)),
         ('POST','reminders/validate'):lambda:reminders.validate(store,db,uid,data),
         ('POST','reminders/receipt'):lambda:reminders.receipt(store,db,uid,data),
-        ('POST','reminders/mute'):lambda:reminders.mute(db,uid,data),
+        ('POST','reminders/mute'):lambda:_mute(db,uid,data),
         ('POST','reminders/change'):lambda:reminders.change(store,db,uid,data),
     }
     run=actions.get((method,route))

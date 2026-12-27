@@ -26,7 +26,7 @@
     if(!s.conflict)return '';
     return `<section class="ag-conflict"><h3>${s.clock} 训练 · 时段冲突</h3><div>${s.choices.map((c,i)=>btn('choose-'+i,
       (c.date!==data.today?'改至明天 ':'')+c.clock+(c.minutes<s.minutes?' · 缩短至 '+c.minutes+' 分钟':' 开始'))).join('')||'窗口内暂无空档，请调整训练时间。'}</div>
-      <p>改期会移动未开始的当日计划。缩短时段后，可在下一练核对调整建议，原有动作保留。</p></section>`;
+      <p>${s.linked?'计划已关联日记或正在同步。暂时只能改今天的时间。':'只移动尚未开始的计划。'}缩短时段后可在下一练调整动作。</p></section>`;
   }
   function settings(data){
     const p=data.settings;
@@ -137,7 +137,7 @@
       if(b.dataset.agendaTab){show(b.dataset.agendaTab);host.querySelector('[aria-pressed=true]').focus();return}
       const op=b.dataset.agendaOp;if(!op)return;
       if(op==='template')return template();
-      if(op==='mute')return save('reminders/mute',{date:data.today,muted:!data.muted},'已更新今天的提醒');
+      if(op==='mute')return save('reminders/mute',{date:data.today,muted:!data.muted,muteRevision:data.muteRevision},'已更新今天的提醒');
       if(op==='metric')return window.ByTimeFeatures.open('metrics',ctx);
       if(op==='import'&&pending){
         const {kind,payload}=pending;

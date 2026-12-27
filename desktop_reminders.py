@@ -13,6 +13,8 @@ class DesktopReminders:
         self.tray = self.timer = self.uid = None
         self.last_alert = None
         self.pending_clicks = 0
+        self._generation = 0
+        self._delivering = False
         self.mixed_profiles = False
         self.test_sink = os.environ.get('BYTIME_NOTIFICATION_TEST') == 'isolated'
 
@@ -24,6 +26,7 @@ class DesktopReminders:
                 return 'isolated' if self.test_sink else 'native'
             uid = {'demo':1,'personal':2}.get(mode)
             if uid != self.uid:
+                self._generation += 1
                 self.last_alert = None
                 # A WinForms click does not say which notification was clicked.
                 # Do not bring a different profile to the foreground.
@@ -50,7 +53,7 @@ class DesktopReminders:
         if not self.pending_clicks:
             self.last_alert = None
             self.mixed_profiles = False
-        uid = self.uid
+        uid, generation = self.uid, self._generation
         if not alert or not uid or alert.get('mode') != ('demo' if uid == 1 else 'personal'):
             return
         # Never pass body, health readings or records into a system notification,
@@ -61,7 +64,8 @@ class DesktopReminders:
                 return
             tray.restore()
             # Showing the window can process pending navigation and profile changes.
-            if (not tray.active or tray.quitting or host.closed or uid != self.uid
+            if (self.tray is not tray or self._generation != generation
+                    or not tray.active or tray.quitting or host.closed or uid != self.uid
                     or str(host.host.webview.Source.GetLeftPart(host._path_part())) != host.url):
                 return
             host.host.webview.CoreWebView2.ExecuteScriptAsync(
@@ -78,10 +82,11 @@ class DesktopReminders:
 
     def tick(self, *_):
         tray = self.tray
-        if not self.uid or not tray or not tray.active or tray.quitting or tray.form.Visible:
+        if self._delivering or not self.uid or not tray or not tray.active or tray.quitting or tray.form.Visible:
             return
+        self._delivering = True
         try:
-            uid = self.uid
+            uid, generation = self.uid, self._generation
             with closing(self.store.connect()) as db,db:
                 db.execute('PRAGMA busy_timeout=60')
                 db.execute('BEGIN IMMEDIATE')
@@ -92,12 +97,25 @@ class DesktopReminders:
                 db.commit()
                 db.execute('BEGIN IMMEDIATE')
                 reminders.validate(self.store, db, uid, event)
-                if uid != self.uid or not tray.active or tray.quitting or tray.form.Visible:
+                if (self.tray is not tray or generation != self._generation or uid != self.uid
+                        or not tray.active or tray.quitting or tray.form.Visible):
                     reminders.receipt(self.store, db, uid, {**event, 'outcome':'failed'})
                     return
+                # WinForms may re-enter this object from ShowBalloonTip.
+                # Register the click before calling it. Never restore a stale
+                # profile or resurrect a click that has already been consumed.
+                self.pending_clicks += 1
+                pending = self.pending_clicks
+                mode = 'demo' if uid == 1 else 'personal'
+                self.last_alert = {'mode': mode, 'review': True}
                 try:
                     self._show(tray, uid)
                 except Exception:
+                    if self.tray is tray and self.pending_clicks == pending:
+                        self.pending_clicks -= 1
+                        if not self.pending_clicks:
+                            self.last_alert = None
+                            self.mixed_profiles = False
                     reminders.receipt(self.store, db, uid, {**event, 'outcome':'failed'})
                     logging.getLogger(__name__).warning('系统托盘暂时无法受理提醒。')
                     return
@@ -105,11 +123,11 @@ class DesktopReminders:
                 # A timeout does not prove the old item left Notification Center.
                 # When ambiguous, never open the latest event on a guessed ID.
                 # Keep only a count and the current profile's review shortcut.
-                self.pending_clicks += 1
-                mode = 'demo' if uid == 1 else 'personal'
-                self.last_alert = {'mode': mode, 'review': True}
                 accepted = reminders.receipt(self.store, db, uid, {**event, 'outcome':'accepted'})
-                if self.pending_clicks == 1:
+                if (self.tray is not tray or tray.quitting or not tray.active or self._generation != generation
+                        or self.uid != uid or getattr(self.companion, 'closed', False) or self.mixed_profiles):
+                    return
+                if self.pending_clicks == pending == 1:
                     self.last_alert = {key:accepted[key] for key in ('date', 'task', 'at', 'revision')}
                     self.last_alert['mode'] = mode
         except ValueError:
@@ -120,8 +138,11 @@ class DesktopReminders:
             return
         except Exception:
             logging.getLogger(__name__).warning('系统托盘暂时无法显示提醒。')
+        finally:
+            self._delivering = False
 
     def dispose(self):
+        self._generation += 1
         self.uid=None
         self.last_alert=None
         self.pending_clicks=0
