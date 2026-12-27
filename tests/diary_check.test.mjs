@@ -43,6 +43,19 @@ test('正处忙碌或休息时段不出候选，已跳过和结束的时段不�
   }
 });
 
+test('有忙闲安排却缺结束时间时不猜空闲，活动中的训练也不会收到同时段用餐提示',async()=>{
+  const busy={id:'busy',type:'忙碌',status:'待办'};
+  for(const [other,status] of [[busy,'unknown'],[{...busy,start:'14:11'},'unknown'],
+    [{...busy,start:'14:13'},'candidate'],[{...busy,status:'取消'},'candidate'],
+    [{...plan,status:'进行中'},'muted'],[{...plan,slotStatus:'active'},'muted'],
+    [{...plan,slotStatus:'active',start:'13:00',end:'13:45'},'candidate']]){
+    const f=fixture();
+    f.day.tasks=[meal,other];
+    f.enable();
+    await f.check(status);
+  }
+});
+
 test('拒绝同日汇总缺项、运动归属错误及相关统计与明细不一致',async()=>{
   for(const patch of [r=>r.stats={sets:8},r=>r.stats={meanProteinG:5},r=>r.stats={nights:1},
     r=>Object.assign(r.daily[0],{recovery:{completedWorkouts:1}}),
@@ -234,6 +247,39 @@ test('跨午夜核对和静音时段均按上海时间，半开区间不补过�
   f.onHistory=p=>{f.clock+=1100;return p};
   await f.check('stale');
   assert.equal(f.reads,1);
+});
+
+test('停止提示的消息也更新核对时间，旧副本或同一时刻的矛盾不能恢复候选',async()=>{
+  for(const [patch,status] of [[{primary:'desktop'},'desktop'],[{muted:true},'muted'],
+    [{notified:true},'duplicate'],[{pending:true},'unknown']]){
+    const f=fixture(),older={...f.mark};
+    const newest=f.clock-1200;
+    Object.assign(f.mark,patch,{checkedAt:newest});
+    f.enable();
+    await f.check(status);
+    f.c=f.create();f.enable();
+    f.mark={...older};
+    await f.check('stale');
+    f.mark.checkedAt=newest;
+    await f.check('stale');
+    assert.equal(f.reads,0);
+    // A new confirmation supersedes the stop. Never infer a delivery.
+    f.mark.checkedAt=f.clock;
+    await f.check('candidate');
+  }
+});
+
+test('临时停止期间已出现新版，之后只有时间变新而日记版本倒退也不能提示',async()=>{
+  const f=fixture();
+  f.enable();
+  f.mark.version++;
+  f.mark.pending=true;
+  await f.check('unknown');
+  f.mark.version--;
+  f.mark.checkedAt=f.clock;
+  f.mark.pending=false;
+  await f.check('stale');
+  assert.equal(f.reads,0);
 });
 
 test('双读只提供一项固定动作，重放、同会话实例和无关版本更新不重复',async()=>{

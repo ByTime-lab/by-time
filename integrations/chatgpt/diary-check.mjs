@@ -182,7 +182,8 @@ function view(day){
   }
   // No raw title, movement, ingredient or note enters a decision or a result.
   return tasks.map(t=>({id:t.id,status:t.status,kind:kind(t),
-    slot:mealSlot(t)??null,start:t.start,end:t.end,progress:progress(t)}));
+    slot:mealSlot(t)??null,start:t.start,end:t.end,progress:progress(t),
+    active:t.status==='进行中'||t.slotStatus==='active'||t.inProgress===true}));
 }
 
 // Shared only by instances using the same in-memory capability. Store at most
@@ -213,7 +214,7 @@ function observe(state,day,detail){
     t.status,t.start,t.end,...extra(t)
   ]).sort());
   const counts=summarize(day.tasks,t=>[kind(t)]);
-  const progress=detail&&summarize(detail,t=>[t.kind,t.slot,t.progress]);
+  const progress=detail&&summarize(detail,t=>[t.kind,t.slot,t.progress,t.active]);
   if(old.counts!==undefined&&old.counts!==counts||progress&&old.progress!==undefined&&old.progress!==progress)
     old.blocked=true;
   require(!old.blocked);
@@ -225,16 +226,21 @@ function watermark(host,s,point,state,previous){
   const m=structuredClone(host.getWatermark(s.access,point.date));
   require(object(m),'unknown');
   s.assertScope(m);
-  require(m.primary!=='desktop','desktop');
-  require(m.muted!==true,'muted');
-  require(m.primary==='dot'&&m.muted===false&&m.pending===false&&m.date===point.date&&
-    version(m.version)&&version(m.checkedAt),'unknown');
+  require(m.date===point.date&&version(m.version)&&version(m.checkedAt),'unknown');
   require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt&&
     m.version>=state.version,'stale');
-  require(m.notified!==true,'duplicate');
-  require(m.notified===false,'unknown');
+  // A newer stop is evidence too. Even another instance using this grant
+  // must not revive a candidate from an older or equally timed replica.
   state.checkedAt=m.checkedAt;
   state.version=m.version;
+  if(m.primary!=='dot'||m.muted!==false||m.pending!==false||m.notified!==false){
+    state.suspendedAt=m.checkedAt;
+    require(m.primary!=='desktop','desktop');
+    require(m.muted!==true,'muted');
+    require(m.notified!==true,'duplicate');
+    throw new Stop('unknown');
+  }
+  require(state.suspendedAt===undefined||m.checkedAt>state.suspendedAt,'stale');
   require(previous===undefined||previous===m.version);
   return m.version;
 }
@@ -322,12 +328,16 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
         observe(state,after,last);
         require(after.version===before.version);
         require(JSON.stringify(first)===JSON.stringify(last));
-        if(last.some(t=>sojourn.has(t.kind)&&['待办','进行中'].includes(t.status)&&
-          t.start&&t.end&&t.start<=final.time&&point.time<t.end))return answer('muted');
+        const quiet=last.filter(t=>sojourn.has(t.kind)&&['待办','进行中'].includes(t.status));
+        if(quiet.some(t=>!t.start||t.start<=final.time&&!t.end))return answer('unknown');
+        if(quiet.some(t=>t.start<=final.time&&point.time<t.end))return answer('muted');
         const due=last.filter(t=>actions.has(t.kind)&&t.status==='待办'&&t.start&&t.end&&
           t.start<=point.time&&final.time<t.end).sort((a,b)=>a.end.localeCompare(b.end));
         const pending=due.filter(t=>!t.progress);
         if(!pending.length)return answer(due.length?'progress':'settled');
+        // Do not interrupt a live training session to suggest another task.
+        if(last.some(t=>t.kind==='训练'&&t.active&&(!t.start||t.start<=final.time)&&
+          (!t.end||point.time<t.end)))return answer('muted');
         const next=pending.find(t=>!state.seen.has(t.kind+t.start));
         require(next,'duplicate');
         state.seen.add(next.kind+next.start);
