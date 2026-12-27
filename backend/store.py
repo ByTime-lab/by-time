@@ -696,6 +696,9 @@ class Store:
             linked=db.execute("""SELECT 1 FROM bench_feedback WHERE user_id=? AND workout_id=?
                 UNION ALL SELECT 1 FROM diary_review_links WHERE user_id=? AND kind='work' AND row_id=?""",
                               (uid,rec,uid,rec)).fetchone()
+            if workout_sets.pending_step(db, uid, rec) and (
+                    method=="DELETE" or {"date","sets","completedSets","done","failed","exerciseId"} & data.keys()):
+                raise workout_sets.StaleWorkout("有关联余组尚未同步，请先同步或从最后一组开始撤销。")
             progress=not (data.keys()-{"done","completedSets"})
             if not versioned and (not progress or grouped or linked or old.get("videoTiming")
                     or db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND local_id=?",

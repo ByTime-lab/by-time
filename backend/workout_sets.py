@@ -343,6 +343,8 @@ def save(store, db, uid, data):
     snapshot, editable = _snapshot(store, db, uid, selected, exercise_id, kind, edit_id)
     if revision != snapshot["revision"]:
         raise StaleWorkout("训练记录已经更新，请重新打开后再保存。")
+    if any(pending_step(db, uid, w["id"]) for w in editable):
+        raise StaleWorkout("有关联余组尚未同步，请先完成同步或逐组撤销。")
     # Removing the original sets and adding new ones is also a move. It
     # produces no UPDATE on the old rows, so check the whole source group.
     if any(not can_move_workout(db, uid, w["date"], selected, w["id"]) for w in editable):
@@ -449,8 +451,16 @@ def _split_linked_step(store, db, uid, workout):
     return True
 
 
+def pending_step(db, uid, ident):
+    return db.execute("SELECT 1 FROM diary_work_splits WHERE user_id=? AND (actual=? OR remainder=?)",
+                      (uid, ident, ident)).fetchone() is not None
+
+
 def _undo_unpublished(store, db, uid, row, workouts):
     """Rejoin a still-local split only while its remaining prescription is intact."""
+    if pending_step(db, uid, row["id"]) and db.execute(
+            "SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (uid,row["date"])).fetchone():
+        raise StaleWorkout("这组的同步回执尚未确认，请同步后再撤销。")
     match=db.execute("""SELECT s.remainder,v.version FROM diary_work_splits s
       JOIN diary_remainder_version v ON s.actual=v.actual
       WHERE s.user_id=? AND s.day=? AND s.actual=? AND

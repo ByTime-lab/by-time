@@ -237,6 +237,54 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
     return held
 
 
+def _step_partition(day, baseline, local_rows, remote_rows, links, blocked, protected, analysis):
+    """Never expose part of a private exercise or absorb an unrelated, identical set.
+
+    Acknowledged rows are independent. Only a *new* successor belongs to its
+    predecessor. On first contact both sides must still be able to match an
+    equivalent occurrence after the prior grant and identities were removed.
+    """
+    owners = {r["local_id"]:r["remote_id"] for r in baseline if r["kind"] == "work"}
+    shared = set(owners.values())
+    excluded = {r["remote_id"] for r in baseline if r["kind"] == "work" and r["protected"] and not analysis}
+    excluded.update(owners.get(i,i) for k,i in blocked if k == "work")
+    excluded.update(i for k,i in protected if k == "work")
+    candidates = {i for k,i in remote_rows if k == "work"} | excluded
+    candidates.update(owners.get(i,i) for k,i in local_rows if k == "work")
+    candidates.update(shared)
+    neighbours = {}
+    for key in candidates:
+        child = digest(["remaining/1",day,key])[:32]
+        if child in candidates and child not in shared:
+            neighbours.setdefault(key,set()).add(child)
+            neighbours.setdefault(child,set()).add(key)
+    for a,b in links.items():
+        left, right = owners.get(a,a), owners.get(b,b)
+        neighbours.setdefault(left,set()).add(right)
+        neighbours.setdefault(right,set()).add(left)
+
+    def connected(seeds):
+        todo, seen = list(seeds), set(seeds)
+        while todo:
+            for other in neighbours.get(todo.pop(),()):
+                if other not in seen:
+                    todo.append(other)
+                    seen.add(other)
+        return seen
+
+    if excluded:
+        withheld = connected(excluded)
+        protected.update(("work",key) for key in withheld)
+        blocked.update(("work",lid) for lid,rid in owners.items() if rid in withheld)
+        blocked.update(("work",key) for key in withheld if key not in shared)
+        for key in withheld:
+            remote_rows.pop(("work",key),None)
+        for k,i in blocked:
+            if k == "work":
+                local_rows.pop((k,i),None)
+    return connected(shared | {owners.get(a,a) for a in links}) - shared
+
+
 def merge_day(db,uid,day,config,local_rows,hidden,remote):
     from .store import day as valid_day
     selected={k for s in config["scopes"] for k in SCOPES[s]}
@@ -276,10 +324,14 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
     local_rows=local_rows.copy()
     pairs=[]
     # Profile preferences persist when today's date rolls over. Nutrient targets remain dated.
+    baseline = list(db.execute("SELECT * FROM diary_base WHERE user_id=? AND ((day=? AND kind<>'setting') "
+                               "OR (day='profile' AND kind='setting' AND ?)) ORDER BY kind,local_id",(uid,day,is_today)))
+    links = dict(step_links(db,uid,day)) if "work" in selected else {}
+    suffixes = (_step_partition(day,baseline,local_rows,remote_rows,links,blocked,protected,config["analysis"])
+                if "work" in selected else set())
     unmatched_local=blocked.copy()
     unmatched_cloud=protected.copy()
-    for r in db.execute("SELECT * FROM diary_base WHERE user_id=? AND ((day=? AND kind<>'setting') "
-                        "OR (day='profile' AND kind='setting' AND ?)) ORDER BY kind,local_id",(uid,day,is_today)):
+    for r in baseline:
         kind,lid,rid=r["kind"],r["local_id"],r["remote_id"]
         if kind not in selected:
             continue
@@ -296,16 +348,21 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
         if key in remote_rows:
             kind,lid=key
             pairs.append((kind,lid,lid,EMPTY,EMPTY,remaining.pop(key),remote_rows.pop(key)))
+    local_steps = set(links.values())
     for loose in (False,True):
         candidates={}
         for (kind,rid),b in remote_rows.items():
             # Independently numbered servings may be two real meals. Compare
             # them after privacy exclusions, with the option to retain both.
+            if kind=="work" and rid in suffixes:
+                continue
             if kind=="meal" or kind not in records.TABLES or loose and kind!="work" or (kind,rid) in blocked:
                 continue
             sig=workout_identity(b) if loose else match_value(kind,b)
             candidates.setdefault((kind,sig),[]).append(rid)
         for (kind,lid),a in list(remaining.items()):
+            if kind=="work" and lid in local_steps:
+                continue
             if kind=="meal" or kind not in records.TABLES or loose and kind!="work":
                 continue
             sig=workout_identity(a) if loose else match_value(kind,a)
@@ -346,6 +403,8 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
     groups={}
     for p in result:
         if p["kind"]!="work" or p["action"] not in ("push","pull") or (p["local"] and p["cloud"]):
+            continue
+        if p["remoteId"] in suffixes or p["id"] in local_steps:
             continue
         v=p["local"] or p["cloud"]
         if v.get("failed") or v["completedSets"] not in (0,v["sets"]):
@@ -492,9 +551,29 @@ def preview_apply(store,db,uid,day,pulls,analysis):
         db.execute("RELEASE validate_diary")
 
 
+def check_manual_steps(db,uid,config,plans):
+    """A manual bundle cannot attach a timed correction or a new step link."""
+    if "training" not in config["scopes"]:
+        return
+    for plan in plans:
+        day = plan["date"]
+        require(not next(iter(step_links(db,uid,day)),None),
+                "有尚未同步的逐组记录，请先在自动同步中核对余组，或从最后一组开始撤销。")
+        work = {p["remoteId"]:p for p in plan["pairs"] if p["kind"] == "work"}
+        known = {r[0] for r in db.execute("SELECT remote_id FROM diary_base WHERE user_id=? AND day=? AND kind='work'",
+                                          (uid,day))}
+        for key,pair in work.items():
+            if not pair["cloud"] or pair["action"] not in ("conflict","delete"):
+                continue
+            child = digest(["remaining/1",day,key])[:32]
+            require(child not in work or child in known,
+                    "自动同步中有整项训练需要核对，请先解决余组冲突，或暂时取消交换训练。")
+
+
 def prepare(store,db,uid,data):
     require(data.get("confirm") is True,"请核对差异并确认本次同步。")
     config,plans,_=compare(store,db,uid,data)
+    check_manual_steps(db,uid,config,plans)
     require(data.get("token")==digest([config,plans]),"日记有新变更，请重新预览。")
     require(not config["analysis"] or data.get("confirmAnalysis") is True,"请单独确认本次识别结果。")
     choices=data.get("choices",{})
@@ -556,6 +635,8 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
         if device:
             state["auto"]=device
             if training_steps and "training" in config["scopes"]:
+                if plan.get("stepCorrections"):
+                    state["stepCorrections"] = plan["stepCorrections"]
                 if plan.get("settledSteps"):
                     state["settledSteps"]=plan["settledSteps"]
                 joins=_linked_steps(db,uid,day,pushes,bases,state.get("settledSteps",()))
@@ -722,6 +803,7 @@ def dispatch(store,db,uid,action,payload):
         return {**changes_request(store,db,uid,parse_config(payload)),"protocol":PROTOCOL,"account":auth["account"]}
     if action=="preview":
         config,plans,blocked=compare(store,db,uid,payload)
+        check_manual_steps(db,uid,config,plans)
         for plan in plans:
             if not any("group" in r or r["action"] in ("conflict","delete") for r in plan["pairs"]):
                 preview_apply(store,db,uid,plan["date"],select_ops(plan,{})[0],config["analysis"])

@@ -168,6 +168,7 @@ def advertised(reply):
                 trainingClock=flags.get("trainingClock") is True,
                 checkBatch=flags.get("checkBatch") is True,
                 trainingSteps=flags.get("trainingSteps") is True,
+                stepCorrections=flags.get("stepCorrections") is True,
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device")
@@ -291,67 +292,142 @@ def require_current(db, cfg):
         raise LinkError("revoked")
 
 
-def grouped_steps(db, plan, choices):
-    """Resolve the local actual and all its split remainders as one unit."""
-    links=dict(sync.step_links(db,UID,plan["date"]))
-    if not links:
-        return []
-    indexed={p["id"]:p for p in plan["pairs"] if p["kind"]=="work"}
-    issues=[]
-    for root in links.keys()-set(links.values()):
-        ids=[root]
-        while ids[-1] in links:
-            successor=links[ids[-1]]
-            require(successor not in ids)
-            ids.append(successor)
-        group=[indexed.get(ident) for ident in ids]
-        require(all(group) and not any("group" in p for p in group),
-                "有关联的训练余组尚未核对，请先检查本机记录。")
-        if all(p["action"]=="push" for p in group):
+def _step_chains(db, plan):
+    """Collect both sides up to the next acknowledged prescription.
+
+    Even a deleted local row has a shared baseline. A previously synced
+    actual, on the other hand, is independent of its now-shared successor.
+    """
+    day = plan["date"]
+    links = dict(sync.step_links(db, UID, day))
+    local = {p["id"]: p for p in plan["pairs"] if p["kind"] == "work"}
+    if not local and not links:
+        return
+    remote = {p["remoteId"]: p for p in local.values()}
+    bases = {lid: (fingerprint, server_hash) for lid, fingerprint, server_hash in db.execute(
+        "SELECT local_id,fingerprint,server_hash FROM diary_base WHERE user_id=? AND day=? AND kind='work'",
+        (UID, day))}
+    links = {a:b for a,b in links.items() if a in local or b in local}
+    require(all(a in local and b in local for a,b in links.items()),
+            "有关联的训练余组尚未核对，请先检查本机记录。")
+    roots = set(links) - set(links.values())
+    visited = set()
+    for key, first in local.items():
+        if key not in bases and key not in roots:
             continue
-        # When both devices executed the same step, the common prefix
-        # already has durable remote IDs. Keep its remainder attached even
-        # if the user must choose between two different actual weights.
-        settled=[a["id"] for a,b in zip(group,group[1:])
-                 if a["cloud"] and a["cloud"]["completedSets"]==1 and b["cloud"] and
-                 b["id"]==b["remoteId"]==digest(["remaining/1",plan["date"],a["remoteId"]])[:32]]
-        # A matching prefix can be followed by further sets on one device.
-        # Compare the next opaque ID before accepting a shorter remainder.
-        if settled and [p["id"] for p in group[:len(settled)]]==settled and all(
-                p["action"]=="same" for p in group[:len(settled)]):
-            tail=group[len(settled):]
-            pending=tail[0]
-            left,right=pending["local"],pending["cloud"]
-            remote_extra=any(p["kind"]=="work" and p["cloud"] and p["action"]=="pull"
-                             and p["remoteId"]==digest(["remaining/1",plan["date"],pending["remoteId"]])[:32]
-                             for p in plan["pairs"])
-            if len(tail)==1 and (pending["action"]=="same" or
-                    left and right and not left["completedSets"] and right["completedSets"]==1 and
-                    right["sets"]==1 and (left["sets"]==1 or remote_extra)):
-                plan.setdefault("settledSteps",[]).extend(settled)
-                if pending["action"]!="same":
-                    pending["action"]="pull"
+        chain = [first]
+        while True:
+            current = chain[-1]
+            child = local.get(links.get(current["id"]))
+            cloud = current["cloud"]
+            if cloud and cloud["completedSets"] == cloud["sets"] == 1:
+                other = remote.get(digest(["remaining/1", day, current["remoteId"]])[:32])
+                if other and other["cloud"] and other["id"] not in bases:
+                    require(child is None or child is other)
+                    child = other
+            if not child:
+                break
+            require(child["id"] not in visited and child is not first and "group" not in child)
+            visited.add(child["id"])
+            chain.append(child)
+        if len(chain) > 1:
+            yield chain, bases.get(key)
+    require(set(links.values()) <= visited)
+
+
+def _continued_step(group, baseline):
+    """Return the unambiguous direction, requiring the original prescription on the shorter side."""
+    if not baseline:
+        return None
+    for index, step in enumerate(group):
+        if step["action"] == "same":
+            continue
+        if not index:
+            return None
+        for short, long, signature, action in (("local","cloud",baseline[0],"pull"),
+                                               ("cloud","local",baseline[1],"push")):
+            pending = step[short]
+            if not pending or pending["completedSets"] or pending.get("failed"):
                 continue
-            if (len(tail)>1 and right and not right["completedSets"] and
-                    sum(p["local"]["sets"] for p in tail if p["local"])==right["sets"] and
-                    all(p["action"]=="push" for p in tail[1:]) and
-                    digest(dict(tail[-1]["local"],sets=right["sets"]))==digest(right)):
-                plan.setdefault("settledSteps",[]).extend(settled)
-                pending["action"]="push"
+            if any(p[short] for p in group[index+1:]):
                 continue
-        local=[p["local"] for p in group if p["local"]]
-        cloud=[p["cloud"] for p in group if p["cloud"]]
-        item=dict(date=plan["date"],kind="work",action="split",local=local,cloud=cloud,label="原计划和关联余组")
-        token=digest([plan["version"],ids,item])
-        choice=choices.get(token)
+            tail = [p[long] for p in group[index:]]
+            if not all(tail) or tail[0]["completedSets"] != 1:
+                continue
+            if any(w["sets"] != 1 or w["completedSets"] != 1 or w.get("failed") for w in tail[:-1]):
+                continue
+            if sum(w["sets"] for w in tail) != pending["sets"]:
+                continue
+            # Never discard a concurrent change to the weight, rest, or reps.
+            original = dict(pending, sets=index + pending["sets"])
+            if digest(original) != signature:
+                continue
+            last = tail[-1]
+            if last.get("failed") or (last["completedSets"] and last["sets"] != 1):
+                continue
+            if not last["completedSets"] and digest(dict(last,sets=original["sets"])) != signature:
+                continue
+            return action
+        # A later difference in progress must never decide the first
+        # disagreement between two already performed sets.
+        return None
+    return None
+
+
+def grouped_steps(db, plan, choices):
+    """Resolve an actual and its complete offline continuation as a unit."""
+    issues = []
+    for group, baseline in _step_chains(db, plan):
+        if all(p["action"] == "pull" for p in group):
+            continue
+        if not features(db).get("trainingSteps"):
+            issues.append(dict(date=plan["date"],kind="work",action="split",
+                 token=digest(["pending-steps", plan["version"], group]),
+                 local=[p["local"] for p in group if p["local"]],
+                 cloud=[p["cloud"] for p in group if p["cloud"]],
+                 label="当前日记暂不支持逐组同步，已暂停"))
+            for p in group:
+                p["action"]="defer"
+            continue
+        if all(p["action"] == "push" for p in group):
+            continue
+        settled = [a["id"] for a,b in zip(group,group[1:]) if a["cloud"] and b["cloud"] and
+                   a["cloud"]["completedSets"] == 1 and
+                   b["remoteId"] == digest(["remaining/1",plan["date"],a["remoteId"]])[:32]]
+        direction = _continued_step(group, baseline)
+        if all(p["action"] == "same" for p in group) or direction:
+            plan.setdefault("settledSteps", []).extend(settled)
+            for p in group:
+                if p["action"] != "same":
+                    p["action"] = direction
+            continue
+        ids = [[p["id"],p["remoteId"]] for p in group]
+        local = [p["local"] for p in group if p["local"]]
+        cloud = [p["cloud"] for p in group if p["cloud"]]
+        item = dict(date=plan["date"],kind="work",action="split",local=local,cloud=cloud,label="原计划和关联余组")
+        token = digest([plan["version"],ids,item])
+        choice = choices.get(token)
+        if choice == "local":
+            # A timed plan cannot be restored by deleting its performed
+            # rows one at a time. A legacy server must keep the conflict.
+            index = next((i for i, p in enumerate(group)
+                          if p["cloud"] and p["cloud"]["completedSets"] and
+                          (not p["local"] or not p["local"]["completedSets"])), None)
+            if index is not None:
+                affected = [p["remoteId"] for p in group[index:] if p["cloud"]]
+                if not features(db).get("stepCorrections"):
+                    item["label"] = "私有日记需更新后才能恢复本机版本"
+                    choice = None
+                else:
+                    plan.setdefault("stepCorrections", []).append(affected)
         if choice not in ("local","cloud"):
             issues.append({**item,"token":token})
-        if choice in ("local","cloud"):
+        else:
             plan.setdefault("settledSteps",[]).extend(settled)
         for p in group:
-            if choice in ("local","cloud") and p["action"]=="same" and settled:
+            if choice in ("local","cloud") and p["action"] == "same" and settled:
                 continue
-            p["action"]="push" if choice=="local" else "pull" if choice=="cloud" else "defer"
+            p["action"] = "push" if choice == "local" else "pull" if choice == "cloud" else "defer"
     return issues
 
 
@@ -572,6 +648,18 @@ class Cycle:
                                    (packet["batch"],day,UID)).fetchone()
                 require(pending)
                 state=json.loads(pending[0])
+                if state.get("stepCorrections"):
+                    require(self.flags.get("stepCorrections"))
+                    submitted = {c["id"]: c["value"] for c in packet["days"][0]["changes"] if c["kind"] == "work"}
+                    seen = set()
+                    for ids in state["stepCorrections"]:
+                        require(0 < len(ids) <= 100 and ids[0] in submitted and not (submitted[ids[0]] or {}).get("completedSets"))
+                        for i,key in enumerate(ids):
+                            require(key not in seen and key in submitted)
+                            if i:
+                                require(submitted[key] is None and key == digest(["remaining/1",day,ids[i-1]])[:32])
+                            seen.add(key)
+                    extra["stepCorrections"] = state["stepCorrections"]
                 if state.get("workSplits"):
                     require(self.flags.get("trainingSteps"),"私有日记暂不支持关联余组，已保留本机记录。")
                     expected=sync._linked_steps(db,UID,day,packet["days"][0]["changes"],state["bases"],state.get("settledSteps",()))
