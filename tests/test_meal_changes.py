@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from backend import diary_auto as auto, meal_changes as changes, meal_plans, mealmedia
 from backend.store import DISH_REFERENCES, Store
+from backend import meal_preview, journal, coach, next_meal, nutrition_totals
 from server import Handler, LocalHTTPServer
 from test_diary_auto import EARLIER, Journal, ORIGIN, TODAY
 
@@ -349,6 +350,73 @@ class MealChanges(unittest.TestCase):
             self.undo(removed)
         self.assertFalse(self.rows())
         self.assertFalse(self.remote.records()["records"])
+
+    def test_day_preview_matches_replacement_receipt_and_stale_day_is_rejected(self):
+        row = self.add()
+        before = self.db.total_changes
+        draft = {**RICE, "dishes":[{"name":"米饭","items":[{"foodId":1,"grams":127}]}]}
+        data = {**draft, "editId":row["id"], "revision":row["revision"]}
+        view = meal_preview.for_day(self.store, self.db, 2, data)["dayPreview"]
+        self.assertEqual(view["before"]["known"]["kcal"],174)
+        self.assertEqual(view["after"]["known"]["kcal"],147.32)
+        self.assertEqual(self.db.total_changes,before)
+        with self.assertRaises(changes.StaleMeal):
+            meal_preview.for_day(self.store,self.db,1,data)
+        payload = request(**draft,revision=row["revision"],dayRevision=view["revision"])
+        query = {"requestId":payload["requestId"]}
+        self.assertEqual(changes.check_receipt(self.db,2,query),{"ok":False})
+        saved = self.write("PUT",row["id"],payload)
+        self.assertEqual(changes.check_receipt(self.db,2,query)["revision"],saved["revision"])
+        self.assertEqual(changes.check_receipt(self.db,1,query),{"ok":False})
+        self.assertEqual(view["after"]["known"],self.store.state(self.db,2,TODAY)["summary"]["known"])
+        preview = meal_preview.for_day(self.store,self.db,2,{**draft,"editId":row["id"],
+                                                               "revision":saved["revision"]})["dayPreview"]
+        self.add(name="加餐")
+        with self.assertRaises(changes.StaleMeal):
+            self.edit(saved,dayRevision=preview["revision"])
+        self.assertTrue(self.write("PUT",row["id"],payload)["replayed"])
+        self.remove(saved)
+        self.assertTrue(changes.check_receipt(self.db,2,query)["changed"])
+        self.assertEqual(len(self.rows()),1)
+        for invalid in ("",True,[],{},0,2**99):
+            with self.assertRaises(ValueError):
+                meal_preview.for_day(self.store,self.db,2,{**data,"editId":invalid})
+
+    def test_missing_label_values_partial_dishes_and_measured_zero_are_distinct(self):
+        self.add(dishes=[{"name":"合成标签","items":[]}],labelValues={"kcal":0,"fat":0},labelSource="实测")
+        self.mark(TODAY)
+        daily = journal.energy_days(self.db,2,self.rows(),TODAY,7)
+        self.assertIsNone(daily[-2]["known"]["kcal"])
+        self.assertEqual(daily[-1]["known"],dict(kcal=0,protein=None,carbs=None,fat=0))
+        self.assertFalse(daily[-1]["completeByNutrient"]["protein"])
+        self.assertTrue(daily[-1]["completeByNutrient"]["kcal"])
+        self.assertEqual(coach.weekly(self.store.state(self.db,2,TODAY))["averageKcal"],0)
+        advice=next_meal.recommend(self.db,2,TODAY,self.rows())
+        self.assertEqual(advice["intake"]["amountSources"]["weighed"]["kcal"],0)
+        self.assertIsNone(advice["remaining"]["protein"])
+        self.add(dishes=[PHOTO])
+        state = self.store.state(self.db,2,TODAY)
+        self.assertTrue(state["energyDay"]["estimated"])
+        self.assertEqual(state["energyDay"]["known"],state["summary"]["known"])
+        self.assertFalse(state["energyDay"]["completeByNutrient"]["kcal"])
+        self.assertGreater(state["energyDay"]["known"]["kcal"],0)
+        self.assertIsNone(coach.weekly(state)["averageKcal"])
+        self.assertFalse(next_meal.recommend(self.db,2,TODAY,self.rows())["suggestions"])
+
+    def test_overshoot_is_visible_in_advice_and_all_trends(self):
+        self.add(dishes=[{"name":"合成标签","items":[]}],
+                 labelValues={"kcal":3560.25,"fat":158,"protein":164,"carbs":460},labelSource="估算")
+        self.mark(TODAY)
+        rows=self.rows()
+        advice=next_meal.recommend(self.db,2,TODAY,rows)
+        self.assertEqual(advice["status"],"completed")
+        self.assertLess(advice["remaining"]["kcal"],0)
+        for span in (1,7,28):
+            d=journal.energy_days(self.db,2,rows,TODAY,span)[-1]
+            self.assertEqual(d["remaining"],advice["remaining"])
+            self.assertEqual(d["status"],"above")
+            self.assertEqual(d["known"]["kcal"],3560.25)
+        self.assertEqual(nutrition_totals.balance({"fat":10},{"fat":12})["fat"],-2)
 
     def test_http_conflict_codes_and_confirmation(self):
         handler = partial(Handler, store=self.store, cache_dir=self.folder)

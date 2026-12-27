@@ -1,6 +1,7 @@
 """Read-only estimates using exactly the meal writer's validated food IDs and grams."""
 from .formulas import ingredient_ratio_total, ingredient_weights, meal_totals, number, portion_nutrients
-from .store import FOOD_MAP, clean_meal
+from .store import FOOD_MAP, clean_meal, day
+from . import meal_changes, next_meal, nutrition_totals
 
 
 def _photo_energy_range(raw, portion, ingredients, items):
@@ -48,6 +49,35 @@ def estimate(data):
         dishes.append(result)
     return {"dishes": dishes, "complete": all(d["complete"] for d in dishes),
             "totals": meal_totals(all_items, FOOD_MAP) if all_items else None}
+
+
+def for_day(store, db, uid, data):
+    """Preview a replacement using the same read snapshot as the target and day totals."""
+    result = estimate(data)
+    if "date" not in data:
+        return result
+    selected = day(data["date"])
+    rec = data.get("editId")
+    if "editId" in data:
+        if type(rec) is not int or not 0 < rec <= 2**63 - 1:
+            raise ValueError("请核对要修改的餐食。")
+        current = db.execute("SELECT revision FROM meals JOIN meal_revisions ON meal_id=id "
+                             "WHERE user_id=? AND id=?", (uid, rec)).fetchone()
+        if not current or data.get("revision") != current[0]:
+            raise meal_changes.StaleMeal(meal_changes.STALE)
+    before = store.records(db, uid, "meals", selected, selected)
+    after = [m for m in before if m["id"] != rec]
+    after.append(dict(totals=result["totals"], totalsKnown=result["complete"], items=bool(result["totals"]),
+                      dishes=data["dishes"]))
+    targets, mode, _ = next_meal.planning_targets(db, uid, selected)
+
+    def view(meals):
+        values = nutrition_totals.summarize(meals)
+        return {**values, "remaining": nutrition_totals.balance(targets, values["known"])}
+
+    result["dayPreview"] = dict(date=selected, revision=meal_changes.day_revision(db, uid, selected),
+                                before=view(before), after=view(after), targets=targets, targetMode=mode)
+    return result
 
 
 def photo_draft(data):

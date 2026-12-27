@@ -68,7 +68,13 @@ class Reports(unittest.TestCase):
     def test_year_rollup_uses_calendar_months_and_validates_span(self):
         result=build_report(self.state,"2026-01-01","2026-12-31","year")
         self.assertEqual(len(result["trend"]),12)
-        self.assertEqual(result["trend"][0]["kcal"],422)
+        self.assertIsNone(result["trend"][0]["kcal"])
+        self.assertEqual(result["summary"]["validDays"],0)
+        self.state["completedMealDays"]=["2026-01-05","2026-01-06"]
+        result=build_report(self.state,"2026-01-01","2026-12-31","year")
+        self.assertEqual(result["trend"][0]["kcal"],635)
+        self.assertEqual(result["summary"]["validDays"],1)
+        self.assertEqual(result["trend"][0]["validDays"],1)
         self.assertIsNone(result["trend"][1]["kcal"])
         self.assertEqual(result["summary"]["energyDays"],2)
         with self.assertRaises(ValueError):

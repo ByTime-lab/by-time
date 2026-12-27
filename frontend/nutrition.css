@@ -140,3 +140,76 @@
   .nut-week-dishes>span{font-size:12px;padding:2px 5px;border-radius:4px;color:var(--text);background:var(--bg);overflow-wrap:anywhere}
 }
 @media(max-width:380px){.nut-head-actions .fx-btn svg{display:none}.nut-head h1{font-size:21px}}
+
+/* Keep the selected period, daily targets and the original meal in one reading order. */
+.nut-day-view{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start;min-width:0}
+.nut-page .nut-chart-card>.nut-card-header{margin-bottom:10px}
+.nut-metric-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;justify-content:space-between}
+.nut-metric-row .nut-segments{background:var(--inset)}
+.nut-metric-row .nut-segments button{padding:6px 14px}
+.nut-mean{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.nut-mean b,.nut-chart-top [data-n-readout]{color:var(--text);font-variant-numeric:tabular-nums}
+.nut-chart-card .nut-chart-top{margin:12px 0;flex-wrap:wrap;gap:4px}
+.nut-chart-card .nut-legend{margin-top:10px}
+.nut-chart-card .nut-help{margin:8px 0 0;line-height:1.6}
+.nut-help summary,.nut-dish summary{cursor:pointer}
+.nut-bars button[aria-pressed=true]{border-radius:6px;box-shadow:inset 0 -2px var(--lime)}
+.nut-bars button[data-n-state=zero]::after,.nut-bars button[data-n-state=missing]::after{position:absolute;left:50%;transform:translateX(-50%);bottom:3px;color:var(--muted)}
+.nut-bars button[data-n-state=zero]::after{content:'';width:5px;height:5px;border:1px solid var(--text);border-radius:50%;background:var(--surface)}
+.nut-bars button[data-n-state=missing]::after{content:'?';font-size:12px}
+.nut-bars button[data-n-state=known] .nut-column{min-height:3px}
+.nut-page .nut-x span:first-child{text-align:left}
+.nut-page .nut-x span:last-child{justify-self:end}
+.nut-dish{min-width:0}
+.nut-dish summary{padding:4px 0}
+.nut-dish summary::marker{color:var(--muted);font-size:11px}
+.nut-dish[open]{padding-bottom:8px}
+.nut-source,.nut-dish-stats,.nut-part,.nut-plan-overlap{font-size:12px;font-weight:400;line-height:1.6}
+.nut-dish-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px;padding:8px 9px;border-radius:7px;background:var(--surface);margin:6px 0}
+.nut-dish-stats span{font-variant-numeric:tabular-nums}
+.nut-source{color:var(--muted)}
+.nut-part{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0;border-bottom:1px solid var(--line)}
+.nut-part span:first-child{flex:1;min-width:48px}
+.nut-meal .nut-plan-overlap{display:grid;gap:3px;border-top:1px solid var(--line);padding:7px 0}
+.nut-plan-overlap button{text-align:left}
+.nut-meal>footer{flex-wrap:wrap}
+.nut-day-view{container-type:inline-size}
+@container (min-width:1040px){
+  .nut-day-view>.nut-calendar{grid-column:1;grid-row:1}
+  .nut-day-view>.nut-details{grid-column:2;grid-row:1}
+  .nut-day-view>.nut-calendar,.nut-day-view>.nut-details{width:calc(50cqw - 8px)}
+  .nut-day-view .nut-facts{grid-template-columns:1fr;gap:12px}
+  .nut-day-view .nut-details .nut-records{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .nut-day-view .nut-details .nut-records[aria-label]{grid-template-columns:1fr}
+  .nut-day-view .nut-details .nut-records article:only-child{grid-column:1/-1}
+  .nut-day-view .nut-details .nut-records article:has(.nut-dish[open]){grid-column:1/-1}
+  .nut-day-view .nut-card-header{flex-wrap:wrap}
+}
+@media(max-width:600px){
+  .nut-chart-card .nut-segments button{min-height:32px;padding:4px 8px}
+  .nut-metric-row .nut-segments{display:flex;width:100%}
+  .nut-metric-row .nut-segments button{flex:1;padding:5px 3px}
+  .nut-mean,.nut-chart-card .nut-help{font-size:11px}
+  .nut-chart-card .nut-y{font-size:10px}
+  .nut-chart-card .nut-plot,.nut-chart-card .nut-y{height:108px}
+  .nut-chart-card .nut-card-header{gap:6px;flex-wrap:wrap}
+  .nut-page .nut-card-header h2{font-size:17px}
+  .nut-day-view .nut-dish summary{padding:8px 0}
+  .nut-day-view .nut-meal .nut-text{min-height:38px}
+}
+
+@media(max-width:760px){
+  .nut-page .fx-head.nut-head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;padding-bottom:0}
+  .nut-head>div:first-child{white-space:nowrap}
+  .nut-head .nut-head-actions{display:contents}
+  .nut-head-actions [data-action=next-meal],.nut-head-actions [data-fx=meal]{grid-row:1;grid-column:2;justify-self:end}
+  .nut-head-actions [data-action=next-meal]{margin-right:96px}
+  .nut-head-actions [data-fx=meal]{width:90px}
+  .nut-head .nut-head-actions :is([data-photo-archive],[data-fx=meal-photo-gallery],[data-fx=diet-patterns]){min-height:34px;background:transparent;color:var(--muted);border:0;padding:0 4px;grid-row:2;grid-column:1/-1}
+  .nut-head-actions [data-fx=diet-patterns]{justify-self:start}
+  .nut-head-actions [data-photo-archive]{justify-self:end}
+  .nut-head-actions [data-fx=meal-photo-gallery]{justify-self:center}
+  .nut-head .nut-head-actions button:focus-visible{outline-offset:0}
+  .nut-page .nut-chart-card .nut-legend{gap:5px 8px}
+  .nut-page .nut-chart-card .nut-legend span{gap:4px}
+}

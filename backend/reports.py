@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from .store import day
+from . import nutrition_totals
 from .workout_summary import movements, performed as _performed
 
 
@@ -18,10 +19,10 @@ def _meal(meal):
     names = [d["name"] for d in (meal.get("dishes") or []) if d.get("name")]
     names = names or meal.get("dishNames") or []
     portions = [d.get("portionGrams") for d in meal.get("dishes",[]) if d.get("name")]
-    known = meal.get("totalsKnown", True)
-    value = meal.get("totals", {}).get("kcal", 0)
+    known = nutrition_totals.complete(meal, "kcal")
+    value = nutrition_totals.meal_values(meal).get("kcal")
     return {"name": meal["name"], "dishes": names, "portions": portions,
-            "kcal": value if known or value > 0 else None, "known": known}
+            "kcal": value, "known": known}
 
 
 def _daily_loads(workouts, end):
@@ -83,6 +84,7 @@ def build_report(state, start, end, bucket="day"):
     span = (last-first).days + 1
     if not 1 <= span <= 366:
         raise ValueError("请选择有效的起止日期，单次最多导出三百六十六天。")
+    confirmed = set(state.get("completedMealDays", []))
     if bucket not in ("day", "week", "year"):
         raise ValueError("请选择按日、按周或按年。")
     workouts = state["workouts"]
@@ -110,19 +112,22 @@ def build_report(state, start, end, bucket="day"):
         kcal = sum(m["kcal"] for m in meals if m["kcal"] is not None)
         has_energy = any(m["kcal"] is not None for m in meals)
         partial = any(not m["known"] for m in meals)
+        valid = has_energy and d in confirmed and not partial
         load = sum(w["volume"] or 0 for w in logged)
         days.append({"date": d,"meals": meals,"workouts": workouts_today,
                      "weight": weights.get(d)})
-        totals.update(meals=len(meals), mealDays=int(bool(meals)), energyDays=int(has_energy),
+        totals.update(validDays=int(valid), partialDays=int(bool(meals) and not valid), meals=len(meals), mealDays=int(bool(meals)), energyDays=int(has_energy),
                       incompleteMeals=sum(not m["known"] for m in meals), kcal=kcal,
                       trainingDays=int(bool(logged)),
                       volume=load, sets=sum(w["actualSets"] for w in logged))
         key = d[:7] if bucket == "year" else d
         t = trend.setdefault(key, {"date": key, "energyDays": 0, "partial": False,
                                     "kcal": 0, "trained": False, "volume": 0})
-        t["energyDays"] += has_energy
-        t["partial"] |= partial
-        t["kcal"] += kcal
+        t["validDays"] = t.get("validDays", 0) + int(valid)
+        t["partial"] |= bool(meals) and not valid
+        if valid or bucket != "year":
+            t["energyDays"] += has_energy
+            t["kcal"] += kcal
         t["trained"] |= bool(logged)
         t["volume"] += load
         dish_counts.update(name for m in meals for name in m["dishes"])

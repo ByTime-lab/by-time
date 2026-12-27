@@ -203,7 +203,7 @@ try{
       await app.locator('[data-n-span="'+n+'"]').click();
       assert.equal(await app.locator('[data-n-point]').count(),n);
       const bar=app.locator('[data-n-point="'+date+'"]');
-      assert.match(await bar.getAttribute('aria-label'),new RegExp(String(Math.round(kcal))));
+      assert.ok((await bar.getAttribute('aria-label')).includes(kcal.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 千卡'));
       await bar.click();
       assert.equal(await app.locator('.nut-records article').count(),1);
     }

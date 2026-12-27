@@ -18,12 +18,19 @@
     const url=new URL('/api/'+path.replace(/^\/?api\//,'').replace(/^\//,''),location.origin);
     url.searchParams.set('mode',owner);
     let r;try{r=await fetch(url,{cache:'no-store',...options,headers:{'Content-Type':'application/json',...options.headers}})}catch{throw Error('无法连接本地服务，请检查服务是否已启动。')}
-    const result=await r.json().catch(()=>({}));if(!r.ok)throw Error(result.error||'未能读取或保存记录，请重试。');return result;
+    const result=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(Error(result.error||'未能读取或保存记录，请重试。'),{status:r.status});return result;
   };
   const currentView=()=>state?.profile?.viewMode==='goal'?'goal':'record';
   const context=()=>{
-    const owner=mode;
-    return {state,mode,api:(path,options)=>api(path,options,owner),refresh,navigate,setMode,viewMode:currentView(),toast};
+    const owner=mode,generation=profileGeneration;
+    const isCurrent=()=>owner===mode&&generation===profileGeneration;
+    const request=async(path,options)=>{
+      if(!isCurrent())throw Error('档案已变更，请重新打开。');
+      const data=await api(path,options,owner);
+      if(!isCurrent())throw Error('档案已变更，请重新打开。');
+      return data;
+    };
+    return {state,mode,isCurrent,api:request,refresh,navigate,setMode,viewMode:currentView(),toast};
   };
   let switching=false;
   async function switchView(value){
@@ -35,12 +42,34 @@
     try{await api('profile',{method:'PUT',body:JSON.stringify({viewMode:view})});await refresh();navigate('home');window.scrollTo(0,0)}
     catch(e){toast(e.message)}finally{switching=false;buttons.forEach(b=>b.disabled=false)}
   }
-  async function refresh(){const call=++revision;const next=await api('state');if(call===revision){state=next;render();return next}}
+  let changingProfile=false,profileGeneration=0;
+  async function fetchProfile(owner){
+    const next=await api('state',{},owner);
+    if(next.mode!==owner)throw Error('档案不一致，请重新读取。');
+    return next;
+  }
+  async function refresh(){
+    if(changingProfile)return;
+    const owner=mode,call=++revision,next=await fetchProfile(owner);
+    if(call===revision&&owner===mode){state=next;render();return next}
+  }
   async function setMode(v){
-    const prev=mode,next=v==='personal'?'personal':'demo';
-    if(next!==prev&&document.querySelector('dialog.tp-dialog[open]'))window.ByTimeFeatures?.close();
-    mode=next;
-    try{await refresh();save('bytime-mode',mode)}catch(e){mode=prev;throw e}
+    const target=v==='personal'?'personal':'demo';
+    if(target===mode||changingProfile)return;
+    changingProfile=true;++revision;
+    const main=$('#content');
+    main.inert=true;
+    main.setAttribute('aria-busy','true');
+    try{
+      const next=await fetchProfile(target);
+      window.ByTimeFeatures?.close();
+      window.ByTimeMealEditor?.dismissReceipt?.();
+      ++profileGeneration;mode=target;state=next;
+      save('bytime-mode',mode);toast('');
+      render();
+    }finally{
+      main.inert=false;main.removeAttribute('aria-busy');changingProfile=false;
+    }
   }
   function nav(){const current=route(),links=Object.entries(pages).map(([key,[label,,glyph]])=>'<a class="nav-link" href="#'+key+'"'+(key===current?' aria-current="page"':'')+'>'+icon(glyph,20)+'<span>'+label+'</span></a>').join('');$('#desktop-nav').innerHTML=links;$('#mobile-nav').innerHTML=links;$('#crumb-name').textContent=pages[current][0];document.title=pages[current][1]+' · 步时'}
   function theme(){const light=document.documentElement.dataset.theme==='light',label=light?'切换深色外观':'切换浅色外观',svg=icon(light?'moon':'sun',18);$('.theme-action').innerHTML=svg+label;$('.mobile-theme').innerHTML=svg;$('.mobile-theme').setAttribute('aria-label',label);document.querySelector('meta[name="theme-color"]').content=light?'#f5f6f2':'#111312'}
@@ -76,15 +105,15 @@
     let caption;
     if(!hasMeals)caption='今天还没有饮食记录';
     else if(!hasEstimate)caption='已记菜品，补充食材和分量后可计算能量';
-    else if(partial)caption=summary.missingMacros?.length?'已记热量，部分营养素待补充':'已计入可计算部分，还有食材待补充';
+    else if(partial)caption=summary.completeByNutrient?.kcal?'已记热量，部分营养素待补充':'已计入可计算部分，还有食材待补充';
     else if(target==null)caption=automatic?'补全个人档案后可估算':'尚未设置能量目标';
     else if(automatic)caption='按档案估算，仅作配餐参考';
     else if(difference===0)caption='已达到今日目标';
     else caption=(difference>0?'超出目标':'距目标还差')+' <b>'+n(Math.abs(difference),1)+'</b> 千卡';
     const macros=[['蛋白质','protein'],['碳水','carbs'],['脂肪','fat']].map(([label,key])=>
       '<div><div class="macro-top">'+label+'</div><div class="macro-amount">'+
-      (hasEstimate&&!summary.missingMacros?.includes(key)?n(summary[key],1):'—')+'<small><span class="macro-target"> / '+(s.dailyTargets&&s.dailyTargets[key]==null?'—':n(s.dailyTargets?.[key]??profile[key+'Target'],1))+'</span> 克</small></div><div class="bar"><span style="width:'+
-      part(summary.missingMacros?.includes(key)?0:summary[key],s.dailyTargets?s.dailyTargets[key]:profile[key+'Target'])+'%"></span></div></div>').join('');
+      (summary.known?.[key]!=null?(summary.completeByNutrient?.[key]?'':'已知 ')+n(summary.known[key],1):'—')+'<small><span class="macro-target"> / '+(s.dailyTargets&&s.dailyTargets[key]==null?'—':n(s.dailyTargets?.[key]??profile[key+'Target'],1))+'</span> 克</small></div><div class="bar"><span style="width:'+
+      part(summary.known?.[key]??0,s.dailyTargets?s.dailyTargets[key]:profile[key+'Target'])+'%"></span></div></div>').join('');
     return '<section class="dash-card energy-card entry-card">'+cardHead('flame','能量摄入',entryButton('meal','记饮食'))+
       gauge(value,target,automatic)+'<p class="energy-difference'+(!partial&&difference>0?' above':'')+'">'+caption+
       '</p><div class="macro-grid">'+macros+'</div>'+pendingEnergy(s)+'</section>';

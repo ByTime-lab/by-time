@@ -21,31 +21,36 @@ def history(db,uid):
 
 
 def energy_days(db,uid,meals,end,days):
-    targets=history(db,uid)
-    since=diary_targets.first_exchange(db,uid)
-    modes=list(db.execute("SELECT date,mode FROM diary_target_modes WHERE user_id=? AND date<=? ORDER BY date",(uid,end)))
-    totals=defaultdict(float)
-    meal_dates=set()
-    unknown_dates=set()
-    for m in meals:
-        meal_dates.add(m["date"])
-        if not m.get("totalsKnown",True):
-            unknown_dates.add(m["date"])
-        if m.get("items") or m.get("labelValues") or m.get("totalsKnown",True):
-            totals[m["date"]]+=m["totals"]["kcal"]
-    complete={r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=?",(uid,))}
-    result=[]
+    from . import next_meal, nutrition_totals, meal_changes
+    grouped = defaultdict(list)
+    for meal in meals:
+        grouped[meal["date"]].append(meal)
+    complete = {r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=?", (uid,))}
+    last = date.fromisoformat(end)
+    result = []
     for i in reversed(range(days)):
-        d=(date.fromisoformat(end)-timedelta(days=i)).isoformat()
-        t=next((t["energyTarget"] for t in reversed(targets) if t["date"]<=d
-                and (not since or d<since or t["source"] not in ("初始参考","升级时的目标"))),None)
-        if next((m for day,m in reversed(modes) if day<=d),None)=="自动":
-            t=None
-        low,high=(round(t*.9),round(t*1.1)) if t is not None else (None,None)
-        k=round(totals[d]) if d in totals else None
-        status="empty" if d not in meal_dates else "partial" if d not in complete else "unknown" if t is None or d in unknown_dates else "below" if k<low else "above" if k>high else "within"
-        result.append(dict(date=d,kcal=k,target=t,low=low,high=high,status=status,completed=d in complete,
-                           nutritionComplete=d in meal_dates and d not in unknown_dates))
+        d = (last - timedelta(days=i)).isoformat()
+        data = nutrition_totals.summarize(grouped[d])
+        # An automatic recommendation is not a saved historical target.
+        mode = diary_targets.mode_on(db, uid, d)
+        targets = (dict.fromkeys(nutrition_totals.KEYS) if mode == "自动"
+                   else next_meal.dated_targets(db, uid, d))
+        t = targets["kcal"]
+        low, high = (round(t*.9), round(t*1.1)) if t is not None else (None, None)
+        value = data["known"]["kcal"]
+        if not grouped[d]:
+            status = "empty"
+        elif d not in complete:
+            status = "partial"
+        elif t is None or not data["completeByNutrient"]["kcal"]:
+            status = "unknown"
+        else:
+            status = "below" if value < low else "above" if value > high else "within"
+        result.append(dict(date=d, kcal=round(value) if value is not None else None,
+                           target=t, targets=targets, targetMode=mode, low=low, high=high,
+                           remaining=nutrition_totals.balance(targets, data["known"]),
+                           status=status, completed=d in complete, revision=meal_changes.day_revision(db, uid, d),
+                           nutritionComplete=all(data["completeByNutrient"].values()), **data))
     return result
 
 

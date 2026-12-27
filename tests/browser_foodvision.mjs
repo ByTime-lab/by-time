@@ -89,6 +89,10 @@ try {
     assert.equal(await fieldValue('[data-ingredient="1"] [data-part-food]'),'1171477');
     await fill('dialog '+dishName,'鸡肉盖饭');
     await shot('food-vision-draft');
+    const photoSource='dialog [data-dish-amount-source="0"]';
+    assert.ok(await js('document.querySelector(\'dialog [data-dish-amount-source="0"]\').disabled'));
+    await fill(photoSource,'weighed');
+    assert.equal(await fieldValue(photoSource),'photo','识别后手改份量不得自动扩大同步范围');
     await fill('dialog '+dishName,'小碗鸡肉盖饭');
     await fill('dialog '+quantity,'230');
     await fill('dialog [data-ingredient="0"] [data-part-ratio]','70');
@@ -100,6 +104,7 @@ try {
     const saved=await current();
     const meal=saved.meals.find(m=>m.dishNames.includes('小碗鸡肉盖饭'));
     assert.equal(meal.date,saved.today);
+    assert.equal(meal.dishes[0].amountSource,'photo','照片识别不得退回普通餐');
     assert.equal(meal.dishes[0].portionGrams,230);
     assert.deepEqual(meal.dishes[0].ingredients.map(i=>i.grams),[161,69]);
     assert.deepEqual(meal.dishes[0].ingredients.map(i=>i.foodId),[1168878,1171477]);

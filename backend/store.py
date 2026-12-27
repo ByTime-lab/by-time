@@ -14,7 +14,7 @@ from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingred
 from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal
-from . import mealmedia, meal_changes
+from . import mealmedia, meal_changes, nutrition_totals
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
 from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews
@@ -343,7 +343,7 @@ def clean_meal(data):
             if portion is not None:
                 portion=number(portion,"菜品分量",0.1,10000)
             raw_ingredients = dish.get("ingredients")
-            if raw_ingredients is not None and dish.get("items", []) != []:
+            if raw_ingredients == [] and dish.get("items", []) != []:
                 raise ValueError("请选择按克数或按比例填写食材。")
             reference = dish.get("referenceDishId")
             batch = None
@@ -601,11 +601,12 @@ class Store:
         profile=self.read_profile(db,uid)
         meals,workouts,metrics=[self.records(db,uid,k) for k in ("meals","workouts","metrics")]
         today_work=[w for w in workouts if w["date"]==selected]
-        summary={k:round(sum(m["totals"][k] for m in meals if m["date"]==selected),2) for k in NUTRIENTS}
-        summary["missingMacros"]=[k for k in next_meal.MACROS if any(
-            m["date"]==selected and m.get("labelValues") and k not in m["labelValues"] for m in meals)]
-        summary["mealCount"]=sum(m["date"]==selected for m in meals)
-        summary["nutritionIncomplete"]=any(m["date"]==selected and not m["totalsKnown"] for m in meals)
+        day_meals=[m for m in meals if m["date"]==selected]
+        summary=nutrition_totals.summarize(day_meals)
+        summary.update({k:v if v is not None else 0 for k,v in summary["known"].items()})
+        summary["fiber"]=round(sum(m["totals"]["fiber"] for m in day_meals),2)
+        summary["missingMacros"]=[k for k in next_meal.MACROS if day_meals and not summary["completeByNutrient"][k]]
+        summary["nutritionIncomplete"]=bool(summary["unknownMeals"])
         start=(date.fromisoformat(selected)-timedelta(days=29)).isoformat()
         weights=[m["weight"] for m in metrics if start<=m["date"]<=selected and m["weight"] is not None]
         summary.update(done=sum(w["done"] for w in today_work),total=len(today_work),
@@ -616,6 +617,7 @@ class Store:
                     pendingReviews=diary_reviews.pending_counts(db,uid,selected) if uid!=1 else None,
                     profile=profile,mealPatterns=[{"id":v["id"],"title":v["title"]} for v in diet_patterns.library()["patterns"]
                                                   if v["recommendation_mode"]=="meal_filter"],foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=self.exercises(db,uid),meals=meals,workouts=workouts,metrics=metrics,
+                    completedMealDays=[r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=? ORDER BY date",(uid,))],
                     goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],
                     plannedMeals=meal_plans.display(db,uid,meals),
                     liftTests=[{k:r[k] for k in ("date","metric","value")} for r in performance.records(db,uid,date.today().isoformat())

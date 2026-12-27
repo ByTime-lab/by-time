@@ -20,6 +20,8 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   await click('[data-action="next-meal"]');
   await wait(() => js('document.querySelectorAll("dialog [data-nm-use]").length > 0'), '未显示下一餐');
   assert.match(await js('document.querySelector(".nm-alert")?.innerText'),/待补全/);
+  assert.match(await js('document.querySelector("[data-nm-suggestions]")?.innerText'),/仅按已知小计/);
+  assert.equal(await js('document.querySelector("[data-nm-complete]")?.innerText'),'补全这餐');
   await click('dialog .nm-breakdown summary');
   assert.match(await js('document.querySelector(".nm-breakdown")?.innerText'),/称重分量.*整菜配方估算/s);
   assert.equal((await api('meals')).items.length,1);

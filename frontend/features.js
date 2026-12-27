@@ -78,7 +78,15 @@
   function submit(m,ctx,form,action){
     form.noValidate=true;
     form.onsubmit=async e=>{e.preventDefault();m.error("");if(!valid(form,m.error))return;const b=qs(form,'button[type=submit]');if(b.disabled)return;b.disabled=true;
-      try{const message=await action(formVals(form));m.finish();try{await ctx.refresh();ctx.toast?.(message||"记录已保存")}catch{notice("记录已保存，但页面未能刷新。请重新打开页面查看。")}}catch(err){m.error(err.message)}finally{b.disabled=false}
+      try{
+        const result=await action(formVals(form));
+        m.finish();
+        try{
+          await ctx.refresh();
+          if(result?.saved)window.ByTimeMealEditor.receipt(ctx,result.saved,result.date,result.message);
+          else ctx.toast?.(result||"记录已保存");
+        }catch{notice("记录已保存，但页面未能刷新。请重新打开页面查看。")}
+      }catch(err){m.error(err.message)}finally{b.disabled=false}
     };
   }
   const reqNum=(l,n,v,min,max,step=1,required=true)=>field(l,n,v,{type:"number",min,max,step,required});
@@ -167,11 +175,25 @@
     const m=layer("操作提示","当前状态",'<p class="fx-copy">'+esc(message)+'</p>'+button("知道了","okay","primary"));qs(m.body,"button").onclick=m.finish;
   }
   function removeRecord(ctx,resource,id,label){
-    const m=layer("删除"+label,"记录管理",'<p class="fx-copy">删除后无法恢复，这条记录的统计也会随之更新。</p><div class="fx-form-foot">'+button("保留记录","keep")+button("确认删除","remove","danger")+'</div>');
-    qs(m.body,'[data-fx=keep]').onclick=m.finish;const b=qs(m.body,'[data-fx=remove]');
-    b.onclick=async()=>{b.disabled=true;try{await api(ctx,resource+"/"+id,"DELETE");m.finish();await ctx.refresh();ctx.toast?.("记录已删除")}catch(e){if(m.dialog.isConnected)m.error(e.message);else notice("记录已删除，请刷新页面查看。");b.disabled=false}};
+    const meal=resource==="meals"&&ctx.state.meals.find(x=>x.id===id);
+    if(resource==="meals"&&!meal)return;
+    const send=meal&&window.ByTimeMealEditor.mealRequest(ctx);
+    const message=meal?"将移除这餐的摄入，已保存的照片保留在本机。":"删除后无法恢复，这条记录的统计也会随之更新。";
+    const m=layer("删除"+label,"记录管理",'<p class="fx-copy">'+message+'</p><div class="fx-form-foot">'+button("保留记录","keep")+button("确认删除","remove","danger")+'</div>');
+    qs(m.body,'[data-fx=keep]').onclick=m.finish;
+    const b=qs(m.body,'[data-fx=remove]');
+    b.onclick=async()=>{
+      b.disabled=true;
+      try{
+        const saved=meal?await send("meals/"+id,"DELETE",{revision:meal.revision}):await api(ctx,resource+"/"+id,"DELETE");
+        m.finish();await ctx.refresh();
+        if(meal)window.ByTimeMealEditor.receipt(ctx,saved,meal.date,"已删除"+meal.name);
+        else ctx.toast?.("记录已删除");
+      }catch(e){if(m.dialog.isConnected)m.error(e.message);else notice("记录已删除，请刷新页面查看。");b.disabled=false}
+    };
   }
   function labelDialog(ctx,entry){
+    const send=window.ByTimeMealEditor.mealRequest(ctx);
     const fields=[["热量（千卡）","kcal",30000],["蛋白质（克）","protein",2000],["碳水（克）","carbs",5000],
       ["脂肪（克）","fat",2000],["膳食纤维（克）","fiber",1000]];
     const dish=entry.dishes[0];
@@ -180,13 +202,16 @@
       field("菜品","name",dish.name,{required:true})+field("来源","source",entry.labelSource,{choices:["标签","估算","实测","照片估算"]})+
       fields.map(([title,k,max])=>reqNum(title,k,entry.labelValues[k]??"",0,max,.01,k==="kcal")).join("")+
       '</div><p class="fx-note">填写实际吃下这一份的数值。未知项留空。</p>'+saveButton("保存餐食")+'</form>');
+    if(entry.labelSource==="照片估算")qs(m.body,"[name=source]").disabled=true;
     submit(m,ctx,qs(m.body,"form"),async v=>{
       const labelValues=Object.fromEntries(fields.filter(([,k])=>v[k]!=="").map(([,k])=>[k,Number(v[k])]));
-      await api(ctx,"meals/"+entry.id,"PUT",{date:v.date,name:v.slot,labelValues,labelSource:v.source,
-        dishes:[{name:v.name,items:[],portionGrams:dish.portionGrams}]});
+      const saved=await send("meals/"+entry.id,"PUT",{revision:entry.revision,date:v.date,name:v.slot,labelValues,labelSource:entry.labelSource==="照片估算"?entry.labelSource:v.source,
+        dishes:[{name:v.name,items:[],...(dish.portionGrams==null?{}:{portionGrams:dish.portionGrams})}]});
+      return {saved,date:v.date,message:v.slot+"已更新"};
     });
   }
-  function mealDialog(ctx,mode="manual",existing=null,suggestion=null){
+  function mealDialog(ctx,mode="manual",existing=null,suggestion=null,portion=null){
+    const send=window.ByTimeMealEditor.mealRequest(ctx);
     if(existing?.labelValues)return labelDialog(ctx,existing);
     const {foods}=ctx.state;
     const slots=["早餐","午餐","晚餐","加餐","早午餐"];
@@ -199,7 +224,7 @@
       items:Array.isArray(d.ingredients)||d.referenceDishId?[]:(d.batch?.items||d.items).map(i=>({...i})),
       yieldGrams:d.batch?.yieldGrams??null,
       ingredients:Array.isArray(d.ingredients)?d.ingredients.map(i=>({...i})):null,
-      amountSource:d.amountSource??"",weightBasis:d.weightBasis
+      amountSource:d.amountSource??"",weightBasis:d.weightBasis,photoOrigin:d.amountSource==="photo"
     })):
       [{name:legacyName,items:(existing?.items||[]).map(i=>({...i}))}];
     const foodById=new Map(foods.map(f=>[Number(f.id),f]));
@@ -269,7 +294,7 @@
     }
     function inputFor(dish,preview=false){
       const standard=dishReference(dish);
-      const base={name:dish.name.trim()||(preview?"待填菜名":""),portionGrams:dish.portionGrams??null,amountSource:dish.amountSource||null};
+      const base={name:dish.name.trim()||(preview?"待填菜名":""),portionGrams:dish.portionGrams??null,amountSource:dish.photoOrigin?"photo":dish.amountSource||null};
       if(dish.amountSource==="photo"&&dish.weightBasis)base.weightBasis=dish.weightBasis;
       if(preview&&dish.estimate?.grams===dish.portionGrams&&dish.estimate?.min!=null&&dish.amountSource==="photo"){
         base.photoRange={minGrams:dish.estimate.min,maxGrams:dish.estimate.max};
@@ -317,8 +342,10 @@
       });
     }
     const refreshPreview=window.ByTimeMealEditor.nutritionPreview(form,ctx,()=>({
+      date:form.elements.date.value,...(existing?{editId:existing.id,revision:existing.revision}:{}),
       dishes:dishes.map(dish=>inputFor(dish,true))
     }),previewReady);
+    form.elements.date.addEventListener("change",refreshPreview);
     function totalRatio(dish){
       return Math.round(dish.ingredients.reduce((sum,i)=>sum+Number(i.ratio||0),0)*100)/100;
     }
@@ -349,7 +376,7 @@
         return '<div class="dish-form-entry"><div class="dish-form-row"><label class="fx-field"><span>'+(!i?"菜品名称":"另加菜品")+'</span><input data-dish-name="'+i+'" aria-describedby="dish-energy-'+i+'" required maxlength="60" placeholder="例如 红烧牛肉" value="'+esc(d.name)+'"></label>'+
           '<label class="fx-field dish-portion"><span>分量（克）</span><input type="number" inputmode="decimal" min=".1" max="10000" step=".01" placeholder="选填" data-dish-portion="'+i+'" value="'+esc(d.portionGrams??"")+'"></label>'+
           (dishes.length>1?'<button type="button" class="fx-iconbtn" data-remove-dish="'+i+'" aria-label="删除这道菜">'+ico("close")+'</button>':"")+
-          '</div><div class="dish-source-row"><label class="fx-field"><span>分量来源</span><select data-dish-amount-source="'+i+'">'+
+          '</div><div class="dish-source-row"><label class="fx-field"><span>分量来源</span><select data-dish-amount-source="'+i+'"'+(d.photoOrigin?' disabled title="保留照片来源，仅同步经授权的估算结果"':'')+'>'+
           Object.entries(amountLabels).map(([key,label])=>'<option value="'+key+'"'+(key===(d.amountSource??"")?' selected':'')+'>'+label+'</option>').join("")+
           '</select></label>'+(dishes.length>1?'<button type="button" class="dish-edit-link" data-edit-parts="'+i+'">核对食材</button>':'')+'</div><div data-dish-similar="'+i+'"></div>'+(d.weightBasis&&d.amountSource==="photo"?'<small class="fx-note" data-photo-basis>重量依据 · '+esc(window.ByTimeFoodReview.basis[d.weightBasis])+'</small>':'')+(range?'<small class="fx-note">'+range+'</small>':"")+
           '<p class="dish-energy-status" id="dish-energy-'+i+'" data-dish-energy-status="'+i+'" role="status"></p>'+
@@ -534,6 +561,7 @@
     list.onchange=e=>{
       if(e.target.matches("[data-dish-amount-source]")){
         const current=dishes[Number(e.target.dataset.dishAmountSource)];
+        if(current.photoOrigin){e.target.value="photo";return}
         current.amountSource=e.target.value;
         if(current.amountSource!=="photo"){
           delete current.weightBasis;
@@ -595,11 +623,11 @@
         dish.items[Number(e.target.dataset.grams)].grams=e.target.value;
         if(dish.linked&&dish.items.length===1){
           dish.portionGrams=e.target.value===""?null:Number(e.target.value);
-        if(["recipe","portion"].includes(dish.weightBasis)){
-          dish.weightBasis="estimate";
-          const basis=e.target.closest(".dish-form-entry").querySelector("[data-photo-basis]");
-          if(basis)basis.textContent="重量依据 · 自行估算";
-        }
+          if(["recipe","portion"].includes(dish.weightBasis)){
+            dish.weightBasis="estimate";
+            const basis=list.children[active]?.querySelector("[data-photo-basis]");
+            if(basis)basis.textContent="重量依据 · 自行估算";
+          }
           qs(list,'[data-dish-portion="'+active+'"]').value=e.target.value;
         }
         totals();
@@ -687,7 +715,7 @@
               return;
             }
             for(const row of rows)addItem(row.items[0].foodId,row.items[0].grams,dish);
-            if(rows.some(row=>row.amountSource==="estimate"))dish.amountSource="estimate";
+            if(!dish.photoOrigin&&rows.some(row=>row.amountSource==="estimate"))dish.amountSource="estimate";
             if(!dish.name.trim()&&rows.length===1) dish.name=rows[0].name;
             drawDishes();
             qs(method,"textarea").value="";
@@ -759,10 +787,10 @@
     if(window.ByTimeMealPhotos){
       const acceptSuggestions=recognized=>{
         const suggestions=recognized.map(row=>row.local?{
-          ...row,linked:!row.yieldGrams&&row.items.length===1
+          ...row,linked:!row.yieldGrams&&row.items.length===1,photoOrigin:true,amountSource:"photo"
         }:({
           name:row.name,portionGrams:row.grams,items:[],ingredients:row.ingredients?.length?row.ingredients.map(i=>({...i})):null,
-          estimate:{grams:row.grams,min:row.minGrams,max:row.maxGrams,allergens:row.allergen_info?.possible||[]},amountSource:"photo"
+          estimate:{grams:row.grams,min:row.minGrams,max:row.maxGrams,allergens:row.allergen_info?.possible||[]},photoOrigin:true,amountSource:"photo"
         }));
         appendDraft(suggestions);
         const photoDetails=qs(photoHost,"details");
@@ -794,19 +822,36 @@
       }
       if(attachment)await attachment.ready();
       const body={name:v.name,date:v.date,dishes:dishes.map(d=>inputFor(d))};
-      const checked=await api(ctx,"meals/preview","POST",body);
+      const replay=await send.recover();
+      if(replay)return {saved:replay,date:existing?.date||v.date,message:"已核对上次保存结果。"};
+      const checked=await api(ctx,"meals/preview","POST",{...body,...(existing?{editId:existing.id,revision:existing.revision}:{})});
       if(!m.dialog.isConnected)return;
       if(JSON.stringify(body)!==JSON.stringify({name:form.elements.name.value,date:form.elements.date.value,dishes:dishes.map(d=>inputFor(d))})){
         throw Error("分量已变更，请重新确认。");
       }
-      await api(ctx,existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",body);
-      if(attachment){
+      if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
+      const saved=await send(existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",{
+        ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision
+      });
+      const result={saved,date:v.date,message:v.name+(existing?"已更新":"已记入")};
+      if(attachment&&!saved.replayed){
         try{await attachment.save(v.date)}catch(e){
-          return "餐食已保存，照片保存失败。可从饮食日历重新添加照片。";
+          return {...result,message:"餐食已保存，照片保存失败。可从饮食日历重新添加照片。"};
         }
       }
-      if(!checked.complete)return "餐食已保存，待补的热量暂未计入当天摄入。";
+      if(!checked.complete)result.message="餐食已保存，待补的热量暂未计入当天摄入。";
+      return result;
     });
+    if(portion&&dishes[portion.dish]){
+      active=portion.dish;
+      drawOptions();showActive();
+      requestAnimationFrame(()=>{
+        const d=dishes[active];
+        const target=d.items.length&&!d.yieldGrams&&!isRatio(d)&&!d.referenceDishId
+          ?items.querySelectorAll("[data-grams]")[portion.item||0]:qs(list,'[data-dish-portion="'+active+'"]');
+        if(target){target.focus();target.select();target.scrollIntoView({block:"center"});}
+      });
+    }
   }
   function metricDialog(ctx,entry=null){
     const data=[["体重（公斤）","weight",20,450,.1],["睡眠（小时）","sleep",0,24,.1],["睡眠质量（一级至十级）","sleepQuality",1,10,1],["疲劳程度（一级至十级）","fatigue",1,10,1],["体脂率（百分比）","bodyFat",1,75,.1],["腰围（厘米）","waist",30,300,.1],["肌肉酸痛（一级至十级）","soreness",1,10,1],["训练意愿（一级至十级）","motivation",1,10,1],["静息心率（每分钟次数）","pulse",20,240,1],
@@ -849,7 +894,7 @@
   async function weeklyDialog(ctx){
     const m=layer("近七天周报","训练与营养回顾",'<p class="fx-note" role="status">正在汇总当前档案…</p>');
     try{const w=await api(ctx,"weekly");if(!m.dialog.isConnected)return;
-      const facts=[["饮食记录",fmt(w.foodDays)+" 天"],["有记录日的平均能量",w.averageKcal==null?"暂无记录":fmt(w.averageKcal)+" 千卡"],["训练完成",fmt(w.done)+" ／ "+fmt(w.planned)+" 项"],["累计训练量",fmt(w.volume,1)+" 公斤"],["身体记录",fmt(w.metricDays)+" 天"]];
+      const facts=[["饮食记录",fmt(w.foodDays)+" 天"],["日均能量 · "+fmt(w.validDays)+" 天",w.averageKcal==null?"暂无记完的日期":fmt(w.averageKcal)+" 千卡"],["训练完成",fmt(w.done)+" ／ "+fmt(w.planned)+" 项"],["累计训练量",fmt(w.volume,1)+" 公斤"],["身体记录",fmt(w.metricDays)+" 天"]];
       m.body.innerHTML='<p class="fx-copy">'+esc(dateText(w.start))+' 至 '+esc(dateText(w.end))+'</p><div class="fx-facts">'+facts.map(([k,v])=>'<div><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join("")+'</div><p class="fx-note">'+esc(w.message)+'</p>';
     }catch(e){m.body.textContent="无法读取本周报告。";m.error(e.message)}
   }
@@ -862,6 +907,7 @@
       case "meal":case "nutrition":mealDialog(ctx);break;case "photo":mealDialog(ctx,"photo");break;
       case "recipe":mealDialog(ctx,"recipe");break;
       case "suggested-meal":mealDialog(ctx,"manual",null,id);break;
+      case "meal-portion":{const meal=s.meals.find(m=>m.id===id.meal);if(meal)mealDialog(ctx,"manual",meal,null,id);break}
       case "edit-meal":{const meal=s.meals.find(m=>m.id===id);if(meal)mealDialog(ctx,"manual",meal);break}
       case "metrics":case "metric":metricDialog(ctx);break;case "edit-metric":metricDialog(ctx,s.metrics.find(m=>m.id===id));break;
       case "weekly":weeklyDialog(ctx);break;case "profile":profileDialog(ctx);break;case "coach":coachDialog(ctx);break;case "motion":case "video":window.ByTimeSquat?.open(ctx);break;

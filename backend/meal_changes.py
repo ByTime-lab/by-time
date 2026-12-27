@@ -56,6 +56,14 @@ for _table in ("meals", "meal_days", "planned_meals", "meal_dishes", "meal_items
         SCHEMA += f"CREATE TRIGGER IF NOT EXISTS meal_rev_{_table}_{_op} AFTER {_op} ON {_table} BEGIN {_body} END;"
 
 
+def snapshot(db, uid):
+    """A late chart cannot authorize a completion for another window's meals."""
+    revision = db.execute("SELECT date,revision FROM meal_day_revisions WHERE user_id=? ORDER BY date", (uid,))
+    entries = db.execute("SELECT m.id,v.revision FROM meals m JOIN meal_revisions v ON v.meal_id=m.id "
+                         "WHERE m.user_id=? ORDER BY m.id", (uid,))
+    return digest([uid, [list(r) for r in revision], [list(r) for r in entries]])
+
+
 def day_revision(db, uid, day):
     epoch = db.execute("SELECT revision FROM meal_day_revisions WHERE user_id=? AND date=?", (uid, day)).fetchone()
     rows = db.execute("""SELECT revision FROM meals JOIN meal_revisions ON meal_id=id
@@ -94,7 +102,7 @@ def _identity(db, uid, rec):
 
 def _pending(db, uid, day):
     return db.execute("""SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?
-        UNION ALL SELECT 1 FROM diary_decision WHERE user_id=? AND day=?""", (uid, day, uid, day)).fetchone()
+        UNION ALL SELECT 1 FROM diary_decision WHERE user_id=? AND day=? AND state='queued'""", (uid, day, uid, day)).fetchone()
 
 
 def check_move(db, uid, rec, first, last):
@@ -218,8 +226,26 @@ def _check_payload(body, method):
     check_rows(dishes, {"name", "portionGrams", "amountSource", "weightBasis", "referenceDishId",
                         "ingredients", "items", "yieldGrams"})
     for dish in dishes:
+        if "ingredients" in dish and dish.get("items", []) != []:
+            raise ValueError("请选择按比例或按克数填写食材。")
         check_rows(dish.get("items", []), items)
         check_rows(dish.get("ingredients", []), {"name", "foodId", "ratio"})
+
+
+def _replay(db, uid, receipt):
+    current = _meal(db, uid, receipt["meal_id"])
+    if (current["revision"] if current else None) != receipt["revision"]:
+        return dict(ok=True, replayed=True, changed=True)
+    return dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
+
+
+def check_receipt(db, uid, data):
+    key = data.get("requestId")
+    if set(data) != {"requestId"} or not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
+        raise ValueError("请核对保存标识。")
+    receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
+                         (uid, digest([uid, key]))).fetchone()
+    return _replay(db, uid, receipt) if receipt else {"ok": False}
 
 
 def change(store, db, uid, method, rec, data):
@@ -255,10 +281,7 @@ def change(store, db, uid, method, rec, data):
     if receipt:
         if receipt["signature"] != signature:
             raise StaleMeal("这次操作已处理，内容发生了变化，请刷新后核对。")
-        current = _meal(db, uid, receipt["meal_id"])
-        if (current["revision"] if current else None) != receipt["revision"]:
-            return dict(ok=True, replayed=True, changed=True)
-        return dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
+        return _replay(db, uid, receipt)
     undo = None
     if method == "UNDO":
         result = _undo(store, db, uid, body)
@@ -272,6 +295,10 @@ def change(store, db, uid, method, rec, data):
             if len(days) > 1:
                 check_move(db, uid, rec, first, next(iter(days - {first})))
             undo = _before(store, db, uid, rec, first, days, request_hash, method == "DELETE")
+        if "dayRevision" in body and method != "DELETE":
+            target = day(body.get("date"))
+            if body.pop("dayRevision") != day_revision(db, uid, target):
+                raise StaleMeal(CHANGED)
         _check_payload(body, method)
         result = store.write(db, uid, "meals", method, rec, body)
         if undo:

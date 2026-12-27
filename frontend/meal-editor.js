@@ -89,8 +89,120 @@
     return ()=>Boolean(input.value.trim());
   }
 
+  // Request IDs and undo payloads live only in this dialog/session, never in web storage.
+  let dismiss = null;
+  function dismissReceipt(){ dismiss?.(); }
+
+  function mealRequest(ctx){
+    const requestId=crypto.randomUUID();
+    let uncertain=false, first=null;
+    const send=async (path,method,body)=>{
+      if(ctx.isCurrent?.()===false)throw Error('档案已切换，请重新打开。');
+      const post=(url,data,verb='POST')=>ctx.api(url,{method:verb,body:JSON.stringify(data)});
+      const check=async()=>{
+        const r=await post('meals/receipt',{requestId});
+        if(typeof r.ok!=='boolean')throw Error('暂时无法核对保存结果，请稍后重试。');
+        return r;
+      };
+      if(uncertain){
+        const last=await check();
+        if(last.ok)return last;
+        if(first!==JSON.stringify([path,method,body]))throw Error('未查到上次结果，当前内容已有变化。请关闭并核对当天记录。');
+      }
+      const payload={...body,requestId};
+      first=JSON.stringify([path,method,body]);
+      try{
+        const result=await post(path,payload,method);
+        if(result.ok!==true)throw Error('保存结果待核对。');
+        return result;
+      }catch(error){
+        if(error.status>=400&&error.status<500&&!uncertain)throw error;
+        uncertain=true;
+        const last=await check().catch(()=>null);
+        if(last?.ok)return last;
+        throw Error(last?'尚未查到结果，请保持内容不变再试。':'保存结果待核对，请恢复连接后重试。');
+      }
+    };
+    send.recover=async()=>{
+      if(!uncertain)return null;
+      const found=await ctx.api('meals/receipt',{method:'POST',body:JSON.stringify({requestId})});
+      if(typeof found.ok!=='boolean')throw Error('保存结果待核对，请恢复连接后重试。');
+      return found.ok ? found : null;
+    };
+    return send;
+  }
+
+  function receipt(ctx,saved,date,message){
+    dismissReceipt();
+    if(ctx.isCurrent?.()===false)return;
+    const card=el('aside',null,'meal-receipt'), note=el('span');
+    card.setAttribute('aria-label','餐食操作');
+    note.setAttribute('role','status');card.append(note);
+    let busy=false,timer;
+    const close=()=>{clearTimeout(timer);card.remove();if(dismiss===close)dismiss=null;};
+    dismiss=close;
+    const control=(title,key,onClick)=>{
+      const btn=el('button',title);btn.type='button';btn.dataset.receipt=key;btn.onclick=onClick;
+      card.append(btn);return btn;
+    };
+    control('查看当天','view',()=>{
+      if(ctx.isCurrent?.()===false)return close();
+      window.ByTimeNutrition.selectDate(ctx,date);
+      ctx.navigate('nutrition');
+      requestAnimationFrame(()=>document.querySelector('.nut-details')?.scrollIntoView({block:'start'}));
+    });
+    const undo=saved.undo;
+    if(undo){
+      const send=mealRequest(ctx);
+      const revert=control('撤销','undo',async()=>{
+        if(busy||ctx.isCurrent?.()===false)return;
+        busy=true;revert.disabled=true;
+        try{
+          const result=await send('meals/undo','POST',{confirm:true,undo});
+          if(!card.isConnected)return;
+          revert.remove();
+          date=undo.meal.date;
+          note.textContent=result.changed?'已处理，记录又有更新，请核对。':'已撤销';
+          await ctx.refresh().catch(()=>{note.textContent='已撤销，请刷新查看。';});
+          clearTimeout(timer);timer=setTimeout(close,6000);
+        }catch(error){note.textContent=error.message;revert.disabled=false;}
+        finally{busy=false;}
+      });
+    }
+    control('×','close',close).setAttribute('aria-label','关闭操作提示');
+    document.body.append(card);
+    note.textContent=saved.changed?'上次已处理，记录又有变化。':saved.replayed?'已核对上次保存结果。':message;
+    timer=setTimeout(close,undo?300000:8500);
+  }
+
+  function dayBalance(result,container){
+    container.replaceChildren();
+    const day=result.dayPreview;
+    if(!day)return;
+    const {before,after}=day;
+    const amount=v=>v==null?'—':fmt(v,2);
+    function remaining(key){
+      const v=after.remaining[key];
+      if(!after.completeByNutrient[key])return '待补';
+      if(v==null)return '无目标';
+      return (v<0?'超出 ':'余 ')+amount(Math.abs(v));
+    }
+    const row=el('summary');
+    row.textContent=(after.unknownMeals?'已知小计 ':'全天 ')+amount(before.known.kcal)+' → '+
+      amount(after.known.kcal)+' 千卡 · '+remaining('kcal')+(after.remaining.kcal!=null&&after.completeByNutrient.kcal?' 千卡':'');
+    container.append(row);
+    for(const [key,title] of [['protein','蛋白质'],['carbs','碳水'],['fat','脂肪']]){
+      const v=remaining(key);
+      container.append(el('div',title+' '+amount(before.known[key])+' → '+amount(after.known[key])+
+        ' 克 · '+v+(/[0-9]/.test(v)?' 克':'')));
+    }
+    if(day.targetMode==='自动')container.append(el('div','余量按估算目标计算'));
+  }
+
   function nutritionPreview(form, ctx, current, reflect){
     const summary=form.querySelector('[data-summary]'), macros=form.querySelector('[data-meal-macros]');
+    const balance=el('details',null,'meal-day-preview');
+    macros.after(balance);
     let timer,controller,version=0;
     function cancel(){
       clearTimeout(timer); version++;
@@ -108,11 +220,13 @@
           macros.append(node);
         }
       }
+      dayBalance(result,balance);
       reflect(result);
     }
     return ()=>{
       cancel();
       const revision=version, data=current();
+      balance.replaceChildren();
       macros.replaceChildren();
       summary.textContent='热量待估算';
       if(!data.dishes.some(d=>d.items?.length||d.ingredients?.length||d.referenceDishId||d.yieldGrams!=null))return;
@@ -212,5 +326,5 @@
     };
   }
 
-  window.ByTimeMealEditor=Object.freeze({textEntry,nutritionPreview,canteenEntry});
+  window.ByTimeMealEditor=Object.freeze({textEntry,nutritionPreview,canteenEntry,mealRequest,receipt,dismissReceipt});
 })();

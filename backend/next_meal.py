@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from unicodedata import category, normalize
 
-from . import diet_patterns, meal_micronutrients, diary_targets
+from . import diet_patterns, meal_micronutrients, diary_targets, nutrition_totals
 from .allergens import ALLERGENS
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
@@ -278,6 +278,7 @@ def _intake(meals, selected):
     # Round each complete meal once, just like the dashboard and the private diary.
     day_totals = dict.fromkeys(NUTRIENTS, 0.0)
     unknown = {source:set() for source in amounts}
+    used = set()
     for meal in meals:
         if meal["date"] != selected:
             continue
@@ -291,7 +292,9 @@ def _intake(meals, selected):
                 continue
             fallback = "recipe" if dish.get("referenceDishId") else "estimate" if dish.get("ingredients") else "reference"
             source = dish.get("amountSource") or fallback
-            bucket = amounts.get(source, amounts["reference"])
+            source = source if source in amounts else "reference"
+            used.add(source)
+            bucket = amounts[source]
             if dish.get("labelValues"):
                 unknown[source].update(k for k in MACROS if k not in dish["labelValues"])
             values = dish["totals"]
@@ -305,7 +308,8 @@ def _intake(meals, selected):
         "totals": {k: None if any(k in missing for missing in unknown.values()) else round(day_totals[k], 2)
                    for k in NUTRIENTS},
         "amountSources": {name: {k: None if k in unknown[name] else round(v, 2) for k, v in bucket.items()}
-                          for name, bucket in amounts.items() if any(bucket.values())},
+                          for name, bucket in amounts.items() if name in used},
+        **nutrition_totals.summarize(m for m in meals if m["date"] == selected),
     }
 
 
@@ -422,8 +426,12 @@ def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
     prefs = preferences(db, uid)
     targets, mode, reason = planning_targets(db, uid, selected)
     intake = _intake(meals, selected)
-    remaining = {k: None if target is None or intake["totals"][k] is None else round(max(0, target - intake["totals"][k]), 2)
-                 for k, target in targets.items()}
+    remaining = nutrition_totals.balance(targets, intake["totals"])
+    # Unknown intake must not appear to leave a full daily allowance.
+    if intake["mealCount"]:
+        for key, value in intake["known"].items():
+            if value is None:
+                remaining[key] = None
     slots = {meal["name"] for meal in meals if meal["date"] == selected}
     meal_name = ("加餐" if "晚餐" in slots else "晚餐" if {"午餐", "中餐", "早午餐"} & slots
                  else "午餐" if {"早餐", "早饭"} & slots else "早餐")
@@ -436,17 +444,18 @@ def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
         status = "completed"
     elif any(value is None for value in targets.values()):
         status = "target_missing"
-    elif intake["pending"] and (not intake["recorded"] or any(
-            m.get("labelValues") and not m["totalsKnown"] for m in meals if m["date"]==selected)):
+    elif any(v is None for v in remaining.values()) or (intake["pending"] and not intake["recorded"]):
         status = "intake_missing"
-    elif remaining["kcal"] <= 0 or not any(remaining[k] for k in MACROS):
+    elif remaining["kcal"] <= 0 or not any(remaining[k] > 0 for k in MACROS):
         status = "target_reached"
     else:
         recipe_filter = pattern if pattern and pattern["recommendation_mode"] == "meal_filter" else None
-        suggestions = _suggestions(prefs, targets, remaining, recipe_filter, meal_name)
+        suggestions = _suggestions(prefs, targets, {k: max(0, v) for k, v in remaining.items()}, recipe_filter, meal_name)
         if not suggestions:
             status = "no_match"
     return dict(date=selected, targets=targets, targetMode=mode, targetReason=reason, intake=intake, remaining=remaining,
+                provisional=bool(intake["pending"] and suggestions),
+                incompleteIds=[m["id"] for m in meals if m["date"]==selected and "id" in m and not m.get("totalsKnown",True)],
                 targetShares=_share_percentages(_macro_shares(targets)),
                 preferences=prefs, allergenOptions=ALLERGENS, equipmentOptions=EQUIPMENT, suggestions=suggestions,
                 status=status, mealName=meal_name, selected_pattern=None if pattern is None else {

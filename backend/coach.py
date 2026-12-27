@@ -69,8 +69,10 @@ def weekly(state):
     workouts=[w for w in state["workouts"] if first<=w["date"]<=last]
     metrics=[m for m in state["metrics"] if first<=m["date"]<=last]
     all_days={m["date"] for m in meals}
-    complete=all_days-{m["date"] for m in meals if not m.get("totalsKnown",True)}
+    from . import nutrition_totals
+    complete=all_days.intersection(state.get("completedMealDays", []))
+    complete.difference_update(m["date"] for m in meals if not nutrition_totals.complete(m, "kcal"))
     kcal=sum(m["totals"]["kcal"] for m in meals if m["date"] in complete)
-    return dict(start=first,end=last,foodDays=len(all_days),averageKcal=round(kcal/len(complete)) if complete else None,
+    return dict(start=first,end=last,foodDays=len(all_days),validDays=len(complete),averageKcal=round(kcal/len(complete)) if complete else None,
                 planned=len(workouts),done=sum(w["done"] for w in workouts),volume=round(sum(w["volume"] for w in workouts),1),
-                metricDays=len(metrics),message="能量均值取自已有餐食且都填了营养估算的日期。")
+                metricDays=len(metrics),message="只统计已记完且能量完整的日期。")

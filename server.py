@@ -1,7 +1,7 @@
 """运行：python server.py [--port 8765] [--db database/bytime.sqlite3]"""
 from argparse import ArgumentParser
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
@@ -423,8 +423,10 @@ class Handler(BaseHTTPRequestHandler):
                     if route=="energy":
                         span=query_integer(q.get("days","7"),"天数")
                         if not 1<=span<=90:raise Problem(400,"趋势范围应为一至九十天。")
-                        rows=self.store.records(db,uid,"meals",last=selected)
-                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span)});return
+                        start=max("1900-01-01",(date.fromisoformat(selected)-timedelta(days=span-1)).isoformat())
+                        rows=self.store.records(db,uid,"meals",first=start,last=selected)
+                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span),
+                                           "mealSnapshot":meal_changes.snapshot(db,uid)});return
                     if route in ("meals","workouts","metrics"):
                         self.json_out(200,{"items":self.store.records(db,uid,route,q.get("date",q.get("from")),q.get("date",q.get("to")))})
                         return
@@ -437,6 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                     if route == "state":
                         state["companion"] = companion.summarize(state)
                         local_agenda.attach(db,uid,state)
+                        state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
                     if route=="report":
                         from backend.reports import build_report
@@ -473,7 +476,11 @@ class Handler(BaseHTTPRequestHandler):
                 if method=="POST" and route=="meals/photo-draft":
                     self.json_out(200,meal_preview.photo_draft(data));return
                 if method=="POST" and route=="meals/preview":
-                    self.json_out(200,meal_preview.estimate(data));return
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_preview.for_day(self.store,db,uid,data));return
+                if method=="POST" and route=="meals/receipt":
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_changes.check_receipt(db,uid,data));return
                 if method=="POST" and route=="meals/undo":
                     db.execute("BEGIN IMMEDIATE")
                     result=meal_changes.change(self.store,db,uid,"UNDO",None,data)
@@ -532,6 +539,8 @@ class Handler(BaseHTTPRequestHandler):
                     d=day(data.get("date"))
                     if type(data.get("completed")) is not bool:raise Problem(400,"请确认这天的餐食是否记完。")
                     db.execute("BEGIN IMMEDIATE")
+                    if "dayRevision" in data and data["dayRevision"] != meal_changes.day_revision(db,uid,d):
+                        raise Problem(409,meal_changes.CHANGED)
                     if data["completed"]:
                         if d>date.today().isoformat():raise Problem(400,"未来日期不能标记为已记完。")
                         if not db.execute("SELECT 1 FROM meals WHERE user_id=? AND date=?",(uid,d)).fetchone():raise Problem(400,"请先记录当天的餐食。")
