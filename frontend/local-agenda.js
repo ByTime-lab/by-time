@@ -285,11 +285,12 @@
     banner={el,event,timer:setTimeout(clearBanner,60000)};
   }
   async function checkBanner(ctx){
-    if(!banner||banner.el.inert)return;
+    if(!banner||banner.el.inert||checking)return;
     const old=banner;
     try{
       const found=await resolve(ctx,old.event);
-      if(old===banner&&(!found||found.muted||found.quiet))clearBanner();
+      if(old===banner&&(!found||found.muted||found.quiet||found.status!=='accepted'||found.channel!=='web'||
+          found.taskRevision!==old.event.taskRevision||found.at!==old.event.at))clearBanner();
     }catch{if(old===banner)clearBanner()}
   }
   function openPending(){
@@ -309,14 +310,27 @@
     try{
       const {event}=await request(ctx,'reminders/claim',{});
       if(!event)return;
-      let shown=false;
+      let shown=null;
       try{
-        await request(ctx,'reminders/validate',event);
-        if(!document.hidden&&ctx.mode===live.mode&&!document.querySelector('dialog[open]')){
-          surface(ctx,event);shown=true;
+        const checked=await request(ctx,'reminders/validate',event);
+        if(same(checked,event)&&checked.status==='claimed'&&checked.at===event.at&&checked.channel==='web'&&
+            !checked.muted&&!checked.quiet&&!document.hidden&&ctx.mode===live.mode&&ctx.isCurrent?.()!==false&&
+            !document.querySelector('dialog[open]')){
+          surface(ctx,event);
+          shown=banner;
+          shown.el.inert=true;
         }
       }finally{
-        await request(ctx,'reminders/receipt',{...event,outcome:shown?'accepted':'failed'});
+        try{
+          const receipt=await request(ctx,'reminders/receipt',{...event,outcome:shown?'accepted':'failed'});
+          if(shown&&shown===banner){
+            if(!same(receipt,event)||receipt.status!=='accepted'||receipt.channel!=='web'||receipt.muted||
+                receipt.quiet||document.hidden||ctx.isCurrent?.()===false)clearBanner();
+            else shown.el.inert=false;
+          }
+        }catch{
+          if(shown&&shown===banner)clearBanner();
+        }
       }
     }catch{/* A disconnected local service can be retried on the next tick. */}finally{checking=false}
   }

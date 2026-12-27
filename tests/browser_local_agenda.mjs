@@ -154,5 +154,28 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await click('dialog [data-close]');
   await sleep(100);
   assert.equal(await js(`!!document.querySelector('dialog[open]')`),false);
+  // Intercept only the loopback receipt: the actual claim and validation
+  // use the disposable profile. There is no native notification channel.
+  await js(`delete window.pywebview;
+    window.baseAgendaFetch=window.fetch;window.receiptLost=false;
+    window.fetch=async(url,...opts)=>{
+      if(new URL(url,location.href).pathname==='/api/reminders/receipt'){
+        window.receiptLost=true;
+        return Response.json({error:'原提醒已失效'},{status:409});
+      }
+      return window.baseAgendaFetch(url,...opts)
+    };true`);
+  // Breakfast has a per-day clock override above. Reschedule the uncompleted
+  // lunch twice to replace the acknowledged dismissal with a fresh occurrence.
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:other}),200);
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:stamp}),200);
+  assert.equal((await event('lunch'))?.status,'scheduled');
+  await poll();
+  await wait(()=>js("window.receiptLost"),'未触发回执冲突');
+  await wait(()=>js("!document.querySelector('.ag-banner')"),'回执失败后已失效的横幅仍然可以操作');
+  await js("window.fetch=window.baseAgendaFetch;true");
+  assert.notEqual((await event('lunch'))?.status,'accepted');
+  await poll();
+  assert.equal(await js('!!document.querySelector(".ag-banner")'),false);
   console.log('通过前台领取、键盘操作、回执、延后改期、关闭与跳过');
 });
