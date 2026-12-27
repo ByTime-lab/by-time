@@ -121,6 +121,11 @@ def update(db, uid, selected, data):
     return {'ok': True}
 
 
+def training_time_held(db, uid, selected):
+    return db.execute("SELECT 1 FROM diary_training_holds WHERE user_id=? AND day=?",
+                      (uid, selected)).fetchone() is not None
+
+
 def timeline(db, uid, state, now=None, clocks=None):
     selected = state['today']
     now = now or datetime.now()
@@ -148,7 +153,8 @@ def timeline(db, uid, state, now=None, clocks=None):
                 'recovery': recovery_logged(readings)}
     timeline = []
     for key, (label, default) in SLOTS.items():
-        override, status = changes.get(key, (None, None))
+        held = key == 'training' and training_time_held(db, uid, selected)
+        override, status = (None, None) if held else changes.get(key, (None, None))
         meal_clock, meal_status = meal_tasks.get(key, (None, None))
         clock = override or meal_clock or clocks.get(key, default)
         actual = recorded.get(key, key in meals)
@@ -166,13 +172,17 @@ def timeline(db, uid, state, now=None, clocks=None):
         timeline.append(dict(key=key, label=label, time=clock, status=status or derived,
                              actual=actual, manual=status is not None, customTime=override is not None,
                              mealStatus=meal_status, revision=revisions[key]))
-    timeline.sort(key=lambda t: t['time'])
+        if held:
+            timeline[-1]['timeHeld'] = True
+    timeline.sort(key=lambda t: (bool(t.get('timeHeld')),t['time']))
     pending = [i for i in timeline if i['status'] in ('planned','active')]
     def priority(item):
         key = item['key']
         delta = minutes(item['time']) - current
         if item['status'] == 'active':
             return (0, 0)
+        if item.get('timeHeld'):
+            return (8, 0)
         if key == 'bed' and -120 <= delta <= 60:
             return (1, 0)
         if key == 'training' and total and -60 <= delta <= 45:

@@ -154,7 +154,7 @@ def summary(db,uid,state,now=None):
     next_slot = db.execute("SELECT clock,status FROM daily_tasks WHERE user_id=? AND date=? "
                            "AND task='training'",(uid,tomorrow)).fetchone()
     task=next(t for t in state['agenda']['items'] if t['key']=='training')
-    if task['status']!='planned' or started:
+    if task.get('timeHeld') or task['status']!='planned' or started:
         conflict=False
     linked=False
     if conflict:
@@ -168,7 +168,7 @@ def summary(db,uid,state,now=None):
                 choices.append(dict(date=day,clock=clock(free),minutes=duration))
         next_at,_=window(db,uid,tomorrow,plan)
         free=first_free(_ranges(db,uid,tomorrow),minutes(next_at),end,length)
-        if (free is not None and not next_work and work and
+        if (free is not None and not next_work and work and not daily_tasks.training_time_held(db,uid,tomorrow) and
                 not (next_slot and next_slot['status'] in ('active','skipped','done'))):
             if _can_move_day(db,uid,day,tomorrow):
                 choices.append(dict(date=tomorrow,clock=clock(free),minutes=length))

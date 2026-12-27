@@ -105,7 +105,46 @@ await runBrowser(async({view,send,url,js,wait,click,shot,language,fill,submit})=
   const meal=(await state()).meals.find(m=>m.dishes.length===2);
   assert.deepEqual(meal.dishes.map(d=>d.portionGrams),[220,80]);
   assert.equal(meal.totalsKnown,true);
-  console.log("通过 个人日记连接、删除选择、回执重放、用餐计划、食堂换算和草稿核对");
+  // A second session on the same day must never activate a stale daily time.
+  await view(390,824);
+  const call=(action,payload)=>js(`fetch('/api/diary/${action}?mode=personal',{method:'POST',
+    headers:{'Content-Type':'application/json','X-ByTime':'diary'},body:JSON.stringify(${JSON.stringify(payload)})})
+    .then(async r=>{if(!r.ok)throw Error('日记测试请求被拒绝');return r.json()})`);
+  await call('authorize',{...info,confirm:true});
+  const config={first:date,last:date,analysis:false,scopes:['training','schedule']};
+  const hidden=[{kind:'slot',id:'training'}];
+  const work={kind:'work',id:'work',value:{name:'平板卧推',sets:2,completedSets:0,reps:5,kg:45,phase:'正式',measure:'reps'}};
+  const selected={...config,bundle:{...config,...info,days:[{date,version:2,records:[work],hidden}]}};
+  const preview=await call('preview',selected);
+  assert.deepEqual(preview.heldTraining,[date]);
+  const change=await call('confirm',{...selected,confirm:true,token:preview.token});
+  assert.deepEqual(change.days[0].changes,[]);
+  const batch=change.batch;
+  const applied=await call('receipt',{...info,batch,receipts:[{date,version:2,status:'ok',batch}]});
+  assert.deepEqual(applied.done,[date]);
+  assert.equal(await js("fetch('/api/state?mode=personal').then(r=>r.json()).then(s=>s.agenda.items.some(t=>t.timeHeld))"),true);
+  await js("location.hash='#home'");
+  await send("Page.reload");
+  await has('待核对');
+  const task='[data-daily-item=training] ';
+  assert.equal(await js(`(()=>{const t=document.querySelector('${task}.task-time');
+    const label=document.createRange();label.selectNodeContents(t);return label.getClientRects().length})()`),1);
+  await click(task+'.task-time');
+  await has('训练时段待核对');
+  assert.equal(await js("document.querySelectorAll('dialog[open] input[name=clock]').length"),0);
+  await language('时段待核对');
+  await shot('agenda-clock-held-390');
+  await click('dialog[open] [data-close]');
+  await click(task+'.task-select');
+  await click('[data-current-task=training] .task-primary');
+  await has('仅记录实际组次');
+  await click('[data-focus-complete]');
+  await has('1 / 2 组');
+  await click('[data-focus-do=end]');
+  await wait(()=>js("fetch('/api/state?mode=personal').then(r=>r.json()).then(s=>s.agenda.completed===1&&s.agenda.items.some(t=>t.key==='training'&&t.timeHeld))"),'待核对的训练应可正常记组');
+  await call('revoke',{confirm:true});
+  assert.equal(await js("fetch('/api/state?mode=personal').then(r=>r.json()).then(s=>s.agenda.items.some(t=>t.timeHeld))"),false);
+  console.log("通过 个人日记连接、删除选择、回执重放、用餐计划、食堂换算、跨端时段保护和逐组记录");
 });
 
 // Run both journal flows from the same test entry point, in separate browser profiles.

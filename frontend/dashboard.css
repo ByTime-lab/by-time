@@ -38,6 +38,7 @@
 .task-select small{margin-left:auto;font-size:12px;color:var(--muted)}
 .task-select svg,.task-options,.task-time,.day-list li[data-status=done],.day-list li[data-status=skipped]{color:var(--muted)}
 .task-time{font:400 14px/1.4 var(--digits);font-variant-numeric:tabular-nums}
+.day-list .task-time[data-task-do=options]{padding-inline:0;font-size:12px;color:var(--lime);white-space:nowrap}
 .day-list .selected :is(button,small,svg),.day-list [data-status=active] small,.day-list button:hover{color:var(--lime)}
 .day-list [data-status=done] small:before{content:'✓ ';font-family:system-ui}
 .daily-edit{display:flex;gap:8px;flex-wrap:wrap;align-items:end}

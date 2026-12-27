@@ -203,7 +203,7 @@
       const active=current&&current.taskRevision===task.revision&&current.status!=='cancel';
       const today=day.date===day.today;
       const label=task.key==='training'&&day.total?` · 完成 ${day.completed} / ${day.total} 组`:'';
-      m.body.innerHTML=`<section class="ag-summary"><strong>${esc(task.label)} · ${esc(task.time)}</strong>
+      m.body.innerHTML=`<section class="ag-summary"><strong>${esc(task.label)} · ${task.timeHeld?'时段待核对':esc(task.time)}</strong>
         <small>${esc(day.date)} · ${labels[task.status]}${label}</small>
         <p>${active?'提醒 '+clockAt(current.at)+' · '+eventStatus(current):'原提醒已失效，以上为当前日程。'}</p></section>
         <div class="ag-actions">

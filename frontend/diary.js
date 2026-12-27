@@ -169,6 +169,7 @@
     $('stats').replaceChildren(...Object.entries(counts).map(([k,v])=>node('span',actions[k]+' '+v)),
       node('span','已匹配 '+data.matching),node('span','跳过 '+data.excluded));
     if(data.reviewDays?.length)list.prepend(node('p','更新 '+data.reviewDays.length+' 天的分析副本，仅供回看，不计入训练或餐食。'));
+    if(data.heldTraining?.length)list.prepend(node('p',data.heldTraining.join('、')+' 的训练时段不唯一。确认同步后暂停这些日期的训练提醒，保留各动作记录。','warn'));
     if(data.heldMeals?.length)list.prepend(node('p','已暂缓 '+data.heldMeals.join('、')+' 的部分餐食。请勾选已核对的照片估算餐食后重新比对，避免重复。','warn'));
     if(data.legacyMeals?.length)list.prepend(node("p","已跳过 "+data.legacyMeals.join("、")+" 的餐食。私有日记已有旧版合计，核对并移除旧合计后才能同步逐餐明细。","warn"));
     $('recipient').textContent='接收方　'+site+' · '+short(identity.account)+'。用于更新个人日记与计划。仅在两边确认后完成。';

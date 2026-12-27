@@ -8,7 +8,7 @@ import re
 from time import time
 from unicodedata import normalize
 
-from . import bench_feedback, diary_guard, planning, schedule, training_planner, workout_sets
+from . import bench_feedback, daily_tasks, diary_guard, planning, schedule, training_planner, workout_sets
 from .formulas import number
 
 
@@ -400,7 +400,9 @@ def _calendar(db, uid, target):
                   status=(task and task[1]) or "planned",
                   explicitTime=bool((task and task[0]) or "training" in overrides),
                   explicitDuration=bool(override or "duration" in overrides))
-    return detail, _digest([uid, target, task and tuple(task), end, busy])
+    if daily_tasks.training_time_held(db,uid,target):
+        detail.update(timeHeld=True,clock=None,explicitTime=False,conflict=False,status=None)
+    return detail, _digest([uid, target, task and tuple(task), end, busy, detail])
 
 
 def _planner_state(state):

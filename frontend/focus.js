@@ -18,6 +18,7 @@
     const host=m.body;
     let session, current, lastId, restUntil=0, timer, busy=false;
     const date=ctx.state.today;
+    const held=()=>(session||ctx.state).agenda.items.some(t=>t.key==='training'&&t.timeHeld);
     const status=value=>ctx.api(`daily-task?date=${date}`,{method:'PUT',body:JSON.stringify({
       task:'training',status:value,revision:(session||ctx.state).agenda.items.find(t=>t.key==='training').revision
     })});
@@ -31,8 +32,8 @@
       current=group?.find(w=>!w.done);
       const previous=rows.find(w=>w.id===lastId&&w.completedSets)||rows.findLast(w=>w.completedSets);
       lastId=previous?.id;
-      const tools=`<footer>${previous?button('undo',icon('undo',16)+'撤销一组'):''}${button('end','结束训练')}</footer>`;
-      const progress=`<div class="focus-progress"><progress value="${agenda.completed}" max="${agenda.total||1}" aria-label="训练进度"></progress>${agenda.completed} / ${agenda.total} 组</div>`;
+      const tools=`<footer>${previous?button('undo',icon('undo',16)+'撤销一组'):''}${button('end',held()?'退出专注':'结束训练')}</footer>`;
+      const progress=(held()?'<p class="fx-note">训练时段待核对 · 仅记录实际组次</p>':'')+`<div class="focus-progress"><progress value="${agenda.completed}" max="${agenda.total||1}" aria-label="训练进度"></progress>${agenda.completed} / ${agenda.total} 组</div>`;
       const remaining=()=>Math.max(0,Math.ceil((restUntil-Date.now())/1000));
       if(!current){
         const feedback=window.ByTimeBenchFeedback.launch(rows,session.benchFeedback);
@@ -81,9 +82,10 @@
       const lock=[...host.querySelectorAll('button,input,select')];lock.forEach(b=>b.disabled=true);
       try{
         if(action==='end'){
+          if(held()){m.finish();await ctx.refresh();return}
           await status('done');m.finish();await ctx.refresh();ctx.toast('训练已结束，仅统计实际完成组');return;
         }
-        if(action==='start')await status('active');
+        if(action==='start'){if(!held())await status('active')}
         else if(action!=='reload'){
           const w=action==='undo'?session.workouts.find(x=>x.id===lastId):current;
           const saved=await step({...ctx,state:session},w,action,fields);

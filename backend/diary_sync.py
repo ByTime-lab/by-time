@@ -15,6 +15,12 @@ SCHEMA="""
 CREATE TABLE IF NOT EXISTS diary_consent(
  user_id INTEGER PRIMARY KEY REFERENCES users(id), origin TEXT NOT NULL, account TEXT NOT NULL, granted TEXT NOT NULL
 );
+-- A desktop slot cannot represent multiple simultaneous sources. Keep
+-- its merge baseline intact, but never act on the last clock while held.
+CREATE TABLE IF NOT EXISTS diary_training_holds(
+ user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, PRIMARY KEY(user_id,day)
+);
 CREATE TABLE IF NOT EXISTS diary_base(
  user_id INTEGER NOT NULL REFERENCES users(id),day TEXT NOT NULL,kind TEXT NOT NULL,
  local_id TEXT NOT NULL, remote_id TEXT NOT NULL, fingerprint TEXT NOT NULL, server_hash TEXT NOT NULL, protected INTEGER NOT NULL,
@@ -30,6 +36,18 @@ CREATE TABLE IF NOT EXISTS diary_outbox(
  state TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
 """ + diary_reviews.SCHEMA
+for _event, _row in (("INSERT","NEW"),("DELETE","OLD")):
+    SCHEMA += f"""
+    CREATE TRIGGER IF NOT EXISTS diary_training_hold_{_event} AFTER {_event} ON diary_training_holds
+    BEGIN
+        INSERT INTO daily_task_revisions VALUES({_row}.user_id,{_row}.day,'training',lower(hex(randomblob(16))))
+        ON CONFLICT(user_id,date,task) DO UPDATE SET revision=excluded.revision;
+        UPDATE reminder_delivery SET superseded=superseded+1
+        WHERE user_id={_row}.user_id AND date={_row}.day AND task='training'
+        AND EXISTS (SELECT 1 FROM reminder_state WHERE user_id={_row}.user_id AND date={_row}.day
+                    AND task='training' AND status='later');
+    END;
+    """
 EMPTY="absent"
 
 
@@ -61,6 +79,8 @@ def sync_scope(config, assistant=False):
     profile = [config["scopes"],config["analysis"]]
     if assistant and "reviews" in config["scopes"]:
         profile.append("review-assistant/1")
+    if "schedule" in config["scopes"]:
+        profile.append("training-clock/1")
     return digest(profile)
 
 
@@ -372,9 +392,12 @@ def compare(store,db,uid,payload):
         snapshot=diary_reviews.incoming(db,uid,day,cloud["reviews"]) if "reviews" in cloud else None
         pairs,held=merge_day(db,uid,day,config,local_rows,hidden,cloud)
         blocked+=len(cloud.get("hidden",[]))
-        if held or pairs or cloud["version"] or local_rows or snapshot is not None:
+        clock_held = {"kind":"slot","id":"training"} in cloud.get("hidden",[])
+        if held or pairs or cloud["version"] or local_rows or snapshot is not None or clock_held:
             plans.append(dict(date=day,version=cloud["version"],pairs=pairs,warnings=cloud.get("warnings",[]),
                               profileHash=cloud.get("profileHash"),localHash=local_digest(local_rows,hidden,day)))
+            if "schedule" in config["scopes"]:
+                plans[-1]["trainingTimeHeld"] = clock_held
             if held:
                 plans[-1]["warnings"]=[*plans[-1]["warnings"],"check-meals"]
             if snapshot is not None:
@@ -402,6 +425,7 @@ def summary(plans,config,blocked):
             changes.append({**p,"date":day["date"],"label":NAMES[p["kind"]],"key":choice_key(day,p)})
     return {"token":digest([config,plans]),"changes":changes,"matching":duplicates,"excluded":blocked,
             "reviewDays":[p["date"] for p in plans if "reviews" in p],
+            "heldTraining":[p["date"] for p in plans if p.get("trainingTimeHeld")],
             "heldMeals":[p["date"] for p in plans if "check-meals" in p["warnings"]],
             "legacyMeals":[p["date"] for p in plans if "legacy-meals" in p["warnings"]],"days":len(plans)}
 
@@ -476,6 +500,8 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False):
         preview_apply(store,db,uid,day,pulls,config["analysis"])
         state=dict(config=config,localHash=plan["localHash"],version=plan["version"],
                    profileHash=plan["profileHash"],pulls=pulls,pushes=pushes,bases=bases)
+        if "trainingTimeHeld" in plan and "schedule" in config["scopes"]:
+            state["trainingTimeHeld"]=plan["trainingTimeHeld"]
         if "reviews" in plan:
             state["reviews"]=plan["reviews"]
         if device:
@@ -520,6 +546,12 @@ def outgoing(store,db,uid,batch,confirmed,*,check_fresh=True):
     return packet
 
 
+def hold_training(db,uid,day,held):
+    if held:
+        return db.execute("INSERT OR IGNORE INTO diary_training_holds VALUES(?,?)",(uid,day)).rowcount
+    return db.execute("DELETE FROM diary_training_holds WHERE user_id=? AND day=?",(uid,day)).rowcount
+
+
 def acknowledge(store,db,uid,obj):
     from .store import day as valid_day
     require(isinstance(obj,dict))
@@ -549,6 +581,8 @@ def acknowledge(store,db,uid,obj):
             db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?",(EMPTY,uid,day))
         else:
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
+            if "schedule" in cfg["scopes"] and "trainingTimeHeld" in state:
+                hold_training(db,uid,day,state["trainingTimeHeld"])
             if "reviews" in state:
                 diary_reviews.save(db,uid,day,state["reviews"],automatic=bool(state.get("auto")))
             # An undated field in a legacy profile is dated only when its transfer succeeds.

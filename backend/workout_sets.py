@@ -495,7 +495,9 @@ def step(store, db, uid, data):
         changes['completedSets'] = row['completedSets'] + (1 if action == 'complete' else -1)
         store.write(db, uid, 'workouts', 'PUT', ident, changes)
     if action != 'replace':
-        db.execute("UPDATE daily_tasks SET status=NULL WHERE user_id=? AND date=? AND task='training'", (uid,selected))
+        from . import daily_tasks
+        if not daily_tasks.training_time_held(db,uid,selected):
+            db.execute("UPDATE daily_tasks SET status=NULL WHERE user_id=? AND date=? AND task='training'", (uid,selected))
     affected = list(dict.fromkeys([ident, *affected]))
     proof(db, uid, 'step', key, affected, save=True)
     db.execute('INSERT INTO workout_set_writes VALUES(?,?,?,?)', (uid,key,signature,json.dumps(affected)))

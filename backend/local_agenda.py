@@ -56,6 +56,8 @@ def update_task(db, uid, selected, data):
     # older editor cannot prove it still refers to this profile and task.
     if not isinstance(data, dict) or ('revision' not in data and diary_guard.stamp(db, uid) is not None):
         raise ValueError('档案或日程已变化，请重新打开日程。')
+    if data.get('task')=='training' and daily_tasks.training_time_held(db, uid, selected):
+        raise ValueError('训练时段未确定。请先在私有日记或同步冲突中核对。')
     return daily_tasks.update(db, uid, selected, data)
 
 

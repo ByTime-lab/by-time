@@ -235,7 +235,7 @@ def mute(db, uid, data, now=None):
 def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
     key = task['key']
     flag, lead, label = TYPES[key]
-    if (not plan[flag] or task['actual'] or task['status'] != 'planned'
+    if (task.get('timeHeld') or not plan[flag] or task['actual'] or task['status'] != 'planned'
             or task['mealStatus'] in ('done', 'skipped')):
         return None
     start = day + 'T' + task['time']

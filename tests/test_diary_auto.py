@@ -116,6 +116,85 @@ class Automatic(TestCase):
         self.pc.reload_grant()
         self.config=self.pc.grant
 
+    def training_slot(self):
+        from backend import daily_tasks
+        state=self.store.state(self.db,2,TODAY)
+        agenda=daily_tasks.timeline(self.db,2,state)
+        return next(t for t in agenda["items"] if t["key"]=="training")
+
+    def test_ambiguous_clock_is_not_an_executable_schedule(self):
+        from backend import reminders, schedule, local_agenda, activity_trends
+        from datetime import datetime
+        self.bind("schedule")
+        self.write("workouts",exerciseId=1,sets=2,reps=4,weight=27,done=False)
+        with self.db:
+            schedule.save(self.db,2,dict(notifyTraining=True))
+        self.server.change("slot","training",dict(clock="14:35",status="planned"))
+        self.cycle()
+        slot=self.training_slot()
+        self.assertEqual(slot["time"],"14:35")
+        now=datetime.fromisoformat(TODAY+"T14:20")
+        with self.db:
+            event=reminders.claim(self.store,self.db,2,now,"test")
+            self.assertEqual(event["task"],"training")
+            reminders.change(self.store,self.db,2,dict(event,action="later"),now)
+        previous=self.row()["generation"]
+        self.server.change("slot","training",None)
+        self.server.records()["hidden"]=[dict(kind="slot",id="training")]
+        self.assertFalse(self.cycle()["outgoing"])
+        self.assertGreater(self.row()["generation"],previous)
+        held=self.training_slot()
+        self.assertTrue(held.get("timeHeld"))
+        self.assertFalse(held["customTime"])
+        self.assertFalse(held["manual"])
+        self.assertNotEqual(held["revision"],slot["revision"])
+        self.assertIsNone(activity_trends.report(self.store,self.db,2,TODAY,7)["rows"][-1]["task"]["clock"])
+        self.assertFalse([e for e in reminders.events(self.store,self.db,2,now) if e["task"]=="training"])
+        with self.assertRaisesRegex(ValueError,"核对"), self.db:
+            local_agenda.update_task(self.db,2,TODAY,dict(task="training",revision=held["revision"],clock="14:45"))
+        self.assertEqual(self.cycle()["outgoing"],0)
+        self.assertEqual(self.training_slot()["revision"],held["revision"])
+        del self.server.records()["hidden"]
+        self.server.change("slot","training",dict(clock="14:35",status="planned"))
+        self.cycle()
+        restored=self.training_slot()
+        self.assertFalse(restored.get("timeHeld"))
+        self.assertEqual(restored["time"],"14:35")
+        self.assertNotEqual(restored["revision"],slot["revision"])
+        with self.db:
+            with self.assertRaises(ValueError):
+                reminders.change(self.store,self.db,2,dict(event,action="dismiss"),now)
+            current=reminders.claim(self.store,self.db,2,now,"test")
+            self.assertEqual(current["at"],TODAY+"T14:20")
+            self.assertIsNone(reminders.claim(self.store,self.db,2,now,"web"))
+
+    def test_unresolved_training_clock_pauses_both_candidates_and_releases_on_decision(self):
+        from backend import daily_tasks
+        self.bind("schedule")
+        self.server.change("slot","training",dict(clock="13:25"))
+        self.cycle()
+        with self.db:
+            daily_tasks.update(self.db,2,TODAY,dict(task="training",clock="14:30"))
+        self.server.change("slot","training",dict(clock="15:30"))
+        item,=self.cycle()["conflicts"]
+        self.assertTrue(self.training_slot().get("timeHeld"))
+        self.assertEqual(self.server.records()["records"]["slot","training"]["clock"],"15:30")
+        self.assertFalse(self.cycle(choices={item["token"]:"cloud"})["conflicts"])
+        self.assertFalse(self.training_slot().get("timeHeld"))
+        self.assertEqual(self.training_slot()["time"],"15:30")
+
+    def test_capability_upgrade_rereads_scheduled_day_even_without_a_version_change(self):
+        self.bind("schedule")
+        self.server.change("slot","breakfast",dict(clock="08:45"))
+        self.cycle()
+        self.server.apply(self.server.records(),"slot","training",dict(clock="17:07"))
+        self.server.features.update(trainingClock=True)
+        self.assertEqual(self.cycle()["incoming"],1)
+        self.assertEqual(self.training_slot()["time"],"17:07")
+        self.server.calls.clear()
+        self.cycle()
+        self.assertEqual([q["action"] for q in self.server.calls],["index"])
+
     def test_overlap_does_not_clear_completed_before_resolution(self):
         self.bind("meals")
         self.write("meals",name="午餐",items=[dict(foodId=1,grams=115)])

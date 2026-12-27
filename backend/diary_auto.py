@@ -9,7 +9,7 @@ import json
 import re
 from uuid import uuid4
 
-from . import diary_sync as sync, diary_records as records
+from . import diary_sync as sync, diary_records as records, daily_tasks
 from .diary_records import require
 from .diary_sync import digest, encode, EMPTY
 
@@ -165,6 +165,7 @@ def advertised(reply):
     if not isinstance(flags,dict):
         return {}
     return dict(editableRange=flags.get("editableSyncRange") is True,
+                trainingClock=flags.get("trainingClock") is True,
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device")
@@ -305,6 +306,8 @@ def split_plan(plan, cfg, choices):
                 conflicts.append({**item, "token":token})
     # A day's completion flag depends on all meal rows. A partial sync
     # cannot decide that flag until the user has resolved the meal conflict.
+    if any(c["kind"]=="slot" and c["id"]=="training" for c in conflicts):
+        plan = {**plan, "trainingTimeHeld": True}
     defer_meals=any(c["kind"]=="meal" for c in conflicts)
     kept = []
     for p in plan["pairs"]:
@@ -499,6 +502,8 @@ class Cycle:
                 return
             state = json.loads(row[0])
             require(state.get("auto")==self.cfg["device"])
+            clock_changed = ("trainingTimeHeld" in state and state["trainingTimeHeld"] !=
+                             daily_tasks.training_time_held(db,UID,day))
             status = sync.acknowledge(self.store, db, UID, result)
             if status["stale"]:
                 if receipt["status"]=="ok" and state["pushes"] and receipt["version"]==state["version"]+1:
@@ -520,7 +525,7 @@ class Cycle:
                 db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?", (fingerprint,UID,day))
             self.incoming += len(state["pulls"])+accepted
             self.outgoing += len(state["pushes"])
-            if state["pulls"] or "reviews" in state or accepted:
+            if state["pulls"] or "reviews" in state or accepted or clock_changed:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             mark_ready(db,day)
 
@@ -556,6 +561,10 @@ class Cycle:
                 return
             plan,options,issues = split_plan(plans[0],config,self.choices)
             self.conflicts.extend(issues)
+            # Even if no other operation can commit, an unresolved or
+            # ambiguous clock must retire the stale local reminder now.
+            if plan.get("trainingTimeHeld") and sync.hold_training(db,UID,day,True):
+                db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             if "legacy-meals" in plan["warnings"]:
                 self.legacy.append(day)
             if "check-meals" in plan["warnings"]:
@@ -578,6 +587,9 @@ class Cycle:
         with self.locked() as db:
             previous=features(db)
             if previous!=self.flags:
+                if self.flags.get("trainingClock") and not previous.get("trainingClock") and "schedule" in self.cfg["scopes"]:
+                    db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
+                               "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
                 if self.flags.get("perMeal") and not previous.get("perMeal") and {"meals","reviews"}<=set(self.cfg["scopes"]):
                     # Re-evaluate protected rows once after an upgrade, even if
                     # ordinary snapshots already have the current version.
