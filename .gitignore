@@ -23,3 +23,19 @@ test-results/
 *.log
 Thumbs.db
 .DS_Store
+
+# 本机任务说明、私有数据与认证材料
+/ByTime-Codex-*.md
+/饮食库/
+**/.sites-checkout/
+*.pem
+*.pfx
+*.p12
+*.key
+*.kdbx
+*.dmp
+*.db3
+*.db3-*
+*.sqlite-shm
+*.sqlite-wal
+*.har

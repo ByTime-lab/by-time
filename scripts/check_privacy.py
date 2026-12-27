@@ -1,0 +1,176 @@
+"""Offline preflight. Run before each commit and before sharing a commit range.
+
+    python -B scripts/check_privacy.py
+    python -B scripts/check_privacy.py --range origin/main..HEAD
+
+Only staged blobs or new file versions from the explicit range are considered.
+No checkout, hooks, filters, external diff, network, or reading local data files.
+This guard supplements manual review. It cannot identify every personal fact.
+"""
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_BYTES = 8 * 1024 * 1024
+DIFF = ("--raw", "-z", "--no-abbrev", "--no-renames", "--no-relative",
+        "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
+OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+DIRS = frozenset("backend frontend integrations scripts tests docs data .github skills".split())
+ROOT_FILES = frozenset("""
+    .gitattributes .gitignore agents.md changelog.md readme.md server.py desktop.py
+    desktop_browser.py desktop_diary.py desktop_companion.py desktop_reminders.py
+    desktop_tray.py requirements-desktop.txt
+""".split())
+SOURCE = frozenset("py js ts mjs css html md txt ps1 json yml yaml csv svg".split())
+BLOCKED = frozenset("""
+    cache test-results node-modules venv pycache database storage backup backups
+    user-data userdata profile-data exports uploads logs temp tmp media photos albums
+    videos secrets credentials private private-site bytime-private-site training-recommender
+    appdata desktop-release webview dist build drizzle sites-checkout
+""".split())
+PRIVATE_NAME = re.compile(
+    r"(?:^|[._-])(?:env|credentials?|id_rsa|id_ed25519|secrets?|private[._-]?key|cookies?|"
+    r"session(?:[._-]?storage)?|bytime-codex|personal|private|diary[._-]?export|sqlite3?|db|pem|"
+    r"p12|pfx|key|kdbx|bak|log|zip|tar|gz|"
+    r"mp4|mov|webm|avi|jpg|jpeg|png|gif|heic|webp|raw|psd|docx?|xlsx?|pdf)(?:[._-]|$)"
+)
+SYNTHETIC_HOSTS = {"synthetic.example", "sample.invalid", "sample", "example", "other", "x"}
+SIGNALS = {
+    "私钥或凭据": re.compile(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk[-_][A-Za-z0-9_-]{16,}|"
+        r"gh[pours]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[\w-]{15,}|"
+        r"(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{30,}|xox[baprs]-[\w-]{16,}|"
+        r"eyJ[\w-]{10,}\.[\w-]{8,}\.[\w-]{12,})", re.ASCII),
+    "认证字段": re.compile(
+        r"(?i)\b(?:bearer|basic)[ \t]+[\w+/=.~-]{12,}|"
+        r"""(?ix:\b(?:\w*[_-])?(?:api[_-]?key|secret|password|passwd|private[_-]?key|"""
+        r"""client[_-]?secret|(?:access[_-]?|refresh[_-]?)token|session[_-]?id)\b["']?"""
+        r"""\s*[:=]\s*(?:["'][^\s'"][^'"\r\n]{7,}["']|[\w+/~-]{18,}(?![\w./~-])))|"""
+        r"""\b(?:token|ticket|cookie)["']?\s*[:=]\s*["'][\w+/=.?~-]{16,}["']"""),
+    "网址中的凭据或临时连接": re.compile(
+        r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@<>'\"]+:[^\s/@<>'\"]+@|"
+        r"[?&](?:access_token|api[_-]?key|token|sig|x-amz-signature)=[^\s&#'\"]{8,}|"
+        r"/sync/browser#\d+\.[a-f0-9]{24,}"),
+    "个人目录或邮箱": re.compile(
+        r"(?i)(?:\b[a-z]:[/\\]+users|/(?:users|home))[/\\]+[\w.-]+|"
+        r"\b[\w.+-]{1,80}@(?!(?:example\.(?:com|org|net)|[\w.-]+\.invalid)\b)[\w.-]+\.[a-z]{2,}\b"),
+    "媒体或大型附件": re.compile(
+        r"(?i)data:(?:image|video|audio)/[^,]{1,60};base64,[a-z0-9+/=]{32,}|"
+        r"^version https://git-lfs\.github\.com/spec/v1|[a-z0-9+/=]{2048,}"),
+    "可能含私有站点源码或日记包": re.compile(
+        r"""(?:from|require\()\s*['"](?:cloudflare:workers|drizzle-orm/)|"""
+        r"""["'](?:protocol|autoVersion)["']\s*:\s*["']bytime(?:-auto)?/\d+["']"""),
+}
+
+
+def git(*args):
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+    return subprocess.check_output(
+        ["git", "--no-pager", "-c", "core.fsmonitor=false", *args],
+        cwd=ROOT, stderr=subprocess.DEVNULL, env=env)
+
+
+def versions(spec):
+    if spec is None:
+        yield "暂存区", git("diff", "--cached", *DIFF, "--")
+        return
+    ref_name = r"\w[\w/-]*(?:\.[\w/-]+)*"
+    if not re.fullmatch(ref_name + r"\.\." + ref_name, spec):
+        raise ValueError
+    refs = [git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+            for ref in spec.split("..")]
+    if not all(OID.fullmatch(ref) for ref in refs):
+        raise ValueError
+    commits = git("rev-list", "--reverse", b"..".join(refs).decode("ascii"), "--").splitlines()
+    for raw in commits:
+        if not OID.fullmatch(raw):
+            raise ValueError
+        commit = raw.decode("ascii")
+        yield commit[:10], git("diff-tree", "--root", "--no-commit-id", "-r",
+                               "--diff-merges=first-parent", *DIFF, commit, "--")
+
+
+def entries(raw):
+    parts = raw.split(b"\0")
+    if parts.pop() or len(parts) % 2:
+        raise ValueError
+    for header, name in zip(parts[::2], parts[1::2]):
+        _, mode, _, oid, status = header.split()
+        if status == b"D":
+            continue
+        if status not in (b"A", b"M", b"T") or not OID.fullmatch(oid):
+            raise ValueError
+        yield mode, oid.decode("ascii"), name.decode("utf-8")
+
+
+def allowed(path):
+    if not re.fullmatch(r"[\w./-]+", path) or unicodedata.normalize("NFKC", path) != path:
+        return False
+    parts = path.casefold().split("/")
+    if len(parts) == 1:
+        return parts[0] in ROOT_FILES
+    if parts[0] not in DIRS:
+        return False
+    if any(not p or p.endswith(".") or (p.startswith(".") and p != ".github")
+           or p.strip("_").replace("_", "-") in BLOCKED or PRIVATE_NAME.search(p) for p in parts):
+        return False
+    if re.search(r"个人|私密|密钥|备份|日记包|饮食库|相册|任务书|已粘贴", path):
+        return False
+    return "." in parts[-1] and parts[-1].rsplit(".", 1)[-1] in SOURCE
+
+
+def inspect_blob(path, blob):
+    if b"\0" in blob or blob.startswith((b"SQLite format ", b"%PDF-", b"GIF8", b"PK\x03\x04")):
+        return "非文本数据", 0
+    try:
+        content = blob.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return "非文本数据", 0
+    for reason, pattern in SIGNALS.items():
+        hit = pattern.search(content)
+        if hit:
+            return reason, content.count("\n", 0, hit.start()) + 1
+    for match in re.finditer(r"(?i)\b([\w.-]{1,253})\.chatgpt\.site\b", content):
+        if not (path.startswith("tests/") and match[1].lower() in SYNTHETIC_HOSTS):
+            return "私有站点地址", content.count("\n", 0, match.start()) + 1
+    return None
+
+
+def check(spec=None):
+    blocked = count = 0
+    for version, raw in versions(spec):
+        for mode, oid, path in entries(raw):
+            count += 1
+            label = f"{version} 文件 #{count}"
+            if mode not in (b"100644", b"100755") or not allowed(path) or inspect_blob("", path.encode()):
+                print(f"{label} 已拦截，路径、文件类型或链接需核对")
+                blocked += 1
+                continue
+            if int(git("cat-file", "-s", oid)) > MAX_BYTES:
+                print(f"{label} 已拦截，文件超出检查上限")
+                blocked += 1
+                continue
+            finding = inspect_blob(path, git("cat-file", "blob", oid))
+            if finding:
+                reason, line = finding
+                where = f"第 {line} 行" if line else ""
+                print(f"{label} {where}已拦截，{reason}")
+                blocked += 1
+    print(f"检查 {count} 个文件版本，拦截 {blocked} 个。请另行人工核对差异和数据来源。")
+    return int(bool(blocked))
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) != 1 and not (len(sys.argv) == 3 and sys.argv[1] == "--range"):
+            raise ValueError
+        sys.exit(check(sys.argv[2] if len(sys.argv) > 1 else None))
+    except (ValueError, OSError, subprocess.SubprocessError):
+        print("检查未完成。请核对仓库、文件编码及参数，可使用 --range origin/main..HEAD。")
+        sys.exit(2)
