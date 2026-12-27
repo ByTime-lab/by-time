@@ -20,7 +20,7 @@ from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, DISH_REFERENCES, day
-from backend import daily_tasks, local_agenda, companion, meal_preview, recipe_text
+from backend import daily_tasks, local_agenda, companion, meal_preview, metric_changes, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
@@ -379,6 +379,10 @@ class Handler(BaseHTTPRequestHandler):
                     plan=training_planner.recommend(state,selected)
                     preview=training_plan_model.preview(db,uid,selected,plan,state,engine=q.get("engine"))
                     self.json_out(200,{key:value for key,value in preview.items() if not key.startswith("_")});return
+                if route=="activity-trends" and method=="GET":
+                    from backend import activity_trends
+                    db.execute("BEGIN")
+                    self.json_out(200,activity_trends.report(self.store,db,uid,selected,q.get("days","7")));return
                 if route=="body-heatmap" and method=="GET":
                     span=query_integer(q.get("days","7"),"天数")
                     end=min(selected,date.today().isoformat())
@@ -438,6 +442,7 @@ class Handler(BaseHTTPRequestHandler):
                     state=self.store.state(db,uid,selected)
                     if route == "state":
                         state["companion"] = companion.summarize(state)
+                        state["metrics"] = metric_changes.decorate(db,uid,state["metrics"])
                         local_agenda.attach(db,uid,state)
                         state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
@@ -475,6 +480,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,canteen.weigh(data,price));return
                 if method=="POST" and route=="meals/photo-draft":
                     self.json_out(200,meal_preview.photo_draft(data));return
+                if method=="POST" and route=="metrics/change":
+                    if set(data)!={"method","rec","data"}:
+                        raise Problem(400,"请重新打开身体记录。")
+                    db.execute("BEGIN IMMEDIATE")
+                    result=metric_changes.change(self.store,db,uid,data["method"],data["rec"],data["data"])
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="meals/preview":
                     db.execute("BEGIN")
                     self.json_out(200,meal_preview.for_day(self.store,db,uid,data));return
@@ -595,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json_out(exc.status,{"error":exc.message})
         except Missing as exc:
             self.json_out(404,{"error":str(exc)})
-        except (workout_sets.StaleWorkout,meal_changes.StaleMeal) as exc:
+        except (workout_sets.StaleWorkout,meal_changes.StaleMeal,metric_changes.StaleMetric) as exc:
             self.json_out(409,{"error":str(exc)})
         except (ValueError,OverflowError) as exc:
             msg=str(exc)

@@ -116,26 +116,49 @@
     +section("其他日期","训练日历",other.length?workRow(other):empty("暂无其他日期的安排","添加训练时可以调整日期。","clock"))
     +section("训练表现","完成记录",list.some(w=>w.done)?rows(list.filter(w=>w.done),w=>w.name,w=>dateText(w.date)+" · 总训练量 "+fmt(w.volume)+"公斤",w=>w.e1rm?"估计最大重量 "+fmt(w.e1rm,1)+"公斤":"暂无重量估计",()=> "")+'<p class="fx-note fx-after">单次最大重量根据已完成的负重和次数估算，仅显示每组一至十次的记录。</p>':empty("暂无已完成训练","完成负重训练后可查看力量估计。","trend"));
   }
+  const BODY_ROWS=6;
+  const readingDate=d=>d.slice(0,4)+"年"+dateText(d);
+  function metricTable(list,index=0){
+    const page=Math.max(0,Math.min(index,Math.ceil(list.length/BODY_ROWS)-1));
+    const start=page*BODY_ROWS;
+    const data=list.slice(start,start+BODY_ROWS);
+    const fields=[
+      ["weight","体重","公斤"],["sleep","睡眠","小时"],["bedtime","入睡"],["wakeTime","起床"],
+      ["sleepQuality","睡眠质量","级"],["fatigue","疲劳","级"],["bodyFat","体脂率","%"],
+      ["waist","腰围","厘米"],["soreness","酸痛","级"],["motivation","训练意愿","级"],
+      ["pulse","静息心率","次／分"],["respiratoryRate","呼吸频率","次／分"],["hrv","心率变异性","毫秒"],
+      ["steps","日常步数","步"],["activeEnergy","活动能量","千卡"],["activeMinutes","运动时长","分钟"],
+      ["completedWorkouts","完成运动","次"]
+    ];
+    const details=row=>fields.filter(([k])=>row[k]!=null).map(([k,name,unit])=>
+      name+" "+(unit?fmt(row[k],2)+" "+unit:row[k])).join(" · ");
+    const btn=(label,idx,locked)=>'<button type="button" class="fx-btn fx-secondary" data-body-page="'+idx+'"'+(locked?' disabled':'')+'>'+label+'</button>';
+    return rows(data,m=>readingDate(m.date),details,()=>"",m=>'<div class="fx-row-tools">'+
+      iconButton("编辑身体记录","edit-metric",m.id,"edit")+iconButton("删除身体记录","delete-metric",m.id,"trash")+'</div>')+
+      (list.length>BODY_ROWS?'<div class="wt-pages">'+btn("较新",page-1,!page)+'<span aria-live="polite">第 '+
+        (start+1)+' 至 '+(start+data.length)+' 条，共 '+list.length+' 条</span>'+
+        btn("较早",page+1,start+BODY_ROWS>=list.length)+'</div>':"");
+  }
+  const metricHistory=s=>[...s.metrics].sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
   function insights(ctx){
-    const s=ctx.state, list=[...s.metrics].sort((a,b)=>String(a.date).localeCompare(String(b.date))||a.id-b.id);
-    const weights=list.filter(w=>w.weight!=null && w.weight>0);const latest=weights.at(-1);const rest=[...list].reverse().find(x=>x.sleep!=null);
-    const grouped=[...new Map(weights.map(w=>[w.date,w])).values()];
-    let trend=empty("暂无体重趋势","记录晨起体重后，变化会按日期显示在这里。","trend");
-    if(grouped.length){
-      const times=grouped.map(x=>new Date(x.date+"T00:00:00Z").getTime()), vals=grouped.map(x=>Number(x.weight)),lo=Math.min(...vals)-.25,hi=Math.max(...vals)+.25;
-      const points=vals.map((v,i)=>[times.at(-1)===times[0]?300:14+572*(times[i]-times[0])/(times.at(-1)-times[0]),115-96*(v-lo)/(hi-lo)]);
-      trend='<div class="fx-chart-label"><strong>'+fmt(latest.weight,1)+'</strong><small>公斤</small><span>最近一次记录</span></div><svg class="fx-chart" viewBox="0 0 600 130" role="img" aria-label="体重趋势，从'+fmt(vals[0],1)+'公斤到'+fmt(vals.at(-1),1)+'公斤"><path d="M12 22h576m-576 40h576m-576 40h576" fill="none" stroke="currentColor" opacity=".2" stroke-dasharray="4 5"/><polyline points="'+points.map(p=>p.join(",")).join(" ")+'" fill="none" stroke="var(--fx-accent)" stroke-width="3" stroke-linejoin="round"/>'+points.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="2.8" fill="var(--fx-accent)"/>').join("")+'</svg><div class="fx-chart-axis"><span>'+dateText(grouped[0].date)+'</span><span>'+dateText(grouped.at(-1).date)+'</span></div>';
-    }
-    const details=m=>[m.weight!=null?"体重 "+fmt(m.weight,1)+" 公斤":"",m.sleep!=null?"睡眠 "+fmt(m.sleep,1)+" 小时":"",m.bedtime?"入睡 "+m.bedtime:"",m.wakeTime?"起床 "+m.wakeTime:"",m.sleepQuality!=null?"睡眠质量 "+fmt(m.sleepQuality)+" 级":"",m.fatigue!=null?"疲劳 "+fmt(m.fatigue)+" 级":"",m.bodyFat!=null?"体脂率 "+fmt(m.bodyFat,1)+"%":"",m.waist!=null?"腰围 "+fmt(m.waist,1)+" 厘米":"",m.soreness!=null?"酸痛 "+fmt(m.soreness)+" 级":"",m.motivation!=null?"训练意愿 "+fmt(m.motivation)+" 级":"",m.pulse!=null?"静息心率 "+fmt(m.pulse)+" 次／分":""].filter(Boolean).join(" · ");
-    if(grouped.length){
-      const end=Date.parse(latest.date+"T00:00:00Z"), recent=grouped.filter(x=>Date.parse(x.date+"T00:00:00Z")>=end-6*86400000);
+    const s=ctx.state,list=metricHistory(s);
+    const weights=list.filter(w=>w.weight>0&&w.date<=s.today),latest=weights[0];
+    const rest=list.find(x=>x.sleep!=null&&x.date<=s.today);
+    let trend=empty("暂无体重趋势","记录体重后，变化会按日期显示在这里。","trend");
+    if(latest){
+      const end=Date.parse(latest.date+"T00:00:00Z");
+      const recent=weights.filter(x=>Date.parse(x.date+"T00:00:00Z")>=end-6*86400000);
       const mean=recent.reduce((sum,item)=>sum+item.weight,0)/recent.length;
-      trend+='<p class="fx-note fx-after">截至 '+esc(dateText(latest.date))+'，近七天平均体重 '+fmt(mean,1)+' 公斤，共有 '+fmt(recent.length)+' 天记录。</p>';
+      trend=window.ByTimeWeight.plot(weights,latest.date,30)+
+        '<p class="fx-note fx-after">截至 '+esc(readingDate(latest.date))+'，近七天平均体重 '+fmt(mean,2)+
+        ' 公斤，按 '+recent.length+' 天记录计算。缺测处断开。</p>';
     }
+    const history=list.length?'<div data-metric-history tabindex="-1">'+metricTable(list)+'</div>':
+      empty("还没有身体记录","可以先记录一项，例如昨晚的睡眠时长。","scale");
     return header("个人分析","运动能力与身体趋势","",
       '<div class="lp-actions">'+button("健身照片","fitness-gallery","secondary","photo")+button("记录身体状态","metrics","primary","plus")+'</div>')
-    +'<div class="fx-stats">'+stat("最近体重",fmt(latest?.weight,1),"公斤","scale")+stat("最近睡眠",fmt(rest?.sleep,1),"小时","sleep")+stat("身体记录",fmt(list.length),"条","trend")+'</div>'
-    +section("体重变化","身体趋势",trend,button("查看周报","weekly","secondary","file"))+section("身体与恢复记录","个人记录",list.length?rows([...list].reverse(),m=>dateText(m.date),details,()=>"",m=>'<div class="fx-row-tools">'+iconButton("编辑身体记录","edit-metric",m.id,"edit")+iconButton("删除身体记录","delete-metric",m.id,"trash")+'</div>'):empty("还没有身体记录","可以先记录一项，例如昨晚的睡眠时长。","scale"));
+    +'<div class="fx-stats">'+stat("最近体重",fmt(latest?.weight,2),"公斤","scale")+stat("最近睡眠",fmt(rest?.sleep,2),"小时","sleep")+stat("身体记录",fmt(list.length),"条","trend")+'</div>'
+    +section("体重变化","截至最近记录，近三十天",trend,button("查看周报","weekly","secondary","file"))+section("身体与恢复记录","个人记录",history);
   }
   function profile(ctx){
     const s=ctx.state,p=s.profile,demo=ctx.mode!=="personal",goals=p.goals||[];
@@ -158,6 +181,16 @@
     const fn=({nutrition,training,insights,profile})[name];if(!fn)return false;
     container.innerHTML='<div class="fx-page">'+fn(ctx)+'</div>';
     const page=qs(container,".fx-page");
+    if(name==="insights"){
+      window.ByTimeWeight.bind(page,ctx);
+      const history=qs(page,"[data-metric-history]");
+      if(history)history.onclick=e=>{
+        const b=e.target.closest("[data-body-page]");
+        if(!b||b.disabled)return;
+        history.innerHTML=metricTable(metricHistory(ctx.state),Number(b.dataset.bodyPage));
+        history.focus();
+      };
+    }
     const badge=document.createElement("span");badge.className="fx-mode-badge";badge.textContent=ctx.mode==="personal"?"个人档案":"演示数据";qs(page,".fx-kicker").append(badge);
     page.addEventListener("click",async e=>{
       const b=e.target.closest("[data-fx]");if(!b)return;
@@ -174,18 +207,33 @@
   function notice(message){
     const m=layer("操作提示","当前状态",'<p class="fx-copy">'+esc(message)+'</p>'+button("知道了","okay","primary"));qs(m.body,"button").onclick=m.finish;
   }
+  const versionOf=row=>({date:row.date,metricIdentity:row.metricIdentity,metricVersion:row.metricVersion});
+  function metricRequest(ctx){
+    let signature=null,requestId;
+    return async(method,rec,data)=>{
+      const key=JSON.stringify([method,rec,data]);
+      if(signature!==key){signature=key;requestId=crypto.randomUUID()}
+      const result=await ctx.api("metrics/change",{method:"POST",body:JSON.stringify({method,rec,data:{...data,requestId}})});
+      if(!result.ok)throw Error("身体记录保存结果待核对。");
+      return result;
+    };
+  }
   function removeRecord(ctx,resource,id,label){
     const meal=resource==="meals"&&ctx.state.meals.find(x=>x.id===id);
-    if(resource==="meals"&&!meal)return;
+    const metric=resource==="metrics"&&ctx.state.metrics.find(x=>x.id===id);
+    if(resource==="meals"&&!meal||resource==="metrics"&&!metric)return;
+    const applyMetric=metric&&metricRequest(ctx);
     const send=meal&&window.ByTimeMealEditor.mealRequest(ctx);
-    const message=meal?"将移除这餐的摄入，已保存的照片保留在本机。":"删除后无法恢复，这条记录的统计也会随之更新。";
+    const message=metric?"将删除 "+dateText(metric.date)+" 的全部身体和恢复数据。只清除一项请返回编辑。":
+      meal?"将移除这餐的摄入，已保存的照片保留在本机。":"删除后无法恢复，这条记录的统计也会随之更新。";
     const m=layer("删除"+label,"记录管理",'<p class="fx-copy">'+message+'</p><div class="fx-form-foot">'+button("保留记录","keep")+button("确认删除","remove","danger")+'</div>');
     qs(m.body,'[data-fx=keep]').onclick=m.finish;
     const b=qs(m.body,'[data-fx=remove]');
     b.onclick=async()=>{
       b.disabled=true;
       try{
-        const saved=meal?await send("meals/"+id,"DELETE",{revision:meal.revision}):await api(ctx,resource+"/"+id,"DELETE");
+        const saved=meal?await send("meals/"+id,"DELETE",{revision:meal.revision}):
+          metric?await applyMetric("DELETE",id,versionOf(metric)):await api(ctx,resource+"/"+id,"DELETE");
         m.finish();await ctx.refresh();
         if(meal)window.ByTimeMealEditor.receipt(ctx,saved,meal.date,"已删除"+meal.name);
         else ctx.toast?.("记录已删除");
@@ -858,8 +906,89 @@
       ["呼吸频率（次／分）","respiratoryRate",1,100,.01],["心率变异性（毫秒）","hrv",0,2000,.01],
       ["日常步数（步）","steps",0,300000,1],["活动能量（千卡）","activeEnergy",0,30000,.01],
       ["运动时长（分钟）","activeMinutes",0,1440,.01],["已完成运动（次）","completedWorkouts",0,100,1]];
-    const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",'<form class="fx-form" novalidate><p class="fx-note">可只填写一项。主观感受数值越高，代表感受越强。</p><div class="fx-fieldgrid">'+dateField(entry?.date||ctx.state.today)+field("入睡时间","bedtime",entry?.bedtime||"",{type:"time"})+field("起床时间","wakeTime",entry?.wakeTime||"",{type:"time"})+data.map(([l,k,min,max,step])=>reqNum(l,k,entry?.[k]??"",min,max,step,false)).join("")+'</div>'+saveButton("保存记录")+'</form>');
-    submit(m,ctx,qs(m.body,"form"),async v=>{const body={date:v.date};let count=0;for(const k of ["bedtime","wakeTime"])if(v[k]){body[k]=v[k];count++}else if(entry?.[k])body[k]=null;for(const [,k] of data)if(v[k]!==""){body[k]=Number(v[k]);count++}else if(entry&&entry[k]!=null){body[k]=null}if(!count)throw new Error("请至少填写一项身体或恢复数据。");await api(ctx,entry?"metrics/"+entry.id:"metrics",entry?"PUT":"POST",body)});
+    const initial=entry?.date||ctx.entryDate||ctx.state.today;
+    const send=metricRequest(ctx), clocks=["bedtime","wakeTime"], sleep=[...clocks,"sleep"];
+    const original=entry||ctx.state.metrics.find(r=>r.date===initial);
+    let current=original;
+    const controls=fields=>fields.map(([l,k,min,max,step])=>
+      reqNum(l,k,original?.[k]??"",min,max,step===1?1:"any",false)).join("");
+    const basic=[data[0],data[1],data[2],data[3],data[6],data[7]];
+    const extra=data.filter(item=>!basic.includes(item));
+    const m=layer(entry?"编辑身体记录":"记录身体状态","身体与恢复",
+      '<form class="fx-form" novalidate><div class="fx-fieldgrid">'+
+      field("记录日期","date",initial,{type:"date",max:ctx.state.today,wide:true,required:true})+
+      controls(basic.slice(0,2))+field("入睡时间","bedtime",original?.bedtime||"",{type:"time"})+
+      field("起床时间","wakeTime",original?.wakeTime||"",{type:"time"})+controls(basic.slice(2))+
+      '</div><details data-metric-extra><summary>围度、体脂与设备读数</summary><div class="fx-fieldgrid">'+
+      controls(extra)+'</div></details><p class="fx-note" data-metric-source></p>'+saveButton("保存记录")+'</form>');
+    const form=qs(m.body,"form"),stamp=form.elements.date,ui=qs(form,"[data-metric-source]");
+    m.dialog.classList.add("metric-dialog");
+    const showError=m.error;
+    m.error=message=>{
+      showError(message);
+      if(message)qs(m.dialog,'.fx-error').scrollIntoView({block:'nearest'});
+    };
+    form.addEventListener("submit",()=>{
+      if(form.querySelector("[data-metric-extra] :invalid"))qs(form,"[data-metric-extra]").open=true;
+    });
+    const keys=[...clocks,...data.map(row=>row[1])];
+    let editing=initial;
+    function values(v){
+      return Object.fromEntries(keys.map(k=>[k,v[k]===""?null:clocks.includes(k)?v[k]:Number(v[k])]));
+    }
+    function delta(v){
+      return Object.fromEntries(Object.entries(values(v)).filter(([k,x])=>(current?.[k]??null)!==x));
+    }
+    function describe(){
+      ui.textContent=(current?"已带入当天记录，只更新改动项。":"可只填写一项。")+"睡眠记在醒来日。";
+    }
+    describe();
+    if(!entry)stamp.addEventListener("change",()=>{
+      if(!stamp.value||stamp.value===editing)return;
+      const found=ctx.state.metrics.find(row=>row.date===stamp.value);
+      const edits=delta(formVals(form));
+      if(Object.keys(edits).length&&(current||found)&&!confirm("切换日期会放弃本次修改，读取指定日期的记录。继续吗？")){
+        stamp.value=editing;return;
+      }
+      if(current||found)for(const k of keys)form.elements[k].value=found?.[k]??"";
+      editing=stamp.value;current=found;describe();
+    });
+    submit(m,ctx,form,async v=>{
+      if(!entry&&v.date!==editing)throw Error("请先确认记录日期。");
+      const changes=delta(v),before={};
+      if(entry&&v.date!==initial)changes.date=v.date;
+      if(!Object.keys(changes).length){
+        if(current)return "身体记录没有变化。";
+        throw Error("请至少填写一项身体或恢复数据。");
+      }
+      if(current){
+        for(const k of Object.keys(changes))before[k]=current[k]??null;
+        if(sleep.some(k=>Object.hasOwn(changes,k)))for(const k of sleep)before[k]=current[k]??null;
+      }
+      try{
+        const result=await send(current?"PUT":"POST",current?.id??null,
+          {...(current?versionOf(current):{date:v.date}),before,changes});
+        return result.repeated?"已核对这条身体记录。":result.merged?"已保存，保留了其他窗口更新的指标。":"身体记录已保存。";
+      }catch(error){
+        if(error.status===409&&m.dialog.isConnected&&!form.querySelector("[data-metric-refresh]")){
+          const reset=document.createElement("button");
+          reset.type="button";reset.className="fx-btn fx-secondary";reset.dataset.metricRefresh="";
+          reset.textContent="重新读取原记录";
+          reset.onclick=async()=>{
+            const d=current?.date||editing;
+            if(!confirm("将放弃尚未保存的修改，读取当天最新记录。继续吗？"))return;
+            try{
+              const state=await ctx.refresh();
+              if(!state||!m.dialog.isConnected)return;
+              m.finish();
+              metricDialog({...ctx,state,entryDate:d},entry?state.metrics.find(row=>row.date===d):null);
+            }catch{m.error("暂时无法刷新，请稍后重试。")}
+          };
+          qs(form,".fx-form-foot").prepend(reset);
+        }
+        throw error;
+      }
+    });
   }
   function profileDialog(ctx){
     const p=ctx.state.profile;

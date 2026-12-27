@@ -13,7 +13,7 @@ from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingred
                        number, training_stats)
 from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
-from . import journal
+from . import journal, metric_changes
 from . import mealmedia, meal_changes, nutrition_totals
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
@@ -415,7 +415,7 @@ class Store:
                               +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
-                              +meal_changes.SCHEMA)
+                              +meal_changes.SCHEMA+metric_changes.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -720,6 +720,10 @@ class Store:
             v = (prepare_metric(data, previous) if kind=="metrics" else
                  prepare_workout(data, previous, catalog=self.exercise_map(db,uid)))
             if old and kind == 'metrics':
+                # A form editing another field must preserve device precision and attribution.
+                for key in METRIC_NUMS:
+                    if previous.get(key) is not None and (key not in data or previous[key] == data[key]):
+                        v[key]=previous[key]
                 for key in device_data.UNITS:
                     if previous.get(key) != v.get(key) or old['date'] != v['date']:
                         db.execute('DELETE FROM device_readings WHERE user_id=? AND metric_id=? AND field=?',

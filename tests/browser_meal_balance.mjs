@@ -163,6 +163,29 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await waitValue(475.6);
   assert.equal(await js('document.querySelectorAll("[data-rv-row]").length'),4);
   await waitReady();
+  // If another writer commits between *every* pair of reads, do not spin.
+  await js('location.hash="profile"');
+  await wait(()=>js('!!document.querySelector("[data-fx=switch-mode]")'),'档案入口未出现');
+  await js(`(()=>{
+    const native=window.fetch;
+    window.races=0;
+    window.fetch=async(...args)=>{
+      if(new URL(args[0],location.href).pathname==='/api/energy'){
+        window.races++;
+        const response=await native(...args);
+        const data=await response.json();
+        data.mealSnapshot='another-'+window.races;
+        return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
+      }
+      return native(...args);
+    };
+    window.endRaces=()=>window.fetch=native;
+  })()`);
+  await js('location.hash="nutrition"');
+  await wait(()=>js('!!document.querySelector("[data-n-retry]")'),'连续变化时未暂停自动重读');
+  assert.equal(await js('window.races'),2);
+  await js('window.endRaces()');
+  await click('[data-n-retry]');await waitReady();await waitValue(475.6);
   // Hold a real state response during navigation. The active profile remains
   // coherent while loading, then changes atomically after the response.
   await js('location.hash="profile"');

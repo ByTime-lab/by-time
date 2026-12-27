@@ -271,7 +271,7 @@
       try{const res=await ctx.api('energy?date='+end+'&days=63');
         if(seq!==version||!root.isConnected)return;
         if(!ctx.state.mealSnapshot||ctx.state.mealSnapshot!==res.mealSnapshot){
-          if(!ctx.state.mealSnapshot||p.lastMismatch===ctx.state.mealSnapshot)throw Error('请重新读取餐食。');
+          if(!ctx.state.mealSnapshot||p.lastMismatch!=null)throw Error('请重新读取餐食。');
           p.lastMismatch=ctx.state.mealSnapshot;
           await ctx.refresh();
           if(root.isConnected)throw Error('请重新读取餐食。');
@@ -336,7 +336,7 @@
       if(b.dataset.nShift){setMonth(nextMonth(p.month,Number(b.dataset.nShift)));return}
       if(b.dataset.nSpan){p.span=Number(b.dataset.nSpan);draw('[data-n-span="'+p.span+'"]');return}
       if(b.hasAttribute('data-n-plan')){ctx.navigate('home');return}
-      if(b.hasAttribute('data-n-retry')){ctx.refresh().catch(()=>ctx.toast?.('请稍后重新读取。'));return}
+      if(b.hasAttribute('data-n-retry')){p.lastMismatch=null;ctx.refresh().catch(()=>ctx.toast?.('请稍后重新读取。'));return}
       if(b.hasAttribute('data-n-confirm')){b.disabled=true;const date=p.selected,completed=b.dataset.nConfirm==='true';
         const dayRevision=rows.get(date)?.revision;
         if(!ready||failed||!dayRevision){b.disabled=false;ctx.toast?.('请重新读取当天记录。');return}

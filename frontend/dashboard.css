@@ -101,3 +101,32 @@
 @media(max-width:879px){.task-layout,.daily-tools,.daily-stats{grid-template-columns:1fr}.task-stage{padding:8px var(--pad) 16px}.task-center h2{font-size:28px}.daily-head{padding:10px 0 14px}.task-center p{margin-top:5px;font-size:14px}.daily-tools .step-card{justify-content:flex-start}.daily-tools .step-actions{margin-left:auto}.daily-tools .quick-grid,.daily-tools .journal-tools{justify-content:space-between}.daily-focus{grid-template-columns:1fr}.daily-tools .quick-grid{display:grid;grid-template-columns:repeat(3,1fr)}.daily-tools .quick-btn{justify-content:center}}
 @media(max-width:600px){.day-list li{grid-template-columns:50px 1fr 44px}.daily-head .dash-intro{gap:5px}.daily-head .date-badge{font-size:12px}.task-stage .task-goal{font-size:12px}.task-center h2{font-size:25px}.task-center .bt-motion-player .bt-motion-icon{--exercise-motion-size:80px}.task-symbol{width:72px;height:76px}.task-symbol svg{width:46px}.task-center p{font-size:13px}.task-primary,.task-secondary{padding-inline:13px}.daily-focus .work-bottom,.daily-focus .energy-difference,.daily-focus .macro-top,.daily-focus .meter-target,.daily-focus .meter-kicker{font-size:12px}.daily-focus .macro-amount{margin:0;font-size:14px}.daily-focus .meter{height:130px}.daily-focus .work-heading{justify-content:space-between}.daily-tools .quick-grid{column-gap:0}.daily-tools .quick-btn{gap:3px}.daily-vitals .aux-num{font-size:20px}.daily-vitals .aux-info{display:grid}.daily-vitals .card-title{font-size:13px}.daily-stats .trend-value{font-size:27px}}
 @media(max-width:365px){.daily-head .intro-title{gap:5px}.daily-head .date-badge{font-size:11px}.daily-head .space-tag{padding:3px 4px}.task-goal svg,.daily-tools .quick-icon{display:none}.task-stage .task-line{gap:5px;font-size:12px}.task-center .bt-motion-player .bt-motion-icon{--exercise-motion-size:65px}.task-center h2{font-size:22px}.daily-tools .journal-tools button{font-size:12px}.task-actions{gap:6px}.task-actions button{padding-inline:10px}.daily-vitals .quiet-button{font-size:12px}.home-view .card-title{font-size:14px}.day-list .task-select{gap:7px}}
+
+/* 体重点保留真实日间距。小屏也能从下方日期按钮打开所选记录。 */
+.wt-plot{min-width:0;display:flex;flex-direction:column;flex:1;font-variant-numeric:tabular-nums}
+.wt-plot .trend-meta{flex-wrap:wrap;align-items:baseline;gap:5px 12px;margin-bottom:4px}
+.wt-delta,.wt-days{font-size:12px;color:var(--muted)}
+.wt-days{margin-left:auto}
+.wt-canvas{position:relative;margin:0 6px}
+.wt-canvas .trend-svg{display:block}
+.wt-canvas .chart-line{stroke-width:2.3;stroke-linecap:round;fill:none}
+.wt-canvas [data-weigh]{position:absolute;width:clamp(10px,3.1%,32px);height:28px;transform:translate(-50%,-50%);display:grid;place-items:center;border:0;padding:0;background:none;border-radius:6px}
+.wt-canvas [data-weigh]::after{content:'';height:6px;width:6px;box-shadow:0 0 0 1.5px var(--surface);border-radius:50%;background:var(--lime)}
+.wt-canvas [data-weigh][tabindex="0"]{z-index:1}
+.wt-canvas [data-weigh][tabindex="0"]::after{width:9px;height:9px;box-shadow:0 0 0 2px var(--surface),0 0 0 4px color-mix(in srgb,var(--lime) 27%, transparent)}
+.wt-plot [data-weigh-open]{align-self:flex-start;color:var(--lime);min-height:36px;margin:4px 0 -6px;font-size:12px;padding:4px;background:none}
+.wt-pages{display:flex;justify-content:space-between;align-items:center;gap:5px;margin-top:12px;font-size:12px;text-align:center;color:var(--muted)}
+.wt-pages .fx-btn{flex:none;padding:7px 10px}
+.wt-pages .fx-btn:disabled{opacity:.5}
+@media(max-width:480px){
+  .wt-days,.wt-delta{font-size:11px}
+  .wt-plot .trend-meta{gap:5px 9px}
+  .wt-plot [data-weigh-open]{min-height:44px}
+}
+.metric-dialog [data-metric-extra]{border-top:1px solid var(--line)}
+.metric-dialog summary{cursor:pointer;font-size:13px;color:var(--text);padding:13px 0}
+.metric-dialog .fx-fieldgrid{gap:10px}
+.metric-dialog .fx-field input{min-width:0;max-width:100%}
+.metric-dialog [data-metric-refresh]{color:var(--lime)}
+.metric-dialog .fx-form{gap:11px}
+.metric-dialog .fx-error{scroll-margin-bottom:12px}
