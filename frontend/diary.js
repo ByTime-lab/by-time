@@ -249,5 +249,48 @@
     closeChannel();manual=data;
     await receiveIdentity(data);
   });
+  // Open the review independently. It must never become the sync peer.
+  function addReviewPanel(){
+    const area=node('section','','panel');
+    area.id='gpt-review';
+    const row=node('div','','row'),open=node('button','查看分析','quiet');
+    open.type='button';
+    row.append(node('h2','用 ChatGPT 分析'),open);
+    const note=node('p','先复制指令，再在 ChatGPT 选择步时并附上材料。此页不会传送照片、视频或本机日记。');
+    const status=node('p','');
+    status.setAttribute('role','status');
+    const controls=node('div','','actions');
+    const prompts=[
+      ['动作视频','只统计完整动作，逐次标注原片中的下放、最低点、推起结束时间。写明机位限制、可见证据和改进提示。重量和主观强度以我的自述为准。'],
+      ['餐食照片','分餐拆出食材和重量，标明称量、价格换算或目测。区分生熟重，单列米饭和调料，估算热量与蛋白质、碳水和脂肪。'],
+      ['训练内容','核对实际完成的动作、组次、重量和主观强度。分别列出热身、正式组、失败尝试和未完成计划。']
+    ];
+    for(const [label,detail] of prompts){
+      const action=node('button',label);
+      action.type='button';
+      action.onclick=async()=>{
+        const instruction='@步时 请分析这份'+label+'。'+detail+'先核对日期、已有日记与分析，保存分析，暂不新增训练或饮食记录。';
+        try{
+          await navigator.clipboard.writeText(instruction);
+          status.textContent='已复制'+label+'指令。请在 ChatGPT 中粘贴。';
+        }catch{
+          status.textContent=instruction;
+        }
+      };
+      controls.append(action);
+    }
+    open.onclick=()=>{
+      try{
+        if(!state)throw Error('请先读取本机绑定状态。');
+        const target=recipient($('origin').value);
+        if(state.connection&&target!==state.connection.origin)throw Error('请核对已绑定的私有站点地址。');
+        window.open(target+'/#review','_blank','noopener,noreferrer');
+        status.textContent='请在私有日记的「分析」页核对结果。若没有新窗口，请允许弹出窗口。';
+      }catch(e){status.textContent=e.message}
+    };
+    area.append(row,note,controls,status);
+    $('select').before(area);
+  }
+  addReviewPanel();
   period(7);run(refresh);
 })();
