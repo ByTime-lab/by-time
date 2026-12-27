@@ -1,5 +1,6 @@
 """Opt-in Windows journal sync. All WebView calls stay on the main STA."""
 from concurrent.futures import Future, TimeoutError
+from datetime import datetime, timezone
 from contextlib import closing
 import json
 from threading import Thread
@@ -252,6 +253,7 @@ class DesktopDiary:
         self.closed=self.personal=self.busy=False
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
         self.last_visible=0
+        self.checked_epoch=None
         self.report={}
         self.error=""
         self.choices={}
@@ -362,13 +364,31 @@ class DesktopDiary:
             self.host.Invoke(Action(invoke))
         return result[0] if result else None
 
+    def connection_check(self, code):
+        """Evidence for this window only. Never test a remote connection on open."""
+        link=self.link
+        live=bool(link and link.ready and (not isinstance(link,BrowserTab) or
+                  monotonic()-link.last_seen<=50))
+        try:
+            age=(datetime.now(timezone.utc)-datetime.fromisoformat(self.checked)).total_seconds()
+            recent=0<=age<=POLL*2
+        except (ValueError, TypeError, OverflowError):
+            recent=False
+        verified=bool(self.grant and self.personal and live and code=="on" and recent and
+                      self.checked_epoch==self.epoch and
+                      self.report.get("checked")==self.checked and not self.report.get("again") and
+                      not any(self.report.get(k) for k in ("invalid","conflicts","holds","legacy","checkMeals")))
+        return dict(connected=live and code=="on",verified=verified,
+                    steps=bool(self.grant and "training" in self.grant["scopes"] and self.flags.get("trainingSteps")),
+                    clock=bool(self.grant and "schedule" in self.grant["scopes"] and self.flags.get("trainingClock")))
+
     def snapshot(self,detail=False):
+        if not self.personal:
+            return dict(code="paused",enabled=False)
         enabled=bool(self.grant)
         tab=self.link if isinstance(self.link,BrowserTab) else None
         pairing=bool(tab and tab.pairing)
-        if not self.personal:
-            code="paused"
-        elif pairing:
+        if pairing:
             code="browserGrant"
         elif self.proposal:
             code="grant"
@@ -392,7 +412,10 @@ class DesktopDiary:
                   browser=bool(tab or self.browser_binding),canBrowser=self.relay is not None,
                   generation=self.seen,updating=bool(self.policy),count=len(conflicts),incoming=self.report.get("incoming",0),
                   outgoing=self.report.get("outgoing",0),**changes)
+        state=self.connection_check(code)
+        info["verified"]=state["verified"]
         if detail:
+            info["connectionCheck"]=state
             fields=self.proposal or self.grant or {}
             if pairing:
                 info.update(claimed=tab.awaiting,seconds=max(0,int(tab.until-monotonic())))
@@ -747,6 +770,7 @@ class DesktopDiary:
                 return
             self.busy=False
             self.report=report
+            self.checked_epoch=epoch
             self.error=""
             self.attempt=0
             self.next=monotonic()+(SETTLE if self.rerun or report["again"] else POLL)

@@ -75,6 +75,14 @@ def _mute(db, uid, data):
     return reminders.mute(db, uid, data)
 
 
+def reminder_status(db,uid):
+    """Minimum evidence for the local status panel, without schedule details."""
+    now=reminders._local(None)
+    plan=schedule.settings(db,uid)
+    return dict(enabled=any(v is True for k,v in plan.items() if k.startswith("notify")),
+                muted=reminders.muted(db,uid,now.date().isoformat()),quiet=reminders.quiet(plan,now))
+
+
 def dispatch(store,db,uid,selected,method,route,data):
     actions={
         ('GET','schedule'):lambda:overview(store,db,uid),
@@ -88,6 +96,7 @@ def dispatch(store,db,uid,selected,method,route,data):
         ('POST','devices/preview'):lambda:device_data.preview(store,db,uid,data.get('file')),
         ('POST','devices/import'):lambda:device_data.apply(store,db,uid,data),
         ('GET','reminders'):lambda:dict(events=reminders.events(store,db,uid)),
+        ('GET','reminders/status'):lambda:reminder_status(db,uid),
         ('GET','reminders/history'):lambda:dict(events=reminders.events(store,db,uid),
                                                 deliveries=reminders.history(db,uid)),
         ('POST','reminders/claim'):lambda:dict(event=reminders.claim(store,db,uid)),

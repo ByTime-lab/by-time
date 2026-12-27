@@ -551,6 +551,38 @@ class Automatic(TestCase):
             self.cycle(lambda q:{**self.server(q),"account":"5"*64})
         self.assertEqual(self.server.calls[-1]["action"],"index")
 
+    def test_last_checked_alone_never_proves_a_live_clean_sync(self):
+        from types import SimpleNamespace
+        self.bind("schedule","training")
+        self.server.features.update(trainingClock=True,trainingSteps=True)
+        self.pc.report=self.cycle()
+        self.pc.reload_grant()
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.pc.link=SimpleNamespace(ready=True,close=lambda:None)
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.pc.checked_epoch=self.pc.epoch
+        info=self.pc.snapshot(True)
+        self.assertEqual(info["connectionCheck"],dict(verified=True,connected=True,steps=True,clock=True))
+        self.assertNotIn("connectionCheck",self.pc.snapshot())
+        self.assertTrue(self.pc.snapshot()["verified"])
+        self.assertNotIn("dot",str(info).lower())
+        for flag in ("busy","pending_changes","policy","choices"):
+            with self.subTest(flag=flag),patch.object(self.pc,flag,True):
+                self.assertFalse(self.pc.snapshot()["verified"])
+        for key in ("invalid","conflicts","holds","legacy","checkMeals","again"):
+            with self.subTest(key=key),patch.dict(self.pc.report,{key:True if key=="again" else [TODAY]}):
+                self.assertFalse(self.pc.snapshot(True)["verified"])
+        for invalid in ("2001-02-03T00:00:00+00:00","2200-02-03T00:00:00+00:00","",None):
+            with patch.object(self.pc,"checked",invalid),patch.dict(self.pc.report,checked=invalid):
+                self.assertFalse(self.pc.snapshot(True)["verified"])
+        self.pc.terminate()
+        self.pc.link=SimpleNamespace(ready=True,close=lambda:None)
+        self.assertTrue(self.pc.snapshot(True)["connectionCheck"]["connected"])
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.pc.command("mode",{"mode":"demo"})
+        self.assertEqual(self.pc.snapshot(True),{"enabled":False,"code":"paused"})
+        self.assertEqual(self.pc.snapshot(),self.pc.snapshot(True))
+
     def test_no_auth_popup_after_login_expiry_and_local_pause(self):
         self.bind()
         self.pc.local=lambda: True

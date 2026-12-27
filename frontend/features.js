@@ -36,8 +36,11 @@
   const progress = (part,total) => Math.min(100,Math.max(0,Math.round(total>0?100*part/total:0)));
   const uid = (()=>{let id=0;return ()=>'fx-'+(++id)})();
   let currentDialog=null;
-  function layer(title,sub,body){
-    if(currentDialog) currentDialog.finish();
+  function layer(title,sub,body,parent=null){
+    // A child settings panel can return to the exact live editor, including
+    // unsubmitted scope choices. All other navigation closes both layers.
+    const previous=parent&&parent===currentDialog&&parent.dialog.open?parent:null;
+    if(!previous)while(currentDialog)currentDialog.finish();
     const oldFocus=document.activeElement;
     const dialog=document.createElement("dialog"), id=uid();
     dialog.className="fx-dialog";
@@ -47,7 +50,19 @@
     const urls=[];
     const obj={dialog,body:qs(dialog,'.fx-dialog-body'),urls,error:msg=>{const el=qs(dialog,'.fx-error');el.textContent=msg;el.hidden=!msg}};
     let finished=false;
-    obj.finish=()=>{if(finished)return;finished=true;if(currentDialog===obj)currentDialog=null;urls.forEach(u=>URL.revokeObjectURL(u));if(dialog.open)dialog.close();dialog.remove();document.documentElement.classList.remove("fx-modal-open");if(oldFocus?.isConnected)oldFocus.focus({preventScroll:true});};
+    obj.finish=()=>{
+      if(finished)return;
+      if(obj.child)obj.child.finish();
+      finished=true;
+      if(previous)previous.child=null;
+      if(currentDialog===obj)currentDialog=previous?.dialog.open?previous:null;
+      urls.forEach(u=>URL.revokeObjectURL(u));
+      if(dialog.open)dialog.close();
+      dialog.remove();
+      if(!currentDialog)document.documentElement.classList.remove("fx-modal-open");
+      if(oldFocus?.isConnected)oldFocus.focus({preventScroll:true});
+    };
+    if(previous)previous.child=obj;
     currentDialog=obj;
     qs(dialog,"[data-close]").onclick=obj.finish;
     dialog.addEventListener('cancel',e=>{e.preventDefault();obj.finish()});
@@ -1050,5 +1065,5 @@
       default:return false;
     }return true;
   }
-  window.ByTimeFeatures=Object.freeze({render,open,layer,close:()=>currentDialog?.finish()});
+  window.ByTimeFeatures=Object.freeze({render,open,layer,close:()=>{while(currentDialog)currentDialog.finish()}});
 })();

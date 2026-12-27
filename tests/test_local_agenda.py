@@ -29,6 +29,21 @@ class AgendaTests(TestCase):
         state['agenda']=daily_tasks.timeline(self.db,2,state,self.now,schedule.settings(self.db,2))
         return schedule.summary(self.db,2,state,self.now)
 
+    def test_status_only_reads_switches_without_claiming_or_returning_schedule(self):
+        def status(uid):
+            return local_agenda.dispatch(self.store,self.db,uid,self.day,"GET","reminders/status",{})
+        with self.db:
+            schedule.save(self.db,2,dict(notifyTraining=True,quietFrom="06:00",quietTo="07:30"))
+            reminders.mute(self.db,2,dict(date=self.day,muted=True),self.now)
+        count=self.db.total_changes
+        with patch.object(reminders,"_local",return_value=self.now),patch.object(reminders,"claim") as claim:
+            self.assertEqual(status(2),dict(enabled=True,quiet=False,muted=True))
+            self.assertEqual(status(1),dict(enabled=False,quiet=False,muted=False))
+            claim.assert_not_called()
+        with patch.object(reminders,"_local",return_value=self.now.replace(hour=6)):
+            self.assertEqual(status(2),dict(enabled=True,quiet=True,muted=True))
+        self.assertEqual(self.db.total_changes,count)
+
     def test_busy_rechecks_new_events_and_preserves_history(self):
         self.exercise()
         schedule.save(self.db,2,dict(training='18:30',end='21:00',duration=60))

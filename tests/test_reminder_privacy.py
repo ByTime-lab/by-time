@@ -246,6 +246,20 @@ class TrayPrivacy(TestCase):
         self.bridge.pending_clicks += 1
         self.bridge.last_alert = {"mode":mode, "review":True}
 
+    def test_reading_personal_channel_is_not_enrollment_or_delivery(self):
+        inspect=lambda:self.bridge.reminder_profile("personal-status")
+        self.assertEqual(inspect(),"foreground")
+        self.bridge.timer=object()
+        self.assertEqual(inspect(),"isolated")
+        self.bridge.test_sink=False
+        self.assertEqual(inspect(),"native")
+        self.tray.quitting=True
+        self.assertEqual(inspect(),"foreground")
+        self.bridge.reminder_profile("demo")
+        self.assertEqual(inspect(),"inactive")
+        self.assertEqual(self.bridge.uid,1)
+        self.assertFalse(self.scripts or self.restores or self.bridge.pending_clicks)
+
     def test_restore_only_after_owner_and_window_validation(self):
         self.pending()
         self.source = "private-sign-in"

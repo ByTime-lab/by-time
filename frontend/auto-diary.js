@@ -12,6 +12,9 @@
   // a login URL, device number, or the contents of the clipboard here.
   let selection=null;
   const personal=()=>current?.mode==='personal';
+  function isVerified(s){
+    return s.enabled&&s.code==='on'&&s.checked&&s.verified===true&&!reviewPending(s);
+  }
   function updateButton(s){
     const holder=$('[data-auto-row]'),badge=$('.local-status'),status=document.querySelector('[data-diary-status]');
     if(holder)holder.hidden=!bridge()||!personal();
@@ -29,10 +32,10 @@
     if(!active){status?.remove();return}
     const b=status||document.createElement('button');
     if(!status){b.type='button';b.dataset.action='auto-diary';b.dataset.diaryStatus='';badge.after(b)}
-    b.dataset.alert=String(!!alert);
+    b.dataset.alert=String(!!alert||s.enabled&&!isVerified(s));
     b.dataset.phase=setup?'setup':s.code;
     const title=setup?'开启自动同步':granting?'等待授权':s.code==='browser'?'连接浏览器':s.count?s.count+' 项冲突':s.code==='syncing'?'同步中':
-      s.code==='offline'?'离线待同步':s.code==='login'?'重新登录':alert?'同步待核对':s.code==='queued'?'待同步':s.checked?'已同步':'准备同步';
+      s.code==='offline'?'离线待同步':s.code==='login'?'重新登录':alert?'同步待核对':s.code==='queued'?'待同步':isVerified(s)?'已同步':s.checked?'待复核':'准备同步';
     if(b.textContent!==title){
       b.textContent=title;
       if(setup)b.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18l-5-5M21 16H3l5 5"/></svg>');
@@ -45,7 +48,9 @@
     if(!s.count)notified='';
   }
   async function ask(action,data={}){
-    const r=await bridge()?.(action,data);
+    let r;
+    try{r=await bridge()?.(action,data)}
+    catch{throw Error('暂时无法核对桌面连接，请稍后重试。')}
     if(!r)throw Error('桌面同步暂不可用。');
     if(r.error)throw Error(r.error);
     return r;
@@ -69,8 +74,22 @@
       if(current.mode!==next)void syncMode();
     }
   }
+  // A previous successful check must not survive a disconnected desktop
+  // bridge. Keep unsaved inputs and clear the warning on the next good poll.
+  function unavailable(){
+    if(!personal()||!state?.enabled)return;
+    state={...state,verified:false,code:'unavailable',status:'暂时无法核对桌面连接，等待重试。'};
+    updateButton(state);
+    if(dialog?.dialog.open){
+      const prompt=dialog.body.querySelector('.ad-state');
+      prompt.dataset.warn='true';prompt.textContent=state.status;
+      const panel=dialog.body.querySelector('.ad-proof');
+      if(!panel.hidden)showEvidence(state);
+    }
+  }
   async function poll(){
-    if(!bridge()||!current)return;
+    if(!current)return;
+    if(!bridge())return unavailable();
     if(current.mode!==mode)return syncMode();
     if(!personal()||busy||pending||document.hidden)return;
     setEditor();
@@ -92,7 +111,7 @@
         refreshing=true;
         try{await current.refresh();updates=false}finally{refreshing=false}
       }
-    }catch(e){if(detail)dialog.error(e.message)}
+    }catch{if(turn===request&&personal())unavailable()}
     finally{
       pending=false;
       if(current.mode!==mode)void syncMode();
@@ -118,8 +137,93 @@
   }
   new MutationObserver(setEditor).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
   const btn=(key,title,primary=false)=>'<button type="button" class="fx-btn '+(primary?'fx-primary':'fx-secondary')+'" data-ad="'+key+'">'+title+'</button>';
+  const inspectionText='只做一次连接检查。请先确认你能不能使用步时插件。如果能，调用 bytime_connect，再用 bytime_history 读取我今天已安排任务的数量和完成数量。仅告诉我读取时间、当天日期、来源和数量，不必展示私人记录。查不到时说明缺少什么。不要改日记、创建定时任务或发送通知。';
+  const checkPanel=`<details class="ad-proof" hidden>
+    <summary><span>连接与提醒</span><small data-proof-hint>跨端助手待核对</small></summary>
+    <div class="ad-proof-inner">
+      <dl>
+        <div><dt>步时日记</dt><dd data-proof="diary">等待核对</dd></div>
+        <div><dt>分析下载</dt><dd data-proof="analysis">未启用</dd></div>
+        <div><dt>训练日程</dt><dd data-proof="schedule">未启用</dd></div>
+        <div><dt>桌面提醒</dt><dd data-proof="local">等待核对</dd></div>
+        <div><dt>跨端助手</dt><dd>尚未验证</dd></div>
+        <div><dt>手机推送</dt><dd>状态未知</dd></div>
+      </dl>
+      <div class="ad-proof-guide"><p data-proof="mode"></p>
+        <button type="button" class="ad-proof-link" data-local-settings>管理桌面提醒</button>
+      </div>
+      <section class="ad-proof-action">
+        <h3>第一次核对</h3>
+        <p>将指令发给 Dot，只查今天的任务数和完成数。工具访问和定时授权尚未验证。</p>
+        <p data-proof="advice"></p>
+        <button type="button" class="fx-btn fx-secondary" data-read-check>复制只读检查指令</button>
+        <textarea aria-label="只读检查指令" readonly hidden rows="5" spellcheck="false"></textarea>
+        <span data-proof-note role="status"></span>
+      </section>
+    </div>
+  </details>`;
+  const reviewPending=s=>!!(s.count||s.policy||s.updating||
+    ['invalid','legacy','holds','checkMeals'].some(k=>Array.isArray(s[k])?s[k].length:s[k]>0));
+  function showEvidence(s){
+    const panel=dialog.body.querySelector('.ad-proof');
+    panel.hidden=['grant','browserGrant'].includes(s.code);
+    if(panel.hidden){panel.open=false;return}
+    const show=(k,value,ok=false)=>{
+      const el=panel.querySelector('[data-proof="'+k+'"]');
+      if(el.textContent!==value)el.textContent=value;
+      el.dataset.ok=String(ok);
+    };
+    const flags=s.connectionCheck;
+    const active=s.enabled&&s.code==='on'&&flags?.connected;
+    const verified=active&&isVerified(s)&&flags.verified===true;
+    const analysis=s.enabled&&s.scopes?.includes('reviews');
+    const schedule=s.enabled&&s.scopes?.includes('schedule');
+    show('diary',!s.enabled?'未连接':reviewPending(s)?'有改动待核对':verified?'已连接 · 已核对':
+      s.code==='queued'?'有改动待同步':s.code==='syncing'?'同步中':s.code==='on'?'等待重新核对':'连接暂停',verified);
+    show('analysis',!analysis?'未启用':!verified?'已选择 · 待核对':s.canConfirm?'已开启 · 可确认':'已开启下载',analysis&&verified);
+    show('schedule',!schedule?'未启用':!verified?'已选择 · 待核对':flags?.clock?
+      (flags.steps?'时段与组次':'时段已开启'):'需核对时段支持',verified&&schedule&&flags?.clock);
+    const hint=panel.querySelector('[data-proof-hint]');
+    hint.textContent=reviewPending(s)||s.code==='queued'?'日记待核对':'跨端助手待验证';
+    show('mode',!s.enabled?'自动同步未启用。桌面提醒可单独设置。':
+      s.browser?'请保留连接标签页。关闭标签页或电脑休眠会暂停同步。':'使用内置窗口同步。电脑休眠或完全退出步时会暂停同步。');
+    show('advice',!verified?'日记尚未核对，请勿用旧安排判断今天是否完成。':
+      !schedule?'如需在两端核对训练时间，请在同步内容中选择「日程时段」。':
+      '到点提醒建议只开一个渠道。助手核对数量不会开启定时任务。');
+  }
+  async function checkLocal(panel){
+    const el=panel.querySelector('[data-proof="local"]');
+    const seq=panel.dataset.sequence=String(Number(panel.dataset.sequence||0)+1);
+    let result='暂时无法核对',ok=false;
+    try{
+      const [prefs,channel]=await Promise.all([current.api('reminders/status'),
+        window.pywebview?.api?.reminder_profile?.('personal-status')]);
+      if([prefs.enabled,prefs.muted,prefs.quiet].every(x=>typeof x==='boolean')){
+        result=!prefs.enabled?'未开启':prefs.muted?'今天静音':prefs.quiet?'免打扰时段':
+          channel==='isolated'?'测试模式 · 不推送':channel==='native'?'可用 · 仅运行时':'仅前台可用';
+        ok=prefs.enabled&&!prefs.muted&&!prefs.quiet&&channel==='native';
+      }
+    }catch{}
+    if(!panel.isConnected||!panel.open||!personal()||panel.dataset.sequence!==seq)return;
+    el.textContent=result;
+    el.dataset.ok=String(ok);
+  }
+  async function copyInspection(panel){
+    const note=panel.querySelector('[data-proof-note]');
+    const box=panel.querySelector('textarea');
+    if(panel.hidden||!panel.open||!personal())return;
+    try{
+      await navigator.clipboard.writeText(inspectionText);
+      box.hidden=true;box.value='';
+      note.textContent='已复制指令。还没有执行检查。';
+    }catch{
+      if(!panel.isConnected||!panel.open||!personal())return;
+      box.value=inspectionText;box.hidden=false;box.select();
+      note.textContent='请手动复制选中的指令。';
+    }
+  }
   function contents(){
-    return '<div class="ad-box"><div class="ad-state" role="status"></div><div class="ad-body"></div><div class="ad-errors"></div></div>';
+    return '<div class="ad-box"><div class="ad-state" role="status"></div><div class="ad-body"></div><div class="ad-errors"></div>'+checkPanel+'</div>';
   }
   const scopeFields=scopes=>'<fieldset class="ad-scopes"><legend>同步内容</legend>'+
     Object.entries(labels).map(([k,v])=>'<label><input name="scope" type="checkbox" value="'+k+'" '+(scopes.includes(k)?'checked':'')+'>'+v+'</label>').join('')+'</fieldset>';
@@ -201,13 +305,14 @@
   }
   function render(s){
     if(s.enabled)selection=null;
+    showEvidence(s);
     const body=dialog.body.querySelector('.ad-body');
     const prompt=dialog.body.querySelector('.ad-state');
     const error=dialog.body.querySelector('.ad-errors');
     const login=['login','account','scope','cancel','browser','expired'].includes(s.code);
-    const title=s.code==='browserGrant'?(s.claimed?'请在网页确认':'等待浏览器连接'):s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.updating?'正在更新同步设置':s.code==='queued'?'本机有改动，等待同步':s.enabled?'已开启自动同步':'仅连接自己的电脑');
+    const title=s.code==='browserGrant'?(s.claimed?'请在网页确认':'等待浏览器连接'):s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.updating?'正在更新同步设置':s.code==='queued'?'本机有改动，等待同步':s.enabled&&!isVerified(s)?'已开启自动同步 · 等待核对':s.enabled?'已开启自动同步':'仅连接自己的电脑');
     prompt.textContent=title;
-    prompt.dataset.warn=String(!!(s.status||s.count));
+    prompt.dataset.warn=String(!!(s.status||reviewPending(s)||s.enabled&&!isVerified(s)));
     const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执'],['checkMeals','可能与未授权餐食重复，请在「同步日记」中核对照片估算餐食']].flatMap(([k,t])=>s[k]?.length?[t+'　'+s[k].join('、')]:[]);
     error.textContent=issues.join('\n');
     const stamp=s.code==='browserGrant'?'browser'+s.claimed+s.device:s.enabled?JSON.stringify([s.device,s.account,s.first,s.scopes,s.policy,s.editableRange,s.code==='renew',s.conflicts?.map(x=>x.token),s.checkMeals,login,s.browser]):
@@ -285,6 +390,24 @@
     request++;signature='';choices={};
     dialog=window.ByTimeFeatures.layer('自动同步','私有日记',contents());
     dialog.dialog.classList.add('ad-dialog');
+    const panel=dialog.body.querySelector('.ad-proof');
+    panel.addEventListener('toggle',()=>{
+      if(panel.open&&!panel.hidden)void checkLocal(panel);
+      else{
+        const input=panel.querySelector('textarea');
+        input.value='';input.hidden=true;
+        panel.querySelector('[data-proof-note]').textContent='';
+      }
+    });
+    panel.querySelector('[data-read-check]').onclick=()=>copyInspection(panel);
+    panel.querySelector('[data-local-settings]').onclick=()=>{
+      if(!personal()||!panel.open||panel.hidden||dialog.child)return;
+      const parent=dialog;
+      void window.ByTimeSchedule.open(current,'reminders',parent);
+      parent.child?.dialog.addEventListener('close',()=>{
+        if(panel.isConnected&&panel.open&&!panel.hidden&&personal())void checkLocal(panel);
+      },{once:true});
+    };
     dialog.body.addEventListener('input',e=>checkForm(e.target.closest('form'),state));
     dialog.body.addEventListener('change',e=>{
       checkForm(e.target.closest('form'),state);

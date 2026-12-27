@@ -19,10 +19,18 @@ class DesktopReminders:
         self.test_sink = os.environ.get('BYTIME_NOTIFICATION_TEST') == 'isolated'
 
     def reminder_profile(self, mode):
-        if mode not in ('demo','personal',None,'capability'):
+        if mode not in ('demo','personal',None,'capability','personal-status'):
             return False
         def select():
             if mode == 'capability':
+                return 'isolated' if self.test_sink else 'native'
+            if mode == 'personal-status':
+                # Pure status read. Never switch profile, register the tray,
+                # inspect reminder content, claim or send a notification.
+                if self.uid != 2:
+                    return 'inactive'
+                if not self.tray or not self.tray.active or self.tray.quitting or not self.timer:
+                    return 'foreground'
                 return 'isolated' if self.test_sink else 'native'
             uid = {'demo':1,'personal':2}.get(mode)
             if uid != self.uid:

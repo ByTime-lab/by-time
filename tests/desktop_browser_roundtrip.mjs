@@ -134,7 +134,8 @@ try{
   await visible(page,'允许自动同步');
   await page.getByRole('button',{name:'允许自动同步'}).click();
   await visible(page,'已连接步时');
-  const first=await waitFor(x=>x.checked&&x.enabled&&x.code==='on');
+  const first=await waitFor(x=>x.checked&&x.enabled&&x.code==='on'&&x.verified);
+  assert.ok(first.connectionCheck.connected&&first.connectionCheck.verified);
   assert.deepEqual(await pc('inspect'),{meals:1,training:0,reviews:1});
   await shot(page,'linked');
   await pc('write');
@@ -245,6 +246,17 @@ try{
   const firstInput=app.locator('#ad-policy [name=first]');
   await firstInput.waitFor();
   assert.equal(await firstInput.inputValue(),date);
+  await app.locator('.ad-proof summary').click();
+  await app.locator('[data-proof="diary"][data-ok="true"]').waitFor();
+  assert.match(await app.locator('[data-proof="mode"]').innerText(),/关闭标签页/);
+  assert.match(await app.locator('[data-proof="analysis"]').innerText(),/已开启/);
+  assert.equal(await app.locator('[data-proof="schedule"]').innerText(),'未启用');
+  await app.locator('[data-read-check]').click();
+  const probe=await app.evaluate(()=>window.testText);
+  assert.ok(probe.includes('bytime_history')&&probe.includes('bytime_connect')&&!probe.includes(origin));
+  assert.ok(![first.account,first.device,login,date].filter(Boolean).some(v=>probe.includes(v)));
+  assert.ok((await app.locator('.ad-proof').innerText()).includes('尚未验证'));
+  await app.locator('.ad-proof summary').click();
   await app.locator('#ad-policy [data-days="29"]').click();
   const firstDay=await firstInput.inputValue();
   assert.ok(firstDay<date);

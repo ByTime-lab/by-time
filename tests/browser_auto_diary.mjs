@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const inspection=readFileSync(new URL('../docs/DOT_CHECK.md',import.meta.url),'utf8')
+  .split(/\r?\n/).find(line=>line.startsWith('> 只做一次连接检查')).slice(2);
 import {runBrowser} from './browser.mjs';
 
 await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
@@ -18,6 +22,7 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>{window.copied=v}}});
     window.pywebview={api:{auto_diary:async(action,data)=>{
       requests.push([action,data]);
+      if(action==='status'&&window.temporaryFailure)throw new Error('synthetic-bridge-detail');
       if(action==="mode"&&data.mode==="demo")return {code:"paused",enabled:false};
       if(action==="enable"||action==="login"||action==="renew"){
         if(data.target==="embedded")info.code="grant";
@@ -51,6 +56,16 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await view(1024,640);await fits();
   assert.ok(await js(`document.querySelector('#ad-form [value=copy]').getBoundingClientRect().bottom<=innerHeight-10`));
   await view(320,700);await fits();
+  const checkField=k=>js(`document.querySelector('[data-proof="${k}"]').textContent`);
+  await click('.ad-proof summary');
+  await has('复制只读检查指令');await has('状态未知');await has('尚未验证');
+  await wait(async()=>await checkField('local')==='未开启','桌面开关未读取');
+  await fits();
+  await click('[data-read-check]');await has('已复制指令');
+  assert.equal(await js('window.copied'),inspection);
+  assert.equal(await js("requests.some(([name])=>!['mode','open','status','editing'].includes(name))"),false);
+  assert.equal(await js("!!document.querySelector('.ad-proof .ad-link')"),false);
+  await click('.ad-proof summary');
   await fill('#ad-form [name=origin]','https://unsafe.invalid/path');
   await click('#ad-form button[type=submit]');
   await has("请填写完整的私有日记地址");
@@ -60,6 +75,7 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await has('再次复制登录链接');
   assert.equal(await js('window.copied'),"https://synthetic.example.chatgpt.site/sync/browser#8767."+"a".repeat(64));
   assert.equal(await js('document.body.innerText.includes(window.copied)'),false);
+  assert.equal(await js("document.querySelector('.ad-proof').hidden"),true);
   await fits();
   await js("Object.defineProperty(navigator,'clipboard',{value:undefined});document.execCommand=()=>false;true");
   await click('[data-ad=copy]');
@@ -89,6 +105,30 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await simulate();await has('已开启自动同步');await fits();
   await has('复制登录链接，换浏览器连接');
   assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),"2026-01-12");
+  await click('.ad-proof summary');
+  assert.equal(await checkField('diary'),'等待重新核对');
+  const warning=()=>js("document.querySelector('[data-diary-status]').dataset.alert");
+  assert.equal(await warning(),'true');
+  assert.equal(await js("document.querySelectorAll('.ad-proof dl>div').length"),6);
+  assert.equal(await checkField('analysis'),'未启用');
+  await has('使用内置窗口同步');
+  await js(`Object.assign(info,{checked:new Date().toISOString(),verified:true,connectionCheck:{
+    connected:true,verified:true,steps:true,clock:true},browser:true});true`);
+  await simulate();await has('已连接 · 已核对');await has('关闭标签页');
+  assert.equal(await warning(),'false');
+  await js("window.temporaryFailure=true");
+  await simulate();await has('暂时无法核对桌面连接');
+  assert.equal(await warning(),'true');
+  assert.equal(await checkField('diary'),'连接暂停');
+  assert.equal(await js("document.body.innerText.includes('synthetic-bridge-detail')"),false);
+  await js("window.temporaryFailure=false");
+  await simulate();await has('已连接 · 已核对');
+  assert.equal(await warning(),'false');
+  await click('[data-read-check]');await has('请手动复制选中的指令');
+  assert.equal(await js("document.querySelector('.ad-proof textarea').value"),inspection);
+  assert.doesNotMatch(inspection,/https?:|\d{8}|#|@/);
+  await fits();
+  await click('.ad-proof summary');
   await click('#ad-policy [data-days="29"]');
   assert.equal(await js("document.querySelector('#ad-policy button[type=submit]').disabled"),false);
   await js("(()=>{const el=document.querySelector('#ad-policy [name=first]');el.value='2025-10-01';el.dispatchEvent(new Event('input',{bubbles:true}))})()");
@@ -103,8 +143,25 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   assert.equal(await js("requests.some(x=>x[0]==='disable')"),false);
   await js("Object.assign(info,info.policy,{policy:null,updating:false,code:'on'});true");await simulate();
   await wait(()=>js("document.querySelector('#ad-policy [name=first]')?.value==='2025-10-01'"),'设置未生效');
+  await js("Object.assign(info,{scopes:[...info.scopes,'schedule'],canConfirm:true});true");
+  await simulate();await click('.ad-proof summary');await has('已开启 · 可确认');await has('时段与组次');
+  await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
+  await fits();await shot("diary-connection-check-390");
   await view(1280,850);
-  await js("info.code='queued'");await simulate();await has('本机有改动，等待同步');
+  await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
+  await fits();await shot("diary-connection-check");
+  await click('#ad-policy [data-days="29"]');
+  const draftDate=await js("document.querySelector('#ad-policy [name=first]').value");
+  await click('[data-local-settings]');await has('每日提醒');
+  assert.ok(await js("!!document.querySelector('.ag-dialog [data-agenda-tab=reminders][aria-pressed=true]')"));
+  await click('.ag-dialog [data-close]');
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),draftDate);
+  assert.equal(await js("document.querySelectorAll('dialog[open]').length"),1);
+  await js("info.scopes=info.scopes.filter(x=>x!=='schedule');info.code='queued'");await simulate();await has('本机有改动，等待同步');
+  assert.equal(await checkField('diary'),'有改动待同步');
+  assert.equal(await js("document.querySelector('.ad-state').dataset.warn"),'true');
+  assert.equal(await checkField('analysis'),'已选择 · 待核对');
+  await click('.ad-proof summary');
   await js("info.code='on'");
   await js("info.editableRange=false");await simulate();await has('复制新授权链接');
   await click('#ad-policy [data-days="6"]');

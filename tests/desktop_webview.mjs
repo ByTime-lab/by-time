@@ -342,6 +342,8 @@ try {
   assert.equal(await evaluate(`window.pywebview.api.reminder_profile('capability')`),'isolated',
                '此版本未隔离托盘通知，停止测试。');
   assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal')`),true,'桌面提醒未连接本机档案。');
+  assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal-status')`),'isolated',
+               '只读检查未确认测试提醒通道。');
   await hideWindow('minimize', nativeWindow.handle);
   const agendaUrl=url+'api/schedule?mode=personal';
   const setAgenda=async body=>{

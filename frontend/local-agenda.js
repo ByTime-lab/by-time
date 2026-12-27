@@ -85,8 +85,8 @@
       <ul>${batch.rows.map(r=>`<li>${r.date} · ${batch.fields[r.field].name} ${r.old==null?'':`原值 ${r.old} → `}${r.value} ${batch.fields[r.field].unit}<small>${esc(r.source)} · ${esc(r.at.replace('T',' '))}</small></li>`).join('')}</ul>
       ${conflicts.length?`<label class="ag-switch"><input type="checkbox" data-overwrite>允许替换上列 ${conflicts.length} 项已有数值（默认保留）</label>`:''}${batch.rows.length?btn('import','确认导入',true):''}`;
   }
-  async function open(ctx,section='settings'){
-    const m=window.ByTimeFeatures.layer('日程与提醒',ctx.mode==='demo'?'演示数据':'个人档案','正在读取…');
+  async function open(ctx,section='settings',parent=null){
+    const m=window.ByTimeFeatures.layer('日程与提醒',ctx.mode==='demo'?'演示数据':'个人档案','正在读取…',parent);
     m.dialog.classList.add('ag-dialog');
     let data,pending,busy=false,seq=0;
     const host=m.body;
