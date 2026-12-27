@@ -20,6 +20,29 @@ const result = await diary.said('午餐米饭改为125克');
 - 只有用户明确多吃同一餐时，为新事件创建一次 `const extra = diary.extra()`，再传给 `said(text, {extra})`。重放原请求不能另建编号。用户要撤销时，向 `undo(result)` 传入本会话原回执。更正恢复原份量，新增撤回那一条。其他端已修改、没有可核对的回执或跨日移动不支持时，先保留双方现状。
 - 在仓库根目录运行 `node --test tests/diary_agent.test.mjs`。具备独立站点的本机构建和浏览器测试依赖时，参照 [同步验证](../../docs/DIARY_SYNC.md) 运行 `tests/desktop_browser_roundtrip.mjs`。前者使用替身，后者使用临时数据库、独立浏览器和本地构建，两者都不会连接个人账号。
 
+## 逐组记录和计划
+
+`diary-training.mjs` 接收同一宿主的 `getAccess` 和 `invoke`。同一授权对象只允许一次写入及回读。权限变动、任务已完成或其他设备已修改时，保留日记现状，重新读取。`profile`、`history`、`schedule`、`nextPlan` 和 `dietPlan` 只查询。训练历史可按动作和日期分段查询。建议日期变动时重新核对该日版本与日程。计划草案和回执仅在当前会话内有效。
+
+```js
+import {createTraining, parseTraining} from './diary-training.mjs';
+
+const agent = createTraining({getAccess, invoke});
+const parsed = parseTraining('第二组做了7个');
+if (parsed.input) {
+  const draft = await agent.prepare(parsed.input);
+  // 向用户展示任务日期、动作、组号和实际次数。由宿主核对本次输入是否明确要求记录。
+  if (draft.status === 'preview' && draft.writable && userConfirmedThisSet) {
+    const saved = await agent.confirm(draft, {confirm: true});
+    // 仅将已核实的结果展示给当前用户，保留内存回执以供核对。
+  }
+}
+```
+
+`prepare` 可接收 `step`、`log`、`missed`、`correct`、`remove`、`remaining`、`reschedule` 和 `adopt`。采用计划时传回预览原对象和用户确认的时段或餐次。末组没做先核实是否已被多记，未记录时保持不变。计划中的重量不能替代实际负重。发生 `pending` 时明确重试用 `retry(receipt,{confirm:true})`，仅在 `saved` 且 `undoable` 为真时提供 `undo(receipt,{confirm:true})`。多行训练需要逐条更正。任何返回值均不证明桌面落库或通知已经送达。
+
+运行 `node --test tests/diary_agent.test.mjs tests/diary_training_agent.test.mjs` 验证工具契约与本地并发边界。
+
 ## 共享餐食函数
 
 这里提供插件和其他客户端可共同使用的价格换算、餐食更新函数和五个 MCP 工具的输入约定。没有站点地址、用户档案、登录凭据或托管服务。代码不会在桌面端启动网络服务，也不会自动同步本机数据库。

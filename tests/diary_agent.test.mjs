@@ -104,7 +104,8 @@ function fixture() {
     if (f.after) await f.after(name,args);
     return saved;
   }
-  f.client=createDiary({getAccess:f.access,invoke});
+  f.host={getAccess:f.access,invoke};
+  f.client=createDiary(f.host);
   f.writes=()=>f.calls.filter(x=>write.has('bytime_'+x.name));
   return f;
 }
@@ -368,4 +369,144 @@ test('不能用单条命中掩盖旧餐或恢复指标丢失，显式拒绝优�
   const denied=fixture();
   denied.intercept=name=>name==='log_day'?{ok:false,status:'authorization',ids:['sample-meal'],version:1,date:day}:undefined;
   assert.equal((await denied.client.said('记午饭米饭160克')).status,'rejected');
+});
+
+test('训练摘要缺少明细时不写，只有训练或恢复的日期可省略空餐食',async()=>{
+  const malformed=fixture();
+  malformed.intercept=name=>name==='history'?{from:day,to:day,truncated:false,
+    daily:[{date:day,version:1,training:{completedSets:1}}]}:undefined;
+  assert.equal((await malformed.client.said('记午餐米饭160克')).status,'conflict');
+  assert.equal(malformed.writes().length,0);
+  for(const rows of [[{id:'exercise-1',sets:1,completedSets:1}],[]]){
+    const f=fixture();f.version=1;
+    f.workouts=rows;
+    f.recovery=rows.length?{}:{weightKg:70};
+    const read=f.snapshot;
+    f.snapshot=()=>{
+      const d=read();
+      if(!d.meals.length){delete d.meals;delete d.nutrition}
+      if(!d.workouts.length){delete d.workouts;delete d.training}
+      return d;
+    };
+    assert.equal((await f.client.said('记午餐米饭160克')).status,'saved');
+    assert.equal(f.calls.filter(x=>x.name==='nutrition').length,1);
+    assert.equal(f.writes().length,1);
+  }
+  const f=fixture();
+  f.version=1;
+  f.intercept=name=>{
+    if(name==='history')return {from:day,to:day,truncated:false,daily:[{date:day,version:1,recovery:{weightKg:60}}]};
+    if(name==='nutrition')return {date:day,version:1,meals:[{id:'late-meal'}]};
+  };
+  assert.equal((await f.client.said('记午餐米饭160克')).status,'conflict');
+  assert.equal(f.writes().length,0);
+});
+
+test('工具外层和结构化响应任一明确拒绝都不能生成写入回执',async()=>{
+  for(const envelope of [
+    value=>({structuredContent:{...value,isError:true}}),
+    value=>({status:'authorization',structuredContent:value}),
+    value=>({status:'DENIED',structuredContent:value}),
+    value=>({structuredContent:{...value,status:'Forbidden'}}),
+    value=>({status:403,structuredContent:value}),
+    value=>({structuredContent:{...value,status:'409'}})
+  ]){
+    const f=fixture();
+    f.intercept=name=>{
+      if(name!=='log_day')return;
+      f.add();
+      return envelope({date:day,version:1,ids:['sample-meal'],duplicate:false});
+    };
+    const result=await f.client.said('记午饭米饭160克');
+    assert.equal(result.status,'rejected');
+    assert.equal((await f.client.retry(result)).status,'clarify');
+    assert.equal((await f.client.undo(result)).status,'clarify');
+    assert.equal(f.writes().length,1);
+  }
+});
+
+test('复核估算的营养值、原备注和时间，不向工具复制备注',async()=>{
+  for(const missing of ['description','time']){
+    const f=fixture();
+    f.add(160,'meal',{description:'本地合成标记',source:'照片估算',time:'12:02'});
+    f.after=()=>{delete f.meals[0][missing]};
+    assert.equal((await f.client.said('米饭改成125克')).status,'conflict');
+    assert.ok(!JSON.stringify(f.writes()).includes('本地合成标记'));
+  }
+  for(const k of ['protein','carbs','fat','fiber']){
+    const f=fixture(),read=f.snapshot;
+    f.intercept=name=>name==='estimate_meal'?{items:[{foodId:1,name:'米饭',grams:160}],totals:{kcal:185.6,[k]:8}}:undefined;
+    f.after=()=>{
+      f.meals[0].totals[k]=0;
+      f.snapshot=()=>{const d=read();d.nutrition.totals[k]=0;return d};
+    };
+    assert.equal((await f.client.said('记午饭米饭160克')).status,'conflict');
+  }
+});
+
+test('同版本其他菜品信息、目标或实绩变化，禁止旧撤销或旧重试',async()=>{
+  for(const change of [
+    m=>{m.description='合成变化'},
+    m=>{m.cookedGrams=800;m.portionGrams=200},
+    m=>{m.time='14:30'},
+    m=>{m.source='照片估算'}
+  ]){
+    const f=fixture();
+    const first=await f.client.said('记午餐米饭160克');
+    change(f.meals[0]);
+    assert.equal((await f.client.undo(first)).status,'conflict');
+    assert.equal(f.writes().length,1);
+  }
+  for(const extra of [{targets:{protein:125}},{benchmarks:[{id:'test-1'}]}]){
+    const f=fixture();f.recovery={weightKg:65};f.version=1;
+    f.intercept=name=>{if(name==='log_day')throw Error('offline')};
+    const first=await f.client.said('记午餐米饭160克');
+    assert.equal(first.status,'pending');
+    const read=f.snapshot;
+    f.snapshot=()=>({...read(),...extra});
+    f.intercept=undefined;
+    assert.equal((await f.client.retry(first)).status,'conflict');
+    assert.equal(f.writes().length,1);
+  }
+});
+
+test('已知的分餐营养不得在日小计变成未知，未知项也不能误填零',async()=>{
+  for(const [amount,total] of [[8,null],[undefined,0]]){
+    const f=fixture(),read=f.snapshot;
+    f.after=()=>{
+      if(amount!==undefined)f.meals[0].totals.protein=amount;
+      f.snapshot=()=>{const d=read();d.nutrition.totals.protein=total;return d};
+    };
+    assert.equal((await f.client.said('记午餐米饭160克')).status,'conflict');
+  }
+  const f=fixture(),read=f.snapshot;
+  f.add(80,'unknown',{slot:'早餐',totals:{}});
+  f.snapshot=()=>{const d=read();d.nutrition.totals.kcal=null;return d};
+  const saved=await f.client.said('记午餐米饭160克');
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.totals.kcal,null);
+});
+
+test('宿主复用响应对象时，旧回执不能跟着外部修改而变化',async()=>{
+  const f=fixture();
+  f.intercept=name=>{
+    if(name==='history')return {from:day,to:day,truncated:false,daily:f.version?[f.snapshot()]:[]};
+  };
+  const first=await f.client.said('记午餐米饭160克');
+  f.meals[0].time='13:30';
+  assert.equal((await f.client.undo(first)).status,'conflict');
+  assert.equal(f.writes().length,1);
+});
+
+test('同一授权双窗口和重复撤回只能提交一次，另一档案独立', async()=>{
+  const f=fixture(), other=createDiary(f.host), isolated=fixture();
+  const results=await Promise.all([f.client.said('记午餐米饭105克'),
+    other.said('记午餐米饭105克'),isolated.client.said('记午餐米饭206克')]);
+  assert.deepEqual(results.map(r=>r.status),['saved','conflict','saved']);
+  assert.equal(f.writes().length,1);
+  assert.equal(isolated.meals[0].items[0].grams,206);
+  const revoked=await Promise.all([f.client.undo(results[0]),f.client.undo(results[0])]);
+  assert.deepEqual(revoked.map(r=>r.status),['saved','conflict']);
+  assert.equal(f.writes().length,2);
+  assert.equal(f.meals.length,0);
 });
