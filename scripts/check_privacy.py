@@ -64,6 +64,8 @@ PRIVATE_NAME = re.compile(
     r"mp4|mov|webm|avi|jpg|jpeg|png|gif|heic|webp|raw|psd|docx?|xlsx?|pdf)(?:[._-]|$)"
 )
 SYNTHETIC_HOSTS = {"synthetic.example", "sample.invalid", "sample", "example", "other", "x"}
+FULLWIDTH = {n: n-0xFEE0 for n in range(0xFF01, 0xFF5F)}
+FULLWIDTH[0x3000] = ord(" ")
 SIGNALS = {
     "私钥或凭据": re.compile(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk[-_][A-Za-z0-9_-]{16,}|"
@@ -76,11 +78,21 @@ SIGNALS = {
         r"""client[_-]?secret|secret[_-]?(?:access[_-]?)?key|(?:access[_-]?|refresh[_-]?)token|session[_-]?id)\b["']?"""
         r"""\s*[:=]\s*(?:["'][^\s'"][^'"\r\n]{7,}["']|[\w+/~-]{18,}(?![\w./~-])))|"""
         r"""\b(?:token|ticket|cookie)["']?\s*[:=]\s*["'][\w+/=.?~-]{16,}["']"""),
+    "凭据值或会话头": re.compile(
+        # Bound field prefixes, including camelCase service names. Bare values
+        # must terminate like literals, not a function call or object lookup.
+        r"""(?i)(?:\b[a-z0-9_]{0,48}(?:(?:api|session)[_-]?key|client[_-]?secret|"""
+        r"""(?:access|refresh|api|id|auth|github|gitlab|bytime)[_-]?token)"""
+        r"""|\btoken|密钥|秘钥|密匙|令牌)["']?[ \t]*[:=][ \t]*"""
+        r"""(?:["'\x60][^\s'"\x60][^'"\x60\r\n]{7,}["'\x60]|[\w+/~-][\w+/=~-]{15,}(?=$|[\s,;}\]]))|"""
+        r"""\bauthorization["']?[ \t]*:[ \t]*["']?(?:token|apikey|api-key)[ \t]+[\w+/=.~-]{8,}|"""
+        r"""\b(?:set-)?cookie["']?[ \t]*:[ \t]*["']?(?:[^\r\n'"]{0,512};[ \t]*)?[\w.-]{1,128}=[^\s;"']{8,}"""),
     "网址中的凭据或临时连接": re.compile(
         # Bound the URI scheme length. A long hyphenated string otherwise
         # tries the whole remaining suffix at each word boundary.
         r"(?i)\b[a-z][a-z0-9+.-]{0,31}://[^\s/@:<>'\"]+:[^\s/@<>'\"]+@|"
-        r"[?&](?:access_token|api[_-]?key|token|sig|x-amz-signature)=[^\s&#'\"]{8,}|"
+        r"[?#&](?:(?:access|id|refresh|auth)[_-]?token|api[_-]?key|token|sig|x-amz-signature|"
+        r"code|login|ticket|invitation)=[^\s&#'\"]{8,}|"
         r"/sync/browser#\d+\.[a-f0-9]{24,}"),
     "个人目录或联系方式": re.compile(
         r"(?i)(?:\b[a-z]:[/\\]+users|/(?:users|home))[/\\]+[\w.-]+|"
@@ -157,13 +169,18 @@ def inspect_blob(path, blob):
     if b"\0" in blob or blob.startswith((b"SQLite format ", b"%PDF-", b"GIF8", b"PK\x03\x04")):
         return "非文本数据", 0
     try:
-        content = blob.decode("utf-8-sig")
+        content = blob.decode("utf-8-sig").translate(FULLWIDTH)
     except UnicodeDecodeError:
         return "非文本数据", 0
     for reason, pattern in SIGNALS.items():
-        hit = pattern.search(content)
+        # The exact invalid sentinel is part of an existing negative contract
+        # fixture. It is not a wildcard for token fields or for test files.
+        scan = content
+        if path == "tests/test_diary_assistant.py" and reason == "凭据值或会话头":
+            scan = scan.replace('token=' + '"not-a-token"', 'token=""')
+        hit = pattern.search(scan)
         if hit:
-            return reason, content.count("\n", 0, hit.start()) + 1
+            return reason, scan.count("\n", 0, hit.start()) + 1
     if "chatgpt.site" not in content.lower():
         return None
     for match in re.finditer(r"(?ai)\b([\w.-]{1,253})\.chatgpt\.site\b", content):
@@ -185,6 +202,9 @@ def inspect_commit(raw):
     seen = set()
     for line in lines:
         if not line.startswith(("author ", "committer ")):
+            # A signed tag merged into a branch can embed an extra identity,
+            # a tag message or a private link in continuation headers.
+            body += "\n" + line
             continue
         match = IDENTITY.fullmatch(line)
         if not match or match[1] in seen or not NOREPLY.fullmatch(match[3]):

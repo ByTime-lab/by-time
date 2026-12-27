@@ -24,6 +24,15 @@ def raw(path, mode=b"100644", status=b"M", oid=NEW):
 
 
 class PrivacyGuard(unittest.TestCase):
+    def test_invalid_sentinel_does_not_mask_an_adjacent_secret(self):
+        path = "tests/test_diary_assistant.py"
+        invalid = b'token=' + b'"not-a-token"'
+        self.assertIsNone(guard.inspect_blob(path, invalid))
+        other = b'token=' + b'"' + b'x' * 24 + b'"'
+        self.assertEqual(guard.inspect_blob(path, invalid + b"\n" + other)[1], 2)
+        self.assertTrue(guard.inspect_blob(path, other + b", " + invalid))
+        self.assertTrue(guard.inspect_blob("frontend/features.js", invalid))
+
     def test_project_source_and_empty_text(self):
         for path in ("README.md", "docs/交互.md", "tests/test_meal_photos.py",
                      "frontend/local-photo-media.js", "integrations/chatgpt/bytime-diary/SKILL.md",
@@ -90,6 +99,46 @@ class PrivacyGuard(unittest.TestCase):
         self.assertIsNone(guard.inspect_blob("tests/browser_fixture.mjs", fake))
         self.assertIsNotNone(guard.inspect_blob("frontend/app.js", fake))
         self.assertIsNotNone(guard.inspect_blob("tests/fixture.py", b"x." + fake.split(b"//")[1]))
+
+    def test_auth_assignments_headers_and_redirect_parameters_are_blocked_offline(self):
+        value = "synthetic" * 4
+        samples = (
+            "openaiApiKey" + " = '" + value + "'", "modelClientSecret" + ': "' + value + '"',
+            "serviceRefreshToken" + " = " + value, "token" + "=" + value,
+            "API_TOKEN" + ": " + value, "密匙" + "=" + value,
+            "Authorization" + ": Token " + value,
+            '"Authorization"' + ': "Token ' + value + '"',
+            "Cookie" + ": session=" + value, '"Set-Cookie"' + ': "sid=' + value + '; Path=/"',
+            "/auth#" + "code=" + value, "/callback?state=1&" + "id_token=" + value,
+            "/invite?" + "ticket=" + value, "/authorization?" + "login=" + value,
+            "GITHUB_TOKEN" + "=" + value, "auth_token" + "=" + value,
+            "X-Session-Key" + ": " + value, "Cookie" + ": id=x; session=" + value,
+            "密钥" + "：" + value, "秘钥" + "：" + value, "ｓｋ－ｐｒｏｊ－" + value,
+            "/?" + "auth_token=" + value, "api-key = " + chr(96) + value + chr(96),
+            "byTimeToken" + ': "' + value + '"', "githubToken" + '="' + value + '"',
+        )
+        for index, sample in enumerate(samples):
+            with self.subTest(index=index):
+                finding = guard.inspect_blob("docs/sample.md", ("可公开示例\n" + sample).encode())
+                self.assertIsNotNone(finding)
+                self.assertEqual(finding[1], 2)
+                self.assertNotIn(value, str(finding))
+        for source in ("token = make_request_identifier()", "token = current_settings.private_value",
+                       "serviceApiKey = None", "code = status", "https://example.org/api?page=2"):
+            self.assertIsNone(guard.inspect_blob("backend/example.py", source.encode()))
+
+    def test_merge_tag_and_other_commit_headers_must_not_disclose_content(self):
+        value = "synthetic" * 4
+        def with_header(header):
+            return COMMIT.replace(b"\n\n", b"\n" + header.encode() + b"\n\n", 1)
+        merged = "mergetag object " + NEW.decode() + "\n type commit\n tag demo\n tagger Test <"
+        self.assertIsNone(guard.inspect_commit(with_header(merged + PUBLIC + "> 3 +0000")))
+        for header in (merged + "name@" + "example.org> 3 +0000",
+                       merged + PUBLIC + "> 3 +0000\n \n " + "token=" + value,
+                       "custom " + "https://example.org/approval?" + "code=" + value):
+            finding = guard.inspect_commit(with_header(header))
+            self.assertIsNotNone(finding)
+            self.assertNotIn(value, finding)
 
     def test_large_hyphenated_text_and_late_sensitive_value(self):
         body = b"a-" * 40_000 + b"\n" + b"sk" + b"-proj-" + b"q" * 32
