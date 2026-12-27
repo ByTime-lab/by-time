@@ -7,7 +7,7 @@
   const time=iso=>iso?new Date(iso).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'等待首次同步';
   const bridge=()=>window.pywebview?.api?.auto_diary;
   let current,mode=null,dialog=null,state=null,pending=false,seen=null,updates=false,refreshing=false,request=0;
-  let busy=false,choices={},names,signature='',notified='';
+  let busy=null,choices={},names,signature='',notified='';
   // Keep unconfirmed form choices only for this personal session. Never cache
   // a login URL, device number, or the contents of the clipboard here.
   let selection=null;
@@ -55,13 +55,15 @@
     if(r.error)throw Error(r.error);
     return r;
   }
-  function noteError(e){if(dialog?.dialog.open)dialog.error(e.message);else current?.toast(e.message)}
+  const owns=(owner,ctx,turn)=>owner===dialog&&owner.dialog.open&&personal()&&
+    ctx.isCurrent?.()!==false&&turn===request;
   async function syncMode(){
     if(!current||!bridge()||pending||mode===current.mode)return;
     pending=true;
-    const next=current.mode;
+    const ctx=current,next=ctx.mode;
     try{
       const snapshot=await ask('mode',{mode:next});
+      if(ctx.isCurrent?.()===false){mode=null;return}
       mode=next;editing=null;
       if(current.mode===next){
         state=next==='personal'?snapshot:null;
@@ -71,7 +73,7 @@
     }catch{mode=null}
     finally{
       pending=false;
-      if(current.mode!==next)void syncMode();
+      if(current.mode!==next||ctx.isCurrent?.()===false)void syncMode();
     }
   }
   // A previous successful check must not survive a disconnected desktop
@@ -87,11 +89,13 @@
       if(!panel.hidden)showEvidence(state);
     }
   }
-  async function poll(){
+  async function poll(event){
     if(!current)return;
+    const panel=dialog?.body.querySelector('.ad-proof');
+    if(panel?.open)void checkLocal(panel,!!event);
     if(!bridge())return unavailable();
     if(current.mode!==mode)return syncMode();
-    if(!personal()||busy||pending||document.hidden)return;
+    if(!personal()||busy?.dialog.open||pending||document.hidden)return;
     setEditor();
     const detail=!!dialog?.dialog.open;
     if(!detail&&!state?.enabled&&!state?.status&&!['grant','browserGrant'].includes(state?.code))return;
@@ -191,21 +195,36 @@
       !schedule?'如需在两端核对训练时间，请在同步内容中选择「日程时段」。':
       '到点提醒建议只开一个渠道。助手核对数量不会开启定时任务。');
   }
-  async function checkLocal(panel){
+  async function checkLocal(panel,force=true){
+    const owner=dialog,ctx=current;
+    const visible=()=>owner===dialog&&owner.dialog.open&&!owner.child&&panel.isConnected&&
+      panel.open&&!panel.hidden&&!document.hidden&&personal()&&ctx.isCurrent?.()!==false;
+    if(!visible())return;
     const el=panel.querySelector('[data-proof="local"]');
+    const channelStatus=window.pywebview?.api?.reminder_profile;
+    const now=performance.now();
+    if(!force&&now<Number(panel.dataset.nextCheck)&&(channelStatus||el.dataset.ok!=='true'))return;
+    panel.dataset.nextCheck=String(now+10000);
     const seq=panel.dataset.sequence=String(Number(panel.dataset.sequence||0)+1);
-    let result='暂时无法核对',ok=false;
+    let result='暂时无法核对',ok=false,timer;
+    if(!channelStatus&&el.dataset.ok==='true'){
+      el.textContent=result;
+      el.dataset.ok='false';
+    }
     try{
-      const [prefs,channel]=await Promise.all([current.api('reminders/status'),
-        window.pywebview?.api?.reminder_profile?.('personal-status')]);
-      if([prefs.enabled,prefs.muted,prefs.quiet].every(x=>typeof x==='boolean')){
+      const [prefs,channel]=await Promise.race([
+        Promise.all([ctx.api('reminders/status'),channelStatus?.('personal-status')]),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve([]),5000)})
+      ]);
+      if(prefs&&[prefs.enabled,prefs.muted,prefs.quiet].every(x=>typeof x==='boolean')){
         result=!prefs.enabled?'未开启':prefs.muted?'今天静音':prefs.quiet?'免打扰时段':
-          channel==='isolated'?'测试模式 · 不推送':channel==='native'?'可用 · 仅运行时':'仅前台可用';
+          channel==='isolated'?'测试模式 · 不推送':channel==='native'?'可用 · 仅运行时':
+          channel==='foreground'?'仅前台可用':'暂时无法核对';
         ok=prefs.enabled&&!prefs.muted&&!prefs.quiet&&channel==='native';
       }
-    }catch{}
-    if(!panel.isConnected||!panel.open||!personal()||panel.dataset.sequence!==seq)return;
-    el.textContent=result;
+    }catch{}finally{clearTimeout(timer)}
+    if(!visible()||panel.dataset.sequence!==seq)return;
+    if(el.textContent!==result)el.textContent=result;
     el.dataset.ok=String(ok);
   }
   async function copyInspection(panel){
@@ -275,12 +294,12 @@
         '<div class="ad-actions">'+btn('copy','复制登录链接',true)+btn('launch','用默认浏览器打开')+'</div>')+
       '<div class="ad-date"><span class="ad-remaining"></span>'+btn('cancel',s.enabled?'取消连接':'取消并修改范围')+'</div>';
   }
-  async function copyLink(url){
+  async function copyLink(url,active){
     try{
       await navigator.clipboard.writeText(url);
       return true;
     }catch{
-      if(!dialog?.dialog.open)return false;
+      if(!active())return false;
       const input=document.createElement('input');
       input.value=url;input.readOnly=true;input.className='ad-link';
       input.setAttribute('aria-label','登录链接，请复制后在本机浏览器打开');
@@ -357,11 +376,14 @@
     if(run)run.disabled=s.code==='syncing';
   }
   async function perform(action,data={}){
-    if(busy||!personal())return;
-    busy=true;request++;
+    if(!personal()||!dialog?.dialog.open||busy===dialog)return;
+    const owner=dialog,ctx=current,turn=++request;
+    const active=()=>owns(owner,ctx,turn);
+    busy=owner;
     dialog.error('');
     try{
       const {loginUrl,launchError,...r}=await ask(action,{...data,detail:true});
+      if(!active())return;
       if(action==='disable')current.toast('本机已停用。两端的记录都会保留。');
       if(action==='policy'){choices={};signature='';current.toast('已保存，连接后按新范围同步。')}
       if(action==='resolve'){choices={};signature='';current.toast('已提交选择，将核对最新版本。')}
@@ -371,9 +393,13 @@
       if(dialog.dialog.open){
         render(r);
         if(launchError)dialog.error(launchError);
-        if(loginUrl){
+        if(loginUrl&&r.code==='browserGrant'&&!r.claimed&&r.seconds>0){
+          const until=performance.now()+1000*r.seconds;
+          const canCopy=()=>active()&&!document.hidden&&performance.now()<until;
+          if(!canCopy())return;
           dialog.body.querySelector('.ad-link')?.remove();
-          const copied=await copyLink(loginUrl);
+          const copied=await copyLink(loginUrl,canCopy);
+          if(!canCopy())return;
           const note=dialog.body.querySelector('.ad-state');
           if(note)note.textContent=copied?'已复制，请在本机浏览器粘贴':'请手动复制下方链接';
           if(copied){
@@ -382,13 +408,19 @@
           }
         }
       }
-    }catch(e){noteError(e)}
-    finally{busy=false}
+    }catch(e){if(active())owner.error(e.message)}
+    finally{if(busy===owner)busy=null}
   }
   async function open(){
     if(!personal()||!bridge()||dialog?.dialog.open)return;
-    request++;signature='';choices={};
+    const turn=++request,ctx=current;
+    signature='';choices={};
     dialog=window.ByTimeFeatures.layer('自动同步','私有日记',contents());
+    const owner=dialog;
+    owner.dialog.addEventListener('close',()=>{
+      owner.body.querySelector('.ad-link')?.remove();
+      if(busy===owner)busy=null;
+    },{once:true});
     dialog.dialog.classList.add('ad-dialog');
     const panel=dialog.body.querySelector('.ad-proof');
     panel.addEventListener('toggle',()=>{
@@ -449,10 +481,13 @@
       void perform(key,key==='resolve'?{choices}:key==='disable'?{confirm:true}:{});
     });
     if(!names){
+      let loaded;
       try{
-        const ref=await current.api('diary/status',{method:'POST',headers:{'X-ByTime':'diary'},body:'{}'});
-        names={labels:ref.labels,foods:ref.foods};
-      }catch{names={labels:{},foods:{}}}
+        const ref=await ctx.api('diary/status',{method:'POST',headers:{'X-ByTime':'diary'},body:'{}'});
+        loaded={labels:ref.labels,foods:ref.foods};
+      }catch{loaded={labels:{},foods:{}}}
+      if(!owns(owner,ctx,turn))return;
+      names=loaded;
     }
     await perform('open');
   }

@@ -226,15 +226,17 @@ function watermark(host,s,point,state,previous){
   const m=structuredClone(host.getWatermark(s.access,point.date));
   require(object(m),'unknown');
   s.assertScope(m);
-  require(m.date===point.date&&version(m.version)&&version(m.checkedAt),'unknown');
-  require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt&&
-    m.version>=state.version,'stale');
-  // A newer stop is evidence too. Even another instance using this grant
-  // must not revive a candidate from an older or equally timed replica.
+  require(m.date===point.date&&version(m.checkedAt),'unknown');
+  require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt,'stale');
+  // Channel changes can arrive before the accompanying diary replica catches
+  // up. Preserve a trusted stop without ever lowering the diary version.
+  const paused=m.primary!=='dot'||m.muted!==false||m.pending!==false||m.notified!==false;
   state.checkedAt=m.checkedAt;
+  if(paused)state.suspendedAt=m.checkedAt;
+  require(version(m.version),'unknown');
+  require(m.version>=state.version,'stale');
   state.version=m.version;
-  if(m.primary!=='dot'||m.muted!==false||m.pending!==false||m.notified!==false){
-    state.suspendedAt=m.checkedAt;
+  if(paused){
     require(m.primary!=='desktop','desktop');
     require(m.muted!==true,'muted');
     require(m.notified!==true,'duplicate');

@@ -282,6 +282,29 @@ test('临时停止期间已出现新版，之后只有时间变新而日记版�
   assert.equal(f.reads,0);
 });
 
+test('新收到的暂停信号即使版本滞后，也不能由更早或同一时刻的允许状态解除',async()=>{
+  for(const stop of [{muted:true},{primary:'desktop'},{pending:true},{notified:true}]){
+    const f=fixture();
+    assert.equal((await f.c.probe(yes)).status,'read');
+    const old=f.mark;
+    f.enable();
+    const later=old.checkedAt+1000;
+    f.mark={...old,...stop,version:old.version-1,checkedAt:later};
+    await f.check('stale');
+    f.c=f.create();f.enable();
+    f.mark={...old};
+    await f.check('stale');
+    f.mark.checkedAt=later;
+    await f.check('stale');
+    f.mark.checkedAt++;
+    f.mark.version--;
+    await f.check('stale');
+    assert.equal(f.reads,1);
+    f.mark.version++;
+    await f.check('candidate');
+  }
+});
+
 test('双读只提供一项固定动作，重放、同会话实例和无关版本更新不重复',async()=>{
   const f=fixture();
   f.day.tasks[0].title='伪造姓名';
