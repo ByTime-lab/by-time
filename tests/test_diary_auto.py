@@ -116,6 +116,31 @@ class Automatic(TestCase):
         self.pc.reload_grant()
         self.config=self.pc.grant
 
+    def test_overlap_does_not_clear_completed_before_resolution(self):
+        self.bind("meals")
+        self.write("meals",name="午餐",items=[dict(foodId=1,grams=115)])
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO meal_days(user_id,date) VALUES(2,?)",(TODAY,))
+        self.server.change("meal","other",dict(slot="午餐",
+            dishes=[dict(name="米饭",items=[dict(foodId=1,grams=104)])]))
+        self.server.change("complete","all",True)
+        result=self.cycle()
+        self.assertEqual(len(result["conflicts"]),1)
+        self.assertTrue(self.db.execute("SELECT 1 FROM meal_days WHERE user_id=2 AND date=?",(TODAY,)).fetchone())
+        self.assertIn(("complete","all"),self.server.records()["records"])
+        self.assertEqual(result["outgoing"],0)
+        self.assertEqual(result["incoming"],0)
+
+    def test_photo_meal_aliases_never_allow_unverified_duplicate(self):
+        self.bind("meals")
+        self.write("meals",name="午饭",dishes=[dict(name="米饭",items=[dict(foodId=1,grams=115)],amountSource="photo")])
+        self.server.change("meal","other",dict(slot="午餐",
+            dishes=[dict(name="米饭",items=[dict(foodId=1,grams=104)])]))
+        first=self.cycle()
+        self.assertEqual(first["checkMeals"],[TODAY])
+        self.assertEqual(len(self.store.records(self.db,2,"meals")),1)
+        self.assertFalse(first["incoming"] or first["outgoing"])
+
     def test_policy_widen_narrow_reopen_rechecks_hidden_changes(self):
         self.bind("recovery")
         old=self.config.copy()

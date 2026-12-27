@@ -7,7 +7,7 @@ record IDs. Its standard three-way merge returns the confirmed rows to SQLite.
 from datetime import date
 import json
 
-from . import diary_auto as auto, diary_reviews as reviews, diary_sync as sync
+from . import diary_auto as auto, diary_reviews as reviews, diary_sync as sync, meal_plans
 from .diary_records import fields, numeric, require, title, MEALS, checked_work
 from .formulas import divided_recipe, meal_totals, training_stats
 
@@ -120,7 +120,7 @@ def check_overlap(store, db, day, args):
         slot=edits.get("slot")
         if not slot:
             slot=snapshot(db,day,args["id"])[0]["slot"]
-        require(not any(m["name"]==slot or slot=="其他" and m["name"] not in MEALS for m in targets["meal"]),
+        require(not any(meal_plans.canonical_slot(m["name"])==slot for m in targets["meal"]),
                 "这天已记录同一餐次。请先核对原记录，或只保留分析。")
     else:
         names={reviews.exercise_key(m["name"]) for m in edits["moves"]}

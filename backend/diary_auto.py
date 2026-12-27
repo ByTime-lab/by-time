@@ -302,8 +302,13 @@ def split_plan(plan, cfg, choices):
                 options[key] = chosen
             else:
                 conflicts.append({**item, "token":token})
+    # A day's completion flag depends on all meal rows. A partial sync
+    # cannot decide that flag until the user has resolved the meal conflict.
+    defer_meals=any(c["kind"]=="meal" for c in conflicts)
     kept = []
     for p in plan["pairs"]:
+        if defer_meals and p["kind"] in ("meal","complete","menu"):
+            continue
         key = p.get("group") or sync.choice_key(plan,p)
         if key not in options and ("group" in p or p["action"] in ("conflict","delete")):
             continue

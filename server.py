@@ -15,7 +15,7 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from backend import body_heatmap, canteen, diary_sync, meal_plans
+from backend import body_heatmap, canteen, diary_sync, meal_changes, meal_plans
 from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
@@ -46,6 +46,11 @@ class Handler(BaseHTTPRequestHandler):
         self.store=store
         self.cache_dir=cache_dir
         super().__init__(*args,**kwargs)
+
+    def log_message(self, format, *args):
+        # BaseHTTPRequestHandler also logs malformed URLs outside do_GET.
+        # Avoid recording its arguments or the caller's local file paths.
+        pass
 
     def log_request(self, code="-", size="-"):
         # Request targets can contain dates, measurements and search strings.
@@ -462,6 +467,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,meal_preview.photo_draft(data));return
                 if method=="POST" and route=="meals/preview":
                     self.json_out(200,meal_preview.estimate(data));return
+                if method=="POST" and route=="meals/undo":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_changes.change(self.store,db,uid,"UNDO",None,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="recipes/parse":
                     self.json_out(200,recipe_text.parse_recipe(data.get("text"), FOODS, DISH_REFERENCES.values()));return
                 if method=="POST" and route=="next-training/parse":
@@ -560,14 +569,17 @@ class Handler(BaseHTTPRequestHandler):
                     or (kind!="profile" and (method=="POST")!=(rec is None))):
                     raise Problem(405,"操作方式不受支持。")
                 db.execute("BEGIN IMMEDIATE")
-                result=self.store.write(db,uid,kind,method,int(rec) if rec else None,data)
+                if kind=="meals":
+                    result=meal_changes.change(self.store,db,uid,method,int(rec) if rec else None,data)
+                else:
+                    result=self.store.write(db,uid,kind,method,int(rec) if rec else None,data)
                 db.commit()
                 self.json_out(200,result)
         except Problem as exc:
             self.json_out(exc.status,{"error":exc.message})
         except Missing as exc:
             self.json_out(404,{"error":str(exc)})
-        except workout_sets.StaleWorkout as exc:
+        except (workout_sets.StaleWorkout,meal_changes.StaleMeal) as exc:
             self.json_out(409,{"error":str(exc)})
         except (ValueError,OverflowError) as exc:
             msg=str(exc)
@@ -604,6 +616,10 @@ def main():
 class LocalHTTPServer(ThreadingHTTPServer):
     # The dashboard opens several local stylesheet/script connections together.
     request_queue_size = 64
+
+    def handle_error(self, request, client_address):
+        # Failures before the application handler runs can include request text.
+        print("本机连接处理失败，已隐藏请求内容。",file=sys.stderr)
 
 
 if __name__=="__main__":

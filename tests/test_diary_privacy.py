@@ -29,6 +29,22 @@ def sensitive_examples():
 
 
 class DiaryPrivacy(unittest.TestCase):
+    def test_malformed_request_and_thread_failure_cannot_log_private_text(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from server import Handler, LocalHTTPServer
+        sink=StringIO()
+        handler=object.__new__(Handler)
+        handler.client_address=("127.0.0.1",0)
+        with redirect_stderr(sink):
+            handler.log_error("Bad request syntax %s","synthetic-private-text")
+            try:
+                raise ValueError("synthetic-private-text")
+            except ValueError:
+                LocalHTTPServer.handle_error(None,None,("synthetic-private-text",0))
+        self.assertNotIn("synthetic-private-text",sink.getvalue())
+        self.assertNotIn("Traceback",sink.getvalue())
+
     def test_sensitive_user_text_is_blocked_without_echo(self):
         for index, value in enumerate(sensitive_examples()):
             with self.subTest(example=index):

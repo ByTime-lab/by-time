@@ -49,6 +49,14 @@ class ReviewFlow(TestCase):
     def current(self):
         return self.call("reviews",dict(date=TODAY))
 
+    def test_old_slot_alias_cannot_silently_create_a_second_meal(self):
+        with self.db:
+            self.store.write(self.db,2,"meals","POST",None,dict(date=TODAY,name="午饭",
+                items=[{"foodId":1,"grams":120}]))
+        with self.assertRaisesRegex(ValueError,"同一餐次"):
+            self.queue(dict(self.draft,edits={**self.edits,"slot":"午餐"}))
+        self.assertIsNone(self.current()["decision"])
+
     def test_preview_is_read_only_unknowns_not_zero(self):
         before=self.db.total_changes
         preview=self.call("review-preview",self.draft)

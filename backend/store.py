@@ -14,7 +14,7 @@ from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingred
 from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal
-from . import mealmedia
+from . import mealmedia, meal_changes
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
 from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews
@@ -412,7 +412,8 @@ class Store:
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
                               +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
-                              +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA)
+                              +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
+                              +meal_changes.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -503,6 +504,9 @@ class Store:
                 "SELECT w.*, m.session_id, m.position, m.phase_override FROM (SELECT * FROM workouts"
                 + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id ORDER BY w.date,w.id", params,
             ).fetchall()
+        elif kind=="meals":
+            rows = db.execute("SELECT m.*, v.revision FROM meals m JOIN meal_revisions v ON v.meal_id=m.id"
+                              +where+" ORDER BY date,id",params).fetchall()
         else:
             rows = db.execute(f"SELECT * FROM {table}"+where+" ORDER BY date,id",params).fetchall()
         out=[]
@@ -561,7 +565,7 @@ class Store:
                     if dishes:
                         dishes[0].update(totals=totals,totalsKnown=known,
                                          amountSource=diary_records.SOURCES[entry["source"]],**extra)
-                out.append(dict(id=r["id"],date=r["date"],name=r["name"],items=items,totals=totals,
+                out.append(dict(id=r["id"],date=r["date"],name=r["name"],items=items,totals=totals,revision=r["revision"],
                                 dishes=dishes,dishNames=names,totalsKnown=known,**extra))
         else:
             for r in rows:
@@ -611,14 +615,16 @@ class Store:
                     profile=profile,mealPatterns=[{"id":v["id"],"title":v["title"]} for v in diet_patterns.library()["patterns"]
                                                   if v["recommendation_mode"]=="meal_filter"],foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=self.exercises(db,uid),meals=meals,workouts=workouts,metrics=metrics,
                     goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],
-                    plannedMeals=meal_plans.display(db,uid),
+                    plannedMeals=meal_plans.display(db,uid,meals),
                     liftTests=[{k:r[k] for k in ("date","metric","value")} for r in performance.records(db,uid,date.today().isoformat())
                                if r["metric"] in ("squat-max","bench-max","deadlift-max")],
                     mealPhotos=mealmedia.list_images(db,uid),mealPhotoConsent=mealmedia.consent(db,uid),
                     summary=summary,coach=evaluate(profile,summary,metrics,today_work,selected),
                     ai={"configured":False,"photo":False,"message":"未连接外部模型，当前使用本地规则。"})
 
-    def write(self,db,uid,kind,method,rec,data):
+    def write(self,db,uid,kind,method,rec,data,*,_restore_meal=False):
+        if kind=="meals" and ("requestId" in data or "revision" in data):
+            return meal_changes.change(self,db,uid,method,rec,data)
         def mark(rid,action):
             # Track changed fields only. User data is removed on deletion.
             db.execute("INSERT INTO edits(user_id,kind,object_id,action,recorded_at,fields) VALUES(?,?,?,?,?,?)",
@@ -665,7 +671,11 @@ class Store:
                 return {"ok":True,"id":rec}
         if kind=="meals":
             d,name,dishes=clean_meal(data)
+            if d>date.today().isoformat():
+                raise ValueError("实际用餐不能选未来日期，可先加入用餐计划。")
             label_values=data.get("labelValues")
+            if old and not _restore_meal:
+                meal_changes.protect_source(db,rec,dishes,data.get("labelSource") if label_values is not None else None)
             if label_values is not None:
                 if len(dishes)!=1 or not dishes[0][0] or dishes[0][1] or dishes[0][3] or dishes[0][5]:
                     raise ValueError("同一餐请选择营养标签或食材明细。")
@@ -691,6 +701,8 @@ class Store:
                 db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
             if label_values is not None:
                 db.execute("INSERT INTO diary_meal_labels VALUES(?,?,?)",(rec,pack(label_values),data["labelSource"]))
+            if old:
+                meal_plans.recheck_link(db,uid,rec)
         else:
             if kind=="metrics" and not old:
                 d=day(data.get("date",date.today().isoformat()))

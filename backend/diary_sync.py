@@ -169,7 +169,7 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
             ON m.user_id=i.user_id AND i.kind='meal' AND i.local_id=CAST(m.id AS TEXT)
             WHERE m.user_id=? AND m.date=?""", (uid, day)):
             if ("meal", stable) in local_hidden:
-                local_slots.add(name if name in records.MEALS else "其他")
+                local_slots.add(records.meal_plans.canonical_slot(name, None))
     buckets = {}
     held = False
     for p in fresh:
@@ -178,10 +178,11 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
         v = p["local"] or p["cloud"]
         if p["kind"] == "meal":
             slots = cloud_slots if p["local"] else local_slots
-            if v["slot"] in slots or None in slots:
+            slot=records.meal_plans.canonical_slot(v.get("mealName",v["slot"]), None)
+            if slots and (slot is None or slot in slots or None in slots):
                 p["held"] = held = True
                 continue
-            sig = ("meal", v["slot"])
+            sig = ("meal", slot or "其他")
         elif p["kind"] == "work" and reviewed and v["completedSets"]:
             sig = ("work", diary_reviews.exercise_key(v["name"]), v["phase"], v["measure"])
         else:
@@ -261,12 +262,14 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
     for loose in (False,True):
         candidates={}
         for (kind,rid),b in remote_rows.items():
-            if kind not in records.TABLES or loose and kind!="work" or (kind,rid) in blocked:
+            # Independently numbered servings may be two real meals. Compare
+            # them after privacy exclusions, with the option to retain both.
+            if kind=="meal" or kind not in records.TABLES or loose and kind!="work" or (kind,rid) in blocked:
                 continue
             sig=workout_identity(b) if loose else match_value(kind,b)
             candidates.setdefault((kind,sig),[]).append(rid)
         for (kind,lid),a in list(remaining.items()):
-            if kind not in records.TABLES or loose and kind!="work":
+            if kind=="meal" or kind not in records.TABLES or loose and kind!="work":
                 continue
             sig=workout_identity(a) if loose else match_value(kind,a)
             matches=candidates.get((kind,sig))
@@ -318,6 +321,7 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
             for p in items:
                 p["group"]=day+"/group/"+sig
     held=check_review_collisions(db,uid,day,fresh,remote.get("reviews",[]),unmatched_local,unmatched_cloud)
+    records.meal_plans.flag_overlaps(day,fresh)
     if held:
         result=[p for p in result if not p.get("held") and p["kind"]!="complete"]
     # A changed meal list always invalidates a previous "finished" flag, unless copying an entire new day.
@@ -555,8 +559,17 @@ def acknowledge(store,db,uid,obj):
                 if signature!=EMPTY:
                     # Store only hashes in the long-lived baseline, never archived medical or meal values.
                     require((kind,lid) in shaped,"本机无法完整表示这条日记，已撤回本次写入。")
+                    value=shaped[kind,lid]
+                    local_signature=digest(value)
+                    if (kind=="menu" and value["status"]=="planned" and
+                            digest({**value,"status":"done"})==signature):
+                        # Pulling a meal deletion or move unlinks its local plan.
+                        # This is a new local edit, never part of the receipt.
+                        # Compare again before sending it, including concurrent changes.
+                        local_signature=signature
+                        state["partial"]=True
                     db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
-                               (uid,storage_day,kind,lid,rid,digest(shaped[kind,lid]),signature,protected))
+                               (uid,storage_day,kind,lid,rid,local_signature,signature,protected))
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
                        (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],
                         EMPTY if state.get("partial") else local_digest(shaped,blocked,day),stamp()))
