@@ -345,7 +345,11 @@ try {
   await hideWindow('minimize', nativeWindow.handle);
   const agendaUrl=url+'api/schedule?mode=personal';
   const setAgenda=async body=>{
-    const r=await fetchLocal(agendaUrl,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const view=await fetchLocal(agendaUrl);
+    assert.equal(view.status,200);
+    const {revision}=await view.json();
+    assert.ok(revision);
+    const r=await fetchLocal(agendaUrl,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,revision})});
     assert.equal(r.status,200,await r.text());
   };
   const clock=new Date().toTimeString().slice(0,5);
