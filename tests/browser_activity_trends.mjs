@@ -77,6 +77,50 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await keys('ArrowUp');
   assert.match(await inner('.at-compare'),/75 至 80 公斤/);
 
+  await js(`(()=>{
+    window.shareCopies=[];
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>window.shareCopies.push(v)}});
+    const create=URL.createObjectURL.bind(URL);
+    URL.createObjectURL=value=>{window.shareFile=value;return create(value)};
+    HTMLAnchorElement.prototype.click=function(){window.shareName=this.download};
+  })()`);
+  await op('share');
+  const ready=async()=>see('.bs-dialog [data-share-copy]:not(:disabled)');
+  await ready();
+  const cardText=()=>js("document.querySelector('.bs-card .sr-only')?.textContent");
+  const privateDetails=/体重|深蹲|睡眠|视频|时间|餐|疲劳|强度|训练量|2,335|73\.9|https:|fixture/;
+  assert.match(await cardText(),/平板卧推[\s\S]*72\.5 公斤 → 本次 75 公斤 · \+2\.5 公斤/);
+  assert.doesNotMatch(await cardText(),privateDetails);
+  await language('单组负重卡');await shot('one-set-390');
+  await view(1220,850);await shot('one-set');
+  await click('[data-share-copy]');
+  const copied=()=>js("window.shareCopies.at(-1)");
+  assert.equal(await copied(),'BT '+await cardText());
+  await click('[data-share-download]');
+  assert.equal(await js('window.shareName'),'步时-分享卡.png');
+  const png=await js(`(async()=>{
+    const data=new DataView(await window.shareFile.arrayBuffer()),chunks=[];
+    for(let i=8;i+12<=data.byteLength;i+=data.getUint32(i)+12)chunks.push(String.fromCharCode(...new Uint8Array(data.buffer,i+4,4)));
+    return [...new Set(chunks)]
+  })()`);
+  assert.ok(png.includes('IDAT')&&png.includes('IEND'));
+  assert.ok(!png.some(k=>/^(tEXt|zTXt|iTXt|eXIf|tIME)$/.test(k)));
+  await click('dialog [value=movement]');await ready();
+  assert.equal(await js("document.querySelector('dialog [value=icon]').disabled"),true);
+  await click('dialog [value=comparison]');await ready();
+  await click('[data-public-link]');await ready();await click('[data-share-copy]');
+  assert.doesNotMatch(await copied(),/卧推|上次|72\.5|2\.5 公斤|日记|体重|深蹲/);
+  assert.ok((await copied()).endsWith('https://github.com/ByTime-lab/by-time'));
+  await click('.bs-dialog [data-close]');
+  await op('share');await ready();
+  assert.equal(await js("document.querySelector('[data-public-link]').checked"),false);
+  await js("window.dispatchEvent(new Event('bytime-diary-update'))");
+  assert.equal(await js("!!document.querySelector('.bs-card canvas')"),false);
+  await click('dialog [value=icon]');
+  assert.equal(await js("document.querySelector('[data-share-download]').disabled"),true);
+  await click('.bs-dialog [data-close]');
+  assert.equal(await js('shareCopies.length'),2);
+  await view(390,844);
   for(const [width,height] of [[360,800],[390,844],[1280,850],[1440,900]]) {
     await view(width,height);
     for (const theme of ['dark','light']) {
@@ -126,7 +170,16 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   assert.match(await inner('.at-detail'),/当天没有训练组次/);
   await keys('ArrowRight'); assert.match(await inner('.at-detail'),/0 小时/);
   await keys('ArrowRight'); assert.match(await inner('.at-detail'),/负重未知/);
+  assert.equal(await js("!!document.querySelector('[data-at-op=share]')"),false);
   await keys('ArrowRight'); assert.match(await inner('.at-detail'),/0 公斤/);
+  await op('share');await ready();
+  assert.doesNotMatch(await cardText(),/纪录|上次|持平|单组对照/);
+  assert.match(await cardText(),/本次 0 公斤/);
+  await js("Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});true");
+  await click('[data-share-copy]');
+  assert.equal(await js("document.querySelector('.bs-actions textarea').value"),'BT '+await cardText());
+  await click('.bs-dialog [data-close]');
+  await js(`document.querySelector('${active}').focus()`);
   await keys('End'); assert.equal(await selected(),today);
   await click('[data-at-record]:nth-child(5)');
   await op('compare');

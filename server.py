@@ -478,6 +478,11 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="GET":
                     db.execute("BEGIN")
+                    if route=="report" and q.get("view")=="card":
+                        from backend.reports import load_card
+                        result=load_card(self.store,db,uid,q.get("from",selected),q.get("to",selected),
+                                         q.get("bucket","day"),q.get("fields","training"))
+                        self.json_out(200,result);return
                     if route=="companion":
                         today=date.today().isoformat()
                         local={"today":today, "profile":self.store.read_profile(db,uid),

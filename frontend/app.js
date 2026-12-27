@@ -65,6 +65,7 @@
     try{
       const next=await fetchProfile(target);
       window.ByTimeFeatures?.close();
+      window.ByTimeShare?.close();
       window.ByTimeMealEditor?.dismissReceipt?.();
       window.ByTimeNextTraining?.dismissReceipt?.();
       ++profileGeneration;mode=target;state=next;

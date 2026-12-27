@@ -58,7 +58,7 @@
     return [date,date];
   }
 
-  const load = (ctx, start, end, period) => ctx.api('report?'+new URLSearchParams({from:start,to:end,bucket:period}));
+  const load = (ctx, start, end, period, fields=null) => ctx.api('report?'+new URLSearchParams({from:start,to:end,bucket:period,...(fields?{view:'card',fields:fields.join(',')}:{})}));
   const operations = (w, planned=false) => {
     const count=planned?w.sets:w.actualSets;
     const phase={warmup:'热身 ',mobility:'活动度 '}[w.phase]||'';
@@ -81,90 +81,131 @@
     setTimeout(()=>URL.revokeObjectURL(url),1200);
   }
 
-  function open(context,{period='day',date=context.state.today,training=false}={}) {
+  const output='<div class="bs-result"><p class="bs-feedback" role="status"></p><article class="bs-card" aria-label="分享卡预览" hidden></article></div>'+
+    '<div class="bs-actions">'+btn('保存图片','data-share-download disabled',true)+btn('复制文字','data-share-copy disabled')+
+    '<span class="bs-info" role="status"></span><textarea hidden readonly aria-label="分享短文"></textarea></div>';
+  const credit='<label class="bs-credit"><input type="checkbox" data-public-link>附公开项目链接</label>';
+  function publisher(d,ctx){
+    const article=query(d,'.bs-card'),feedback=query(d,'.bs-feedback'),note=query(d,'.bs-info');
+    const save=query(d,'[data-share-download]'),copy=query(d,'[data-share-copy]'),fallback=query(d,'textarea');
+    let file,text,sequence=0,expired=false;
+    const live=()=>!expired&&d.open&&d.isConnected&&ctx.isCurrent?.()!==false;
+    function clear(message=''){
+      sequence++;file=text=null;
+      fallback.hidden=article.hidden=save.disabled=copy.disabled=true;
+      fallback.value=note.textContent='';
+      article.replaceChildren();feedback.textContent=expired?'记录有变动，请关闭后重新选择。':message;
+    }
+    const project=()=>query(d,'[data-public-link]').checked;
+    async function draw(render){
+      clear();
+      if(!live())return;
+      const n=sequence;
+      try{
+        const result=render(project());
+        if(!result)return clear('所选内容暂无可展示的记录。');
+        const {canvas,description}=result;
+        article.replaceChildren(canvas,description);article.hidden=false;
+        const draft='BT '+result.text+(project()?'\nhttps://github.com/ByTime-lab/by-time':'');
+        const image=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+        if(!live()||n!==sequence)return;
+        if(!image)throw Error();
+        file=image;text=draft;save.disabled=copy.disabled=false;
+      }catch{if(n===sequence)clear('暂时无法生成卡片，请重新选择。')}
+    }
+    save.onclick=()=>{if(file&&live())download(file,'步时-分享卡.png')};
+    copy.onclick=async()=>{
+      if(!text||!live())return;
+      const n=sequence;
+      try{
+        await navigator.clipboard.writeText(text);
+        if(live()&&n===sequence)note.textContent='已复制所选内容';
+      }catch{
+        if(!live()||n!==sequence)return;
+        fallback.value=text;fallback.hidden=false;fallback.select();
+        note.textContent='请手动复制下方文字';
+      }
+    };
+    const changed=()=>{expired=true;clear()};
+    window.addEventListener('bytime-diary-update',changed);
+    d.addEventListener('close',()=>{window.removeEventListener('bytime-diary-update',changed);clear()},{once:true});
+    return {clear,draw};
+  }
+
+  function open(context,{period='day',date=context.state.today}={}) {
     date=variableDate(date,context.state.today);
-    const defaults=training?['training','pr']:Object.keys(labels).filter(key=>key!=='load');
+    const defaults=['training'];
     const d=box('制作分享卡','<div class="bs-studio"><div class="bs-options"><div class="bs-fields"><label class="fx-field"><span>范围</span><select name="share-period">'+
       Object.entries(periods).map(([k,v])=>'<option value="'+k+'" '+(k===period?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
       dateInput('日期','share-date',date,context.state.today)+'</div><fieldset class="bs-toggles"><legend>卡片内容</legend>'+
-      checkboxes(Object.keys(labels),defaults)+'</fieldset><details class="bs-picks" hidden><summary>展示动作</summary><div></div></details>'+
+      checkboxes(Object.keys(labels),defaults)+'</fieldset>'+credit+'<details class="bs-picks" hidden><summary>展示动作</summary><div></div></details>'+
       '<div class="bs-gallery">'+btn('饮食照片','data-share-photo="meal"')+btn('健身照片','data-share-photo="fitness"')+'</div></div>'+
-      '<div class="bs-result"><p class="bs-feedback" role="status"></p><article class="bs-card" aria-label="分享卡预览" hidden></article></div>'+
-      '<div class="bs-actions">'+btn('保存图片','data-share-download',true)+btn('分享图片','data-native-share hidden')+'</div></div>');
+      output+'</div>');
     d.classList.add('bs-share');
-    const p=query(d,'[name=share-period]'), anchor=query(d,'[name=share-date]'), feedback=query(d,'.bs-feedback');
-    const article=query(d,'.bs-card'), save=query(d,'[data-share-download]'), native=query(d,'[data-native-share]');
+    const p=query(d,'[name=share-period]'),anchor=query(d,'[name=share-date]'),art=publisher(d,context);
     const trend=query(d,'[value=trend]');
     const picker=query(d,'.bs-picks');
-    let report,file,sequence=0,drawing=0,ids=new Set();
+    let report,sequence=0,ids=new Set(),selectedIds=null;
     function refreshChoices(){
-      picker.hidden=!report||!chosen(d).includes('training')||report.movements.length<2;
+      picker.hidden=!report||!chosen(d).some(k=>['training','load','pr','trend'].includes(k))||report.movements.length<1;
       query(picker,'summary').textContent='展示动作　'+ids.size+' / '+(report?.movements.length||0)+' 项';
       picker.querySelectorAll('input').forEach(el=>{el.disabled=!el.checked&&ids.size>=6});
     }
     function choices(){
-      ids=new Set(report.movements.slice(0,6).map(m=>m.exerciseId));
+      // Once the user narrows the selection, changing dates must not
+      // reintroduce a hidden exercise or add newly observed movements.
+      const available=report.movements.map(m=>m.exerciseId);
+      ids=new Set(selectedIds?available.filter(id=>selectedIds.has(id)):available.slice(0,6));
       picker.open=false;
-      query(picker,'div').innerHTML='<small>最多六项。纪录随选择变化，总量含全部动作。</small>'+report.movements.map(m=>
+      query(picker,'div').innerHTML='<small>最多六项，只统计选中的动作。</small>'+report.movements.map(m=>
         '<label><input type="checkbox" value="'+m.exerciseId+'" '+(ids.has(m.exerciseId)?'checked':'')+'><span>'+esc(m.name)+'</span></label>').join('');
       refreshChoices();
     }
     picker.onchange=event=>{
       const id=Number(event.target.value);
       if(event.target.checked)ids.add(id);else ids.delete(id);
+      selectedIds=new Set(ids);
       paint();
     };
-    function unavailable(message) {
-      article.hidden=true;
-      feedback.textContent=message;
-      save.disabled=true;
-      native.hidden=true;
-      file=null;
-    }
-    async function paint(){
-      const current=++drawing;
-      if(!report) return;
-      if(!report.days.some(x=>x.meals.length||x.workouts.some(w=>w.actualSets)||x.weight!=null)) return unavailable('这段时间没有可分享的记录。');
+    function paint(){
+      if(!report)return;
       refreshChoices();
       const selection=chosen(d);
-      if(!selection.length)return unavailable('请选择至少一项卡片内容。');
-      save.disabled=true;
-      native.hidden=true;
-      file=null;
-      try {
-        const artwork=window.ByTimeShareCard.make(report,selection,p.value,ids);
-        if(!artwork)return unavailable('所选内容暂无可展示的记录。');
-        const {canvas,description}=artwork;
-        article.replaceChildren(canvas,description);
-        article.hidden=false;
-        feedback.textContent='';
-        const blob=await new Promise((resolve,reject)=>canvas.toBlob(image=>image?resolve(image):reject(Error('无法生成图片，请重试。')),'image/png'));
-        if(!d.isConnected||current!==drawing) return;
-        file=new File([blob],fileName('分享卡',report.start,report.end,'png'),{type:'image/png'});
-        save.disabled=false;
-        try{native.hidden=!navigator.canShare?.({files:[file]})}catch{native.hidden=true}
-      }catch(e){if(d.isConnected&&current===drawing) unavailable(e.message)}
+      if(!selection.length)return art.clear('请选择至少一项卡片内容。');
+      if(selection.includes('training')&&report.movements.length&&!ids.size){
+        picker.open=true;
+        return art.clear('请为这个日期选择要展示的动作。');
+      }
+      return art.draw(link=>window.ByTimeShareCard.make(report,selection,p.value,ids,link));
     }
     async function prepare(){
       const current=++sequence;
-      drawing++;
       trend.disabled=trend.closest('label').hidden=p.value==='day';
       report=null;
       picker.hidden=true;
-      unavailable('正在读取记录…');
-      if(!anchor.validity.valid) return unavailable('请选择有效的日期。');
+      art.clear('正在读取记录…');
+      if(!anchor.validity.valid) return art.clear('请选择有效的日期。');
       try {
         const [start,end]=bounds(p.value,anchor.value);
-        const result=await load(context,start,end,p.value);
+        const fields=chosen(d);
+        if(!fields.length)return art.clear('请选择至少一项卡片内容。');
+        const result=await load(context,start,end,p.value,fields);
         if(!d.isConnected||current!==sequence) return;
+        if(result.mode!==context.mode||result.start!==start||result.end!==end)throw Error();
+        // Older servers return the full notebook for unknown query options.
+        // Never render that response as a minimized card.
+        if(!Array.isArray(result.cardFields)||JSON.stringify(result.cardFields)!==JSON.stringify(fields.sort())||
+          result.days.some(day=>!Number.isInteger(day.meals)))
+          return art.clear('请更新步时服务后再制作分享卡。');
         report=result;
         choices();
         await paint();
-      }catch(e){if(d.isConnected&&current===sequence) unavailable(e.message)}
+      }catch(e){if(d.isConnected&&current===sequence) art.clear('无法读取所选记录，请重试。')}
     }
+    anchor.oninput=()=>{sequence++;report=null;picker.hidden=true;art.clear('请确认日期。')};
     p.onchange=anchor.onchange=prepare;
-    query(d,'.bs-toggles').onchange=paint;
-    save.onclick=()=>{if(file) download(file,file.name)};
+    query(d,'.bs-toggles').onchange=prepare;
+    query(d,'[data-public-link]').onchange=paint;
     d.querySelectorAll('[data-share-photo]').forEach(button => {
       button.onclick = () => {
         const [from, to] = bounds(p.value, anchor.validity.valid ? anchor.value : context.state.today);
@@ -172,12 +213,27 @@
         window.ByTimePhotoGallery.open(context, button.dataset.sharePhoto, {from, to});
       };
     });
-    native.onclick=async()=>{
-      if(!file) return;
-      try{await navigator.share({files:[file],title:'步时运动与饮食记录'})}
-      catch(e){if(e.name!=='AbortError') feedback.textContent='系统分享暂不可用，可先保存图片。'}
-    };
     prepare();
+  }
+
+  function compare(context,source){
+    const previous=source.previous;
+    const flags=[['movement','动作名称'],['icon','动作图标'],...(previous?[['comparison','与上次对比']]:[])];
+    const d=box('分享这一组','<div class="bs-studio"><div class="bs-options"><p class="bs-range">'+
+      dateLabel(source.date)+'</p><fieldset class="bs-toggles"><legend>展示内容</legend>'+
+      flags.map(([key,label])=>'<label><input type="checkbox" name="include" value="'+key+'" checked>'+label+'</label>').join('')+
+      '</fieldset>'+credit+'<p class="bs-note">仅显示选中的正式组。'+(previous?'上次取同动作、同次数的已知最高负重。':'没有可比记录。')+
+      '</p></div>'+output+'</div>');
+    d.classList.add('bs-share','bs-single');
+    const art=publisher(d,context);
+    const icon=query(d,'[value=icon]'),movement=query(d,'[value=movement]');
+    function paint(){
+      icon.disabled=!movement.checked;
+      if(icon.disabled)icon.checked=false;
+      art.draw(project=>window.ByTimeShareCard.comparison(source,chosen(d),project));
+    }
+    d.onchange=paint;
+    paint();
   }
 
   function notebook(reports,selection) {
@@ -262,5 +318,5 @@
     prepare();
   }
 
-  window.ByTimeShare=Object.freeze({open,exportDialog,close:()=>active?.close()});
+  window.ByTimeShare=Object.freeze({open,compare,exportDialog,close:()=>active?.close()});
 })();

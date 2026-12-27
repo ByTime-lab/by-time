@@ -18,7 +18,7 @@ Windows 桌面入口使用 pywebview 和 WebView2，通过独立的本机回环�
 | `backend/reminders.py`、`desktop_reminders.py` | 依据本机时间和任务状态生成提醒。网页与桌面托盘共享事务和去重记录 |
 | `backend/formulas.py`、`coach.py` | 餐食解析与营养计算、训练统计和本地规则反馈 |
 | `backend/planning.py`、`journal.py` | 目标草案、有效期历史、按日完整性和复盘比较 |
-| `backend/workout_summary.py`、`reports.py`、`frontend/share-card.js` | 复盘和分享按动作归并相同剂量的组次。分享预览、保存和系统分享共用同一张本机画布 |
+| `backend/workout_summary.py`、`reports.py`、`frontend/share-card.js` | 复盘和分享按动作归并相同剂量的组次。卡片按勾选字段单独读取汇总，预览和保存共用本机画布。个人文本导出走独立的日记报告 |
 | `backend/muscle_atlas.py`、`body_heatmap.py` | 动作分工、解剖分区与合并肌群的去重、加权组、近七天负担和强度记录覆盖 |
 | `frontend/muscle-drawing.js`、`body-heatmap.js` | 正背面表层及深层图、局部放大、选肌肉查动作和训练日历联动 |
 | `backend/modelservice.py` | 模型服务配置、当前账户保护的密钥、经确认的模型调用 |

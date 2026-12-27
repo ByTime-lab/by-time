@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 from math import fsum
 
-from .store import day
+from .store import day, EX_MAP
 from . import nutrition_totals
 from .workout_summary import load_totals, movements, performed as _performed
 
@@ -63,11 +63,12 @@ def _best_improvements(daily_loads, start):
     for by_day in daily_loads:
         record = prior = before_gain = None
         for d, w in sorted(by_day.items()):
-            if w["weight"] is None:
-                continue
-            # Even an incomplete day contributes a known lower bound to the
-            # historical best. Dropping that day could invent a later record.
-            if not w.get("incomplete") and prior is not None and d >= start and w["weight"] > prior:
+            # An unknown earlier peak rules out all later personal-record
+            # claims, but does not erase a verified earlier gain. A pair
+            # of fully measured endpoints is still handled by _load_changes.
+            if w.get("incomplete") or w["weight"] is None:
+                break
+            if prior is not None and d >= start and w["weight"] > prior:
                 if record is None:
                     before_gain = prior
                 record = {"exerciseId": w["exerciseId"], **_lift_label(w), "date": d, "previous": before_gain,
@@ -184,3 +185,51 @@ def build_report(state, start, end, bucket="day"):
             "dishes": [{"name":name,"count":count} for name,count in sorted(dish_counts.items(),
                 key=lambda element: (-element[1], element[0]))],
             "improvements": _best_improvements(loads, start), "loadChanges": _load_changes(loads, start)}
+
+
+def load_card(store, db, uid, start, end, bucket, fields):
+    """Fetch only the selected sections for a local, read-only card."""
+    keys = set(fields.split(",")) if fields else set()
+    if not keys <= {"training", "pr", "load", "nutrition", "trend", "weight"}:
+        raise ValueError("请重新选择卡片内容。")
+    start, end = day(start), day(end)
+    meals, weights, workouts, confirmed = [], [], [], []
+    if {"nutrition", "trend"} & keys:
+        meals = store.records(db, uid, "meals", start, end)
+        confirmed = [r[0] for r in db.execute(
+            "SELECT date FROM meal_days WHERE user_id=? AND date BETWEEN ? AND ?", (uid,start,end))]
+    if "weight" in keys:
+        weights = [dict(date=r[0], weight=r[1]) for r in db.execute(
+            "SELECT date,json_extract(data,'$.weight') FROM body_metrics "
+            "WHERE user_id=? AND date BETWEEN ? AND ? ORDER BY date", (uid,start,end))]
+    if {"training", "pr", "load", "trend"} & keys:
+        workouts = store.records(db, uid, "workouts", None if {"pr", "load"} & keys else start, end)
+    result = card_report(dict(mode="demo" if uid==1 else "personal", meals=meals, metrics=weights,
+                              completedMealDays=confirmed, workouts=workouts), start, end, bucket)
+    result["cardFields"] = sorted(keys)
+    if "pr" not in keys:
+        result["improvements"] = []
+    if "load" not in keys:
+        result["loadChanges"] = []
+    return result
+
+
+def card_report(state, start, end, bucket="day"):
+    """A share preview never needs a free-text name, a plan or a diary ID."""
+    # Resolve names from the built-in catalog only. Local exercise titles
+    # and ingredient/dish text can contain identifying information.
+    workouts = []
+    for w in state["workouts"]:
+        if _performed(w) and w["date"] <= end:
+            public = {k: w[k] for k in ("date", "exerciseId", "sets", "completedSets", "done", "reps",
+                "phase", "measure", "perSide", "minutes", "distanceMeters", "durationSeconds",
+                "setRole", "weightUnknown", "weight", "volume") if k in w}
+            public["name"] = EX_MAP.get(w["exerciseId"], {}).get("name", "自定义动作")
+            workouts.append(public)
+    report = build_report({**state, "workouts": workouts}, start, end, bucket)
+    report.pop("dishes")
+    for item in report["days"]:
+        item["meals"] = len(item["meals"])
+        item["workouts"] = [{k: w[k] for k in ("exerciseId","volume","weightUnknown","actualSets","measure","phase")}
+                            for w in item["workouts"]]
+    return report

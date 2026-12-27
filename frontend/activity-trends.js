@@ -219,6 +219,8 @@
       <div class="at-actions">
         ${button('metric',item.metricId ? '编辑身体记录' : '补身体记录')}
         ${button('diary','训练日记')}
+        ${record?.completedSets&&!record.failed&&record.phase==='work'&&record.measure==='reps'&&record.weight!=null
+          ? button('share','分享这一组') : ''}
         ${item.reviewCount>0 && data.mode==='personal' ? button('review', review, move?.inferred?'title="同日匹配，请在分析中核对关联"':'') : ''}
       </div>`;
   }
@@ -353,6 +355,16 @@
       const op=b.dataset.atOp;
       if (b.dataset.atDay) return choose(b.dataset.atDay,null,activeDate);
       if (b.dataset.atRecord) return selectSet(Number(b.dataset.atRecord),false);
+      if (op==='share') {
+        const ref=record.previous, entry=ctx.state.exercises.find(v=>v.id===move.exerciseId);
+        // Explicitly project the selected numeric observation and a catalog
+        // name. No task titles, user-entered names, notes, media or row IDs.
+        return window.ByTimeShare.compare(ctx,{
+          date:item.date,mode:data.mode,exerciseId:move.exerciseId,name:entry&&!entry.custom?entry.name:'自定义动作',
+          weight:record.weight,reps:record.reps,perSide:record.perSide,
+          previous:ref?{date:ref.date,weight:ref.weight,delta:ref.delta}:null
+        });
+      }
       if (op==='calendar') {
         const form=find('.at-calendar');
         form.hidden=!form.hidden;
