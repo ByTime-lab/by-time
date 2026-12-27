@@ -24,7 +24,8 @@ const database = join(fixture, 'database', 'demo.sqlite3');
 const cache = join(fixture, 'cache');
 const temporary = join(cache, 'desktop-tmp');
 await mkdir(temporary, { recursive: true });
-const environment = { ...process.env, TMP: temporary, TEMP: temporary, TMPDIR: temporary };
+const environment = { ...process.env, TMP: temporary, TEMP: temporary, TMPDIR: temporary,
+  BYTIME_NOTIFICATION_TEST:'isolated' };
 const day = new Date().toLocaleDateString('sv-SE');
 
 async function freePort() {
@@ -337,7 +338,9 @@ try {
   })()`);
   assert.deepEqual(reviewCheck,['function','function',true,true,true,true,true,'weighed',0,3],
                    '桌面包未带齐本机视觉模型、复盘与分析入口，或未隔离计划和实做。');
-  // Only this isolated test database gets a due reminder. The visible page stays in demo mode.
+  // Fail closed on older builds. Never ask Windows to display a real notification.
+  assert.equal(await evaluate(`window.pywebview.api.reminder_profile('capability')`),'isolated',
+               '此版本未隔离托盘通知，停止测试。');
   assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal')`),true,'桌面提醒未连接本机档案。');
   await hideWindow('minimize', nativeWindow.handle);
   const agendaUrl=url+'api/schedule?mode=personal';
@@ -349,8 +352,9 @@ try {
   await setAgenda({notifyMeal:true,breakfast:clock,lunch:clock<'12:00'?'14:00':'09:00',dinner:clock<'12:00'?'17:00':'10:00',quietFrom:'00:00',quietTo:'00:00'});
   await waitFor(async()=>{
     const {events}=await (await fetchLocal(agendaUrl)).json();
-    return events.some(event=>event.task==='breakfast'&&event.status==='sent');
-  },'最小化后系统托盘没有接管提醒。',35000);
+    return events.some(event=>event.task==='breakfast'&&event.status==='accepted'&&
+      event.channel==='test'&&event.attempts===1);
+  },'最小化后托盘测试通道没有受理提醒。',35000);
   await setAgenda({notifyMeal:false});
   assert.equal((await native('pet',child.pid))?.visible,true,'最小化主窗口不应隐藏桌宠');
   await restoreWindow(nativeWindow.handle);

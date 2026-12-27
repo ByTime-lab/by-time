@@ -29,7 +29,7 @@
     }else if(meal(task)){
       const intake=energyDay?.kcal;
       detail=intake==null?'今日摄入待记录':`今日已估算 ${Math.round(intake)} 千卡`;
-      action='选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
+      action=task.mealStatus==='planned'?'核对用餐计划':'选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
     }else if(task.key==='bed'){
       detail=`待处理 ${a.items.filter(x=>x!==task&&x.status==='planned').length} 项`;
       action='完成就寝安排';
@@ -64,6 +64,10 @@
     const {agenda:a}=ctx.state;
     if(!t)return ctx.navigate('insights');
     if(meal(t)){
+      if(!manual&&t.mealStatus==='planned'){
+        window.ByTimeNutrition.selectDate(ctx,ctx.state.today);
+        return ctx.navigate('nutrition');
+      }
       const next={...ctx,mealSlot:t.label};
       return manual?window.ByTimeFeatures.open('meal',next):window.ByTimeNextMeal.open(next);
     }
@@ -78,7 +82,7 @@
   }
   async function save(ctx,t,patch,modal){
     try{
-      await ctx.api('daily-task?date='+ctx.state.today,{method:'PUT',body:JSON.stringify({task:t.key,...patch})});
+      await ctx.api('daily-task?date='+ctx.state.today,{method:'PUT',body:JSON.stringify({task:t.key,revision:t.revision,...patch})});
       modal?.finish();pinned=null;await ctx.refresh();
     }catch(e){if(modal?.dialog.open)modal.error(e.message);else ctx.toast(e.message)}
   }
@@ -128,5 +132,5 @@
       else options(ctx,t,op==='time');
     };
   }
-  window.ByTimeDaily=Object.freeze({render,bind});
+  window.ByTimeDaily=Object.freeze({render,bind,execute,options});
 })();

@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS busy_spans(id INTEGER PRIMARY KEY, user_id INTEGER NO
     start TEXT NOT NULL, end TEXT NOT NULL, origin TEXT NOT NULL, UNIQUE(user_id,start,end));
 '''
 DEFAULT = {**{key:v[1] for key,v in daily_tasks.SLOTS.items()},'end':'22:00','duration':60,
-           'notifyTraining':False,'notifyMeal':False,'notifyBed':False,'quietFrom':'23:00','quietTo':'06:30'}
+           'notifyTraining':False,'notifyMeal':False,'notifyBed':False,'notifyRecovery':False,
+           'quietFrom':'23:00','quietTo':'06:30'}
 
 
 def overrides(db,uid):
@@ -26,9 +27,12 @@ def settings(db,uid):
 
 
 def save(db,uid,values):
-    if not isinstance(values,dict) or set(values)-DEFAULT.keys():
+    if not isinstance(values,dict) or set(values)-DEFAULT.keys()-{'revision'}:
         raise ValueError('请核对日程设置。')
-    custom={**overrides(db,uid),**values}
+    old=overrides(db,uid)
+    if 'revision' in values and values['revision']!=digest([uid,old]):
+        raise ValueError('日程设置已变化，请重新打开核对。')
+    custom={**old,**{k:v for k,v in values.items() if k!='revision'}}
     plan={**DEFAULT,**custom}
     for k,v in plan.items():
         if k.startswith('notify'):
@@ -42,6 +46,16 @@ def save(db,uid,values):
     if minutes(plan['training'])+plan['duration']>minutes(plan['end']):
         raise ValueError('训练时长超出当天窗口，请调整起止时间。')
     db.execute('INSERT OR REPLACE INTO schedules VALUES(?,?)',(uid,json.dumps(custom)))
+    for key in daily_tasks.SLOTS:
+        if plan[key] != old.get(key, DEFAULT[key]):
+            db.execute("""UPDATE reminder_delivery SET superseded=superseded+1
+                WHERE user_id=? AND task=? AND NOT EXISTS (
+                    SELECT 1 FROM daily_tasks d WHERE d.user_id=reminder_delivery.user_id
+                    AND d.task=reminder_delivery.task AND d.date=reminder_delivery.date
+                    AND d.clock IS NOT NULL) AND NOT EXISTS (
+                    SELECT 1 FROM planned_meals p WHERE p.user_id=reminder_delivery.user_id
+                    AND p.slot=reminder_delivery.task AND p.date=reminder_delivery.date
+                    AND json_extract(p.data,'$.start') IS NOT NULL)""", (uid,key))
     return {'ok':True}
 
 
@@ -116,7 +130,10 @@ def summary(db,uid,state,now=None):
     choices=[]
     work=[w for w in state['workouts'] if w['date']==day and not w.get('failed')]
     next_work=[w for w in state['workouts'] if w['date']==tomorrow and not w.get('failed')]
-    started=any(w['completedSets'] for w in work)
+    started=any(w['completedSets'] for w in work) or any(
+        w['date']==day and w.get('failed') for w in state['workouts'])
+    next_slot = db.execute("SELECT clock,status FROM daily_tasks WHERE user_id=? AND date=? "
+                           "AND task='training'",(uid,tomorrow)).fetchone()
     task=next(t for t in state['agenda']['items'] if t['key']=='training')
     if task['status']!='planned' or started:
         conflict=False
@@ -131,10 +148,13 @@ def summary(db,uid,state,now=None):
                 choices.append(dict(date=day,clock=clock(free),minutes=duration))
         next_at,_=window(db,uid,tomorrow,plan)
         free=first_free(_ranges(db,uid,tomorrow),minutes(next_at),end,length)
-        if free is not None and not next_work and work:
+        if (free is not None and not next_work and work and
+                not (next_slot and next_slot['status'] in ('active','skipped','done'))):
             choices.append(dict(date=tomorrow,clock=clock(free),minutes=length))
     return dict(conflict=conflict,clock=at,minutes=length,choices=choices,
-                token=digest([uid,day,plan,work,next_work,choices]), enabled=any(v for k,v in plan.items() if k.startswith('notify')))
+                token=digest([uid,day,plan,work,next_work,choices,task['revision'],
+                              tuple(next_slot) if next_slot else None]),
+                enabled=any(v for k,v in plan.items() if k.startswith('notify')))
 
 
 def reschedule(store,db,uid,selected,data,now=None):

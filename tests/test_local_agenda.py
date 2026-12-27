@@ -118,10 +118,16 @@ class AgendaTests(TestCase):
         native=DesktopReminders(self.store,SimpleNamespace(_local=lambda task:task()))
         native.tray=tray
         native.reminder_profile('personal')
-        with patch('desktop_reminders.reminders.claim',return_value={'label':'晚餐'}) as claim:
+        with patch('desktop_reminders.reminders.claim',return_value={'label':'晚餐'}) as claim, \
+                patch('desktop_reminders.reminders.validate') as validate, \
+                patch('desktop_reminders.reminders.receipt',
+                      return_value=dict(date=self.day,task='dinner',at='19:30',revision='first')) as receipt:
             native.tick();self.assertFalse(calls)
             tray.form.Visible=False
             native.tick();self.assertEqual(len(calls),1);self.assertEqual(claim.call_args.args[2],2)
+            self.assertNotIn('晚餐',str(calls))
+            validate.assert_called_once()
+            self.assertEqual(receipt.call_args.args[-1]['outcome'],'accepted')
             native.reminder_profile(None);native.tick();native.dispose();native.tick()
             self.assertEqual(len(calls),1)
 
