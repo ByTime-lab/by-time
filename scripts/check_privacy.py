@@ -20,22 +20,39 @@ MAX_BYTES = 8 * 1024 * 1024
 DIFF = ("--raw", "-z", "--no-abbrev", "--no-renames", "--no-relative",
         "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
 OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
-DIRS = frozenset("backend frontend integrations scripts tests docs data .github skills".split())
 ROOT_FILES = frozenset("""
     .gitattributes .gitignore agents.md changelog.md readme.md server.py desktop.py
     desktop_browser.py desktop_diary.py desktop_companion.py desktop_reminders.py
     desktop_tray.py requirements-desktop.txt
 """.split())
-SOURCE = frozenset("py js ts mjs css html md txt ps1 json yml yaml csv svg".split())
+# New datasets require their own review. Existing entries are public references,
+# never dates, individual users, exports or arbitrary renamed JSON and CSV files.
+DATA = frozenset("""
+    chinese_dishes_reference.json diet_patterns.json exercises.json foods.json
+    micronutrient_reference.csv nutrition_reference.csv nutrition_reference_source.json
+    performance_leaderboards.json research_dishes_reference.json
+""".split())
+SOURCE = {
+    "backend": {"py", "md"},
+    "frontend": {"js", "css", "html", "svg", "md"},
+    "integrations": {"md", "mjs", "ts", "py", "json", "yaml", "yml"},
+    "scripts": {"py", "ps1", "mjs", "md"},
+    "tests": {"py", "js", "mjs", "ts", "json", "md", "txt"},
+    "docs": {"md", "svg", "txt"},
+    "skills": {"md", "py", "yaml", "yml", "json"},
+    ".github": {"md", "yaml", "yml"},
+}
 BLOCKED = frozenset("""
     cache test-results node-modules venv pycache database storage backup backups
     user-data userdata profile-data exports uploads logs temp tmp media photos albums
     videos secrets credentials private private-site bytime-private-site training-recommender
-    appdata desktop-release webview dist build drizzle sites-checkout
+    appdata desktop-release webview dist build drizzle sites-checkout bytime-site
+    local-data diary-backup diary-export app-data
 """.split())
 PRIVATE_NAME = re.compile(
-    r"(?:^|[._-])(?:env|credentials?|id_rsa|id_ed25519|secrets?|private[._-]?key|cookies?|"
+    r"(?:^|[._-])(?:env|credentials?|id_(?:rsa|ed25519|ecdsa|dsa)|secrets?|private[._-]?key|cookies?|"
     r"session(?:[._-]?storage)?|bytime-codex|personal|private|diary[._-]?export|sqlite3?|db|pem|"
+    r"auth[._-]?token|api[._-]?key|passw(?:or)?d|token|wallet|keystore|"
     r"p12|pfx|key|kdbx|bak|log|zip|tar|gz|"
     r"mp4|mov|webm|avi|jpg|jpeg|png|gif|heic|webp|raw|psd|docx?|xlsx?|pdf)(?:[._-]|$)"
 )
@@ -49,15 +66,18 @@ SIGNALS = {
     "认证字段": re.compile(
         r"(?i)\b(?:bearer|basic)[ \t]+[\w+/=.~-]{12,}|"
         r"""(?ix:\b(?:\w*[_-])?(?:api[_-]?key|secret|password|passwd|private[_-]?key|"""
-        r"""client[_-]?secret|(?:access[_-]?|refresh[_-]?)token|session[_-]?id)\b["']?"""
+        r"""client[_-]?secret|secret[_-]?(?:access[_-]?)?key|(?:access[_-]?|refresh[_-]?)token|session[_-]?id)\b["']?"""
         r"""\s*[:=]\s*(?:["'][^\s'"][^'"\r\n]{7,}["']|[\w+/~-]{18,}(?![\w./~-])))|"""
         r"""\b(?:token|ticket|cookie)["']?\s*[:=]\s*["'][\w+/=.?~-]{16,}["']"""),
     "网址中的凭据或临时连接": re.compile(
-        r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@<>'\"]+:[^\s/@<>'\"]+@|"
+        # Bound the URI scheme length. A long hyphenated string otherwise
+        # tries the whole remaining suffix at each word boundary.
+        r"(?i)\b[a-z][a-z0-9+.-]{0,31}://[^\s/@:<>'\"]+:[^\s/@<>'\"]+@|"
         r"[?&](?:access_token|api[_-]?key|token|sig|x-amz-signature)=[^\s&#'\"]{8,}|"
         r"/sync/browser#\d+\.[a-f0-9]{24,}"),
-    "个人目录或邮箱": re.compile(
+    "个人目录或联系方式": re.compile(
         r"(?i)(?:\b[a-z]:[/\\]+users|/(?:users|home))[/\\]+[\w.-]+|"
+        r"(?<![a-z0-9_-])(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?![a-z0-9_-])|"
         r"\b[\w.+-]{1,80}@(?!(?:example\.(?:com|org|net)|[\w.-]+\.invalid)\b)[\w.-]+\.[a-z]{2,}\b"),
     "媒体或大型附件": re.compile(
         r"(?i)data:(?:image|video|audio)/[^,]{1,60};base64,[a-z0-9+/=]{32,}|"
@@ -69,8 +89,9 @@ SIGNALS = {
 
 
 def git(*args):
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
-           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith("GIT_TRACE")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
+               GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     return subprocess.check_output(
         ["git", "--no-pager", "-c", "core.fsmonitor=false", *args],
         cwd=ROOT, stderr=subprocess.DEVNULL, env=env)
@@ -115,14 +136,14 @@ def allowed(path):
     parts = path.casefold().split("/")
     if len(parts) == 1:
         return parts[0] in ROOT_FILES
-    if parts[0] not in DIRS:
-        return False
+    if parts[0] == "data":
+        return len(parts) == 2 and parts[1] in DATA
     if any(not p or p.endswith(".") or (p.startswith(".") and p != ".github")
            or p.strip("_").replace("_", "-") in BLOCKED or PRIVATE_NAME.search(p) for p in parts):
         return False
     if re.search(r"个人|私密|密钥|备份|日记包|饮食库|相册|任务书|已粘贴", path):
         return False
-    return "." in parts[-1] and parts[-1].rsplit(".", 1)[-1] in SOURCE
+    return "." in parts[-1] and parts[-1].rsplit(".", 1)[-1] in SOURCE.get(parts[0], ())
 
 
 def inspect_blob(path, blob):
@@ -136,7 +157,9 @@ def inspect_blob(path, blob):
         hit = pattern.search(content)
         if hit:
             return reason, content.count("\n", 0, hit.start()) + 1
-    for match in re.finditer(r"(?i)\b([\w.-]{1,253})\.chatgpt\.site\b", content):
+    if "chatgpt.site" not in content.lower():
+        return None
+    for match in re.finditer(r"(?ai)\b([\w.-]{1,253})\.chatgpt\.site\b", content):
         if not (path.startswith("tests/") and match[1].lower() in SYNTHETIC_HOSTS):
             return "私有站点地址", content.count("\n", 0, match.start()) + 1
     return None

@@ -21,6 +21,7 @@ class PrivacyGuard(unittest.TestCase):
     def test_project_source_and_empty_text(self):
         for path in ("README.md", "docs/交互.md", "tests/test_meal_photos.py",
                      "frontend/local-photo-media.js", "integrations/chatgpt/bytime-diary/SKILL.md",
+                     "data/nutrition_reference.csv", "data/exercises.json",
                      "scripts/check_privacy.py", ".github/workflows/check.yml", ".gitignore"):
             with self.subTest(path=path):
                 self.assertTrue(guard.allowed(path))
@@ -40,6 +41,8 @@ class PrivacyGuard(unittest.TestCase):
             "docs/../foo.py", "docs//path.md", "docs/\u202ephp.md", "docs/\uff0eenv.py",
             "docs/sub./x.yaml", "docs/photo.png.md", "tests/a.md:stream.txt",
             "docs/a%2fsecret.txt", "docs/\x1b[31mfile.txt", "test-results/copy.png",
+            "data/2025-11-01.csv", "docs/results.json", "frontend/greeting.json",
+            "tests/auth-token.json", "integrations/a/API_KEY.js", "tests/cookies.json",
         )
         rows = b"".join(raw(p) for p in paths)
         rows += raw("backend/a.py", b"120000") + raw("frontend/b.js", b"160000")
@@ -58,10 +61,12 @@ class PrivacyGuard(unittest.TestCase):
             "eyJ" + marker + "." + marker + "." + marker,
             "-----BEGIN " + "RSA PRIVATE KEY-----",
             "Authorization: " + "Bearer " + marker, "X_API_KEY" + " = '" + marker + "'",
+            "AWS_SECRET_ACCESS_KEY" + "=" + marker,
             "client_secret" + ' : "' + marker + '"', "password" + "='" + marker + "'",
             "token" + "='" + marker + "'", "https" + "://u" + ":p@sample.invalid",
             "?access_" + "token=" + marker, "/sync/" + "browser#4321." + marker,
             "https://fake-test-unit." + "chatgpt.site/", "abc@" + "placeholder.test",
+            "+86 139 " + "0000 " + "0000",
             "Z:/" + "Users/Synthetic", "/home/" + "synthetic/",
             "data:image/png;" + "base64," + marker, "x" * 3000,
             "from '" + "cloudflare:workers'", "require('" + "drizzle-orm/d1')",
@@ -79,6 +84,11 @@ class PrivacyGuard(unittest.TestCase):
         self.assertIsNone(guard.inspect_blob("tests/browser_fixture.mjs", fake))
         self.assertIsNotNone(guard.inspect_blob("frontend/app.js", fake))
         self.assertIsNotNone(guard.inspect_blob("tests/fixture.py", b"x." + fake.split(b"//")[1]))
+
+    def test_large_hyphenated_text_and_late_sensitive_value(self):
+        body = b"a-" * 40_000 + b"\n" + b"sk" + b"-proj-" + b"q" * 32
+        self.assertEqual(guard.inspect_blob("backend/report.py", body), ("私钥或凭据", 2))
+        self.assertIsNone(guard.inspect_blob("tests/project.py", b"a-" * 40_000))
 
     def test_staged_uses_only_new_ids_and_suppresses_values(self):
         phrase = "not-real-" * 4
@@ -120,11 +130,14 @@ class PrivacyGuard(unittest.TestCase):
             git.assert_not_called()
 
     def test_cli_never_requests_lazy_fetch_or_emits_git_errors(self):
-        with patch.object(guard.subprocess, "check_output", return_value=b"") as proc:
+        with patch.dict(guard.os.environ, {"GIT_TRACE": "2"}), \
+                patch.object(guard.subprocess, "check_output", return_value=b"") as proc:
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(guard.check(), 0)
         self.assertEqual(proc.call_args.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(proc.call_args.kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
+        self.assertEqual(proc.call_args.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
+        self.assertNotIn("GIT_TRACE", proc.call_args.kwargs["env"])
 
 
 if __name__ == "__main__":
