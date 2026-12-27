@@ -48,3 +48,58 @@ def estimate(data):
         dishes.append(result)
     return {"dishes": dishes, "complete": all(d["complete"] for d in dishes),
             "totals": meal_totals(all_items, FOOD_MAP) if all_items else None}
+
+
+def photo_draft(data):
+    """Convert a locally chosen label into an editable recipe. No bytes or ledger writes."""
+    from .catalog_reference import REFERENCE_ID_BASE
+    from .dish_reference import dish_name_key
+    from .next_meal import _recipes
+    from .store import INGREDIENT_MAP, DISH_REFERENCES, label
+    from math import ceil
+
+    if not isinstance(data, dict) or set(data) - {"name", "grams", "basis", "referenceId"}:
+        raise ValueError("请只填写菜名和分量依据。")
+    name = label(data.get("name", ""), 60)
+    if not name:
+        raise ValueError("请填写菜名。")
+    key = dish_name_key(name)
+    matches = [v for v in FOOD_MAP.values() if any(dish_name_key(s) == key for s in (v["name"], *v.get("aliases", [])))]
+    reference = data.get("referenceId")
+    if reference is not None:
+        matches = [v for v in matches if type(reference) is int and v["id"] == reference]
+    elif len(matches) > 1:
+        exact = [v for v in matches if dish_name_key(v["name"]) == key]
+        if len(exact) == 1:
+            matches = exact
+    if len(matches) != 1:
+        return {"matches": [{"id": v["id"], "name": v["name"], "category": v.get("category", "食材"),
+                              "kcal": v["kcal"], "recipe":v.get("source",{}).get("kind")=="dish-recipe"} for v in matches]}
+    found, = matches
+    recipe = next((r for r in _recipes() if r["id"] == found["id"]), None)
+    basis = data.get("basis", "estimate")
+    grams = data.get("grams")
+    response = {"name": found["name"], "id": found["id"], "kcal": found["kcal"],
+                "yieldGrams": recipe["yieldGrams"] if recipe else None, "allergen_info": found["allergen_info"]}
+    if grams is None:
+        return response
+    grams = number(grams, "实际分量", .1, 10000)
+    if basis in ("portion", "recipe") and not recipe:
+        raise ValueError("本菜没有标准份量，请按实际情况填写。")
+    draft = dict(name=found["name"], portionGrams=grams, amountSource="photo", weightBasis=basis, items=[])
+    if recipe:
+        # Input weights and cooked weight differ. Scale the batch, not the
+        # percentages; the usual meal writer apportions the selected serving.
+        multiple = max(1, ceil(grams/recipe["yieldGrams"]))
+        draft["yieldGrams"] = round(recipe["yieldGrams"]*multiple, 2)
+        for part in recipe["ingredients"]:
+            food = INGREDIENT_MAP[REFERENCE_ID_BASE + part["fdcId"]]
+            draft["items"].append({"foodId": food["id"], "grams": round(part["grams"]*multiple, 2)})
+    elif found["id"] in DISH_REFERENCES:
+        draft["referenceDishId"] = found["id"]
+    else:
+        draft["items"].append({"foodId": found["id"], "grams": grams})
+    calc = estimate({"name": "餐食", "dishes": [draft]})["dishes"][0]
+    parts = [{"name": FOOD_MAP[raw["foodId"]]["name"], "grams": p["grams"], "kcal": p["kcal"]}
+             for raw, p in zip(draft["items"], calc["parts"])]
+    return {**response, "draft": draft, "parts": parts, "totals": calc["totals"]}

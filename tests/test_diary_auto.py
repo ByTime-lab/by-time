@@ -57,7 +57,10 @@ class Journal:
         version = row["version"]
         if q["action"] == "download":
             values = [dict(kind=k,id=i,value=v) for (k,i),v in row["records"].items()]
-            return {**self.policy, "result":{**args, **SITE, "days":[dict(date=day,version=version,records=values)]}}
+            other = {"reviews":row.get("reviews", [])} if "reviews" in args["scopes"] else {}
+            if "hidden" in row:
+                other["hidden"]=row["hidden"]
+            return {**self.policy, "result":{**args, **SITE, "days":[dict(date=day,version=version,records=values,**other)]}}
         packet, = args["days"]
         batch = args["batch"]
         if batch not in self.seen and packet["version"] == version:
@@ -96,6 +99,26 @@ class Automatic(TestCase):
 
     def dirty(self):
         return [r[0] for r in self.db.execute("SELECT day FROM diary_dirty ORDER BY day")]
+
+    def test_read_only_reviews_refresh_without_creating_ledger_rows(self):
+        self.bind("reviews", "training")
+        cloud = self.server.records()
+        review = dict(id="check", kind="训练内容", state="待确认", recordIds=[], summary="测试卧推", limits="未核实",
+                      status="已训练", moves=[dict(name="卧推", sets=2, reps=3, kg=85, rpe=8)])
+        cloud.update(version=1, reviews=[review])
+        self.cycle()
+        def view():
+            return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM diary_reviews")]
+        self.assertEqual(view(), [review])
+        self.assertEqual(self.row()["generation"], 1)
+        self.assertFalse(self.store.records(self.db, 2, "workouts"))
+        self.cycle()
+        self.assertEqual(self.row()["generation"], 1)
+        cloud.update(version=2, reviews=[])
+        self.cycle()
+        self.assertFalse(view())
+        self.assertEqual(self.row()["generation"], 2)
+        self.assertNotIn("测试卧推", json.dumps(self.server.calls, ensure_ascii=False))
 
     def test_enroll_restricts_scope_origin_account_and_first(self):
         self.assertIsNone(self.row())
@@ -197,6 +220,38 @@ class Automatic(TestCase):
         self.assertEqual(self.cycle()["outgoing"],1)
         for marker in ["私密文字","timing","照片","apiKey","base64","filePath","sqlite3"]:
             self.assertNotIn(marker,json.dumps(self.server.calls,ensure_ascii=False))
+
+    def test_review_workout_overlap_waits_without_blocking_notes_or_other_records(self):
+        self.bind("reviews","training","recovery")
+        self.write("workouts",exerciseId=4,sets=3,reps=5,weight=80,done=True)
+        self.write(sleep=7)
+        self.server.change("work","bench",dict(name="卧推",kg=85,sets=3,completedSets=3,reps=5,
+                                              rpe=8,phase="正式",measure="reps"))
+        self.server.records()["reviews"] = [dict(id="alpha",kind="训练内容",status="已训练",state="已记入",
+            recordIds=["bench"],summary="卧推",limits="估计",moves=[dict(name="卧推",sets=3,reps=5,kg=85)])]
+        report=self.cycle()
+        [issue]=report["conflicts"]
+        self.assertEqual((issue["action"],issue["kind"]),("overlap","work"))
+        self.assertEqual(report["outgoing"],1)
+        self.assertEqual(self.server.records()["records"]["metric","sleepHours"],7)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM diary_reviews").fetchone()[0],1)
+        self.assertEqual(len(self.store.records(self.db,2,"workouts")),1)
+        self.cycle(choices={issue["token"]:"local"})
+        self.assertFalse(self.cycle()["conflicts"])
+        self.assertEqual(self.server.records()["records"]["work","bench"]["kg"],80)
+        self.assertEqual(len(self.server.records()["records"]),2)
+
+    def test_hidden_photo_does_not_duplicate_a_handwritten_meal(self):
+        self.bind("reviews","meals")
+        self.write("meals",name="午餐",items=[dict(foodId=1,grams=170)])
+        self.server.records().update(version=1,hidden=[dict(kind="meal",id="photo")],
+            reviews=[dict(id="p",state="已记入",recordIds=["photo"],kind="餐食照片",basis=["饭碗"],
+                          summary="米饭",limits="估计",slot="午餐",items=[dict(foodId=1,name="米饭",grams=160)])])
+        for _ in range(2):
+            self.assertEqual(self.cycle()["checkMeals"],[TODAY])
+            self.assertFalse(self.server.records()["records"])
+        self.assertEqual(len(self.store.records(self.db,2,"meals")),1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM diary_reviews").fetchone()[0],1)
 
     def test_repeated_training_groups_wait_and_can_be_resolved(self):
         self.bind()

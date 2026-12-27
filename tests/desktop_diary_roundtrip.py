@@ -77,6 +77,10 @@ def main(tmp):
     passed = []
     cloud=BuiltSite.exchange
     cloud(name="log_day",args={"date":DAY,"meals":[{"slot":"午餐","items":[{"name":"米饭","grams":200}]}]})
+    cloud(name="save_analysis",args={"date":DAY,"summary":"卧推逐次复盘","limits":"看不清脚部",
+        "analysis":dict(kind="动作视频",name="卧推",view="侧面",duration=6,sampleSeconds=.1,
+                        reps=[dict(start=1,bottom=2,rise=2.5,end=3.5)],
+                        marks=[dict(at=2,label="最低点",observation="手腕停止下移")])})
     with desktop_service(paths,0,store) as url:
         window = webview.create_window("步时 · 隔离测试", url, hidden=True)
         controller = DesktopDiary(store,paths.cache,url,BuiltSite)
@@ -111,11 +115,16 @@ def main(tmp):
                 window.evaluate_js("document.querySelector('[data-auto-row] button').click()")
                 wait(lambda _:client("#ad-form"))
                 assert window.evaluate_js("document.querySelector('#ad-form [name=origin]').value")==ORIGIN
+                window.evaluate_js("document.querySelector('#ad-form [value=reviews]').click()")
                 window.evaluate_js("document.querySelector('#ad-form').requestSubmit()")
                 wait(lambda s:s["incoming"]==1 and s["enabled"])
                 assert BuiltSite.starts==[True]
                 window.evaluate_js("document.querySelector('.ad-dialog [data-close]').click()")
                 with closing(store.connect()) as db, db:
+                    from backend import diary_sync
+                    report=diary_sync.dispatch(store,db,2,"reviews",dict(date=DAY))
+                    assert report["auto"] and report["items"][0]["reps"][0]["bottom"]==2
+                    assert not store.records(db,2,"workouts")
                     meals=store.records(db,2,"meals")
                     assert len(meals)==1 and meals[0]["date"]==DAY
                     store.write(db,2,"workouts","POST",None,dict(exerciseId=4,sets=3,weight=70,
@@ -132,6 +141,8 @@ def main(tmp):
                 wait(lambda s:s["incoming"]==1)
                 with closing(store.connect()) as db:
                     assert len(store.records(db,2,"workouts"))==2
+                    report=diary_sync.dispatch(store,db,2,"reviews",dict(date=DAY))
+                    assert len(report["items"])==1 and len(report["items"][0]["linked"])==1
                 assert BuiltSite.starts==[True,False]
                 assert not controller.auto_diary("disable",{"confirm":True})["enabled"]
                 wait(lambda _:not controller.link)

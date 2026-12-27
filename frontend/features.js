@@ -142,7 +142,7 @@
       '<div class="fx-setting"><div><b>照片相册</b><p>按日期生成拼图或压缩包。健身照片仅保存在本机。</p></div><div class="lp-actions">'+
         button("饮食照片","meal-photo-gallery","secondary","photo")+button("健身照片","fitness-gallery","secondary","photo")+'</div></div>')
     +section("新手教程","训练入门",'<div class="fx-setting"><div><b>从第一条记录开始</b><p>了解组数、次数、饮食记录和目标规划。</p></div>'+button("打开教程","tutorial","secondary","file")+'</div>')
-    +section("训练后教练","模型服务",'<div class="fx-setting"><div><b>训练表现复盘</b><p>根据实际完成组数与历史同动作生成复盘。需要更详细的解读时，可选用自己的文字模型。</p></div>'+button("查看复盘","review","secondary","training")+'</div><div class="fx-setting"><div><b>'+ (s.ai.configured||s.ai.visionConfigured?'已配置模型':'尚未配置模型')+'</b><p>可分别设置训练复盘用的文字模型和饮食照片识别用的图像模型。</p></div>'+button("模型服务","service-settings","secondary","lock")+'</div>')
+    +section("训练后教练","模型服务",'<div class="fx-setting"><div><b>训练表现复盘</b><p>根据实际完成组数与历史同动作生成复盘。需要更详细的解读时，可选用自己的文字模型。</p></div>'+button("查看复盘","review","secondary","training")+'</div><div class="fx-setting"><div><b>'+ (s.ai.configured||s.ai.visionConfigured?'已配置模型':'尚未配置模型')+'</b><p>训练复盘可选文字服务，饮食照片由本机分析。</p></div>'+button("模型服务","service-settings","secondary","lock")+'</div>')
     +section("日常问答","本地建议",'<div class="fx-setting"><div><b>'+esc(s.coach.title)+'</b><p>'+esc(s.coach.body)+'</p></div>'+button("查看教练建议","coach","secondary","coach")+'</div>');
   }
   function render(route,container,ctx){
@@ -199,7 +199,7 @@
       items:Array.isArray(d.ingredients)||d.referenceDishId?[]:(d.batch?.items||d.items).map(i=>({...i})),
       yieldGrams:d.batch?.yieldGrams??null,
       ingredients:Array.isArray(d.ingredients)?d.ingredients.map(i=>({...i})):null,
-      amountSource:d.amountSource??""
+      amountSource:d.amountSource??"",weightBasis:d.weightBasis
     })):
       [{name:legacyName,items:(existing?.items||[]).map(i=>({...i}))}];
     const foodById=new Map(foods.map(f=>[Number(f.id),f]));
@@ -270,6 +270,7 @@
     function inputFor(dish,preview=false){
       const standard=dishReference(dish);
       const base={name:dish.name.trim()||(preview?"待填菜名":""),portionGrams:dish.portionGrams??null,amountSource:dish.amountSource||null};
+      if(dish.amountSource==="photo"&&dish.weightBasis)base.weightBasis=dish.weightBasis;
       if(preview&&dish.estimate?.grams===dish.portionGrams&&dish.estimate?.min!=null&&dish.amountSource==="photo"){
         base.photoRange={minGrams:dish.estimate.min,maxGrams:dish.estimate.max};
       }
@@ -350,7 +351,7 @@
           (dishes.length>1?'<button type="button" class="fx-iconbtn" data-remove-dish="'+i+'" aria-label="删除这道菜">'+ico("close")+'</button>':"")+
           '</div><div class="dish-source-row"><label class="fx-field"><span>分量来源</span><select data-dish-amount-source="'+i+'">'+
           Object.entries(amountLabels).map(([key,label])=>'<option value="'+key+'"'+(key===(d.amountSource??"")?' selected':'')+'>'+label+'</option>').join("")+
-          '</select></label>'+(dishes.length>1?'<button type="button" class="dish-edit-link" data-edit-parts="'+i+'">核对食材</button>':'')+'</div><div data-dish-similar="'+i+'"></div>'+(range?'<small class="fx-note">'+range+'</small>':"")+
+          '</select></label>'+(dishes.length>1?'<button type="button" class="dish-edit-link" data-edit-parts="'+i+'">核对食材</button>':'')+'</div><div data-dish-similar="'+i+'"></div>'+(d.weightBasis&&d.amountSource==="photo"?'<small class="fx-note" data-photo-basis>重量依据 · '+esc(window.ByTimeFoodReview.basis[d.weightBasis])+'</small>':'')+(range?'<small class="fx-note">'+range+'</small>':"")+
           '<p class="dish-energy-status" id="dish-energy-'+i+'" data-dish-energy-status="'+i+'" role="status"></p>'+
           '<label class="fx-field dish-reference-choice" hidden><span>选择参考配方</span><select data-dish-reference="'+i+'"></select></label>'+
           '<div data-dish-allergens="'+i+'" aria-live="polite"></div>'+
@@ -517,6 +518,11 @@
       if(e.target.hasAttribute("data-dish-portion")){
         const dish=dishes[Number(e.target.dataset.dishPortion)];
         dish.portionGrams=e.target.value===""?null:Number(e.target.value);
+        if(["recipe","portion"].includes(dish.weightBasis)){
+          dish.weightBasis="estimate";
+          const basis=e.target.closest(".dish-form-entry").querySelector("[data-photo-basis]");
+          if(basis)basis.textContent="重量依据 · 自行估算";
+        }
         if(dish.linked&&dish.items.length===1){
           dish.items[0].grams=dish.portionGrams??"";
           if(dish===dishes[active])qs(items,'[data-grams]').value=dish.items[0].grams;
@@ -527,7 +533,12 @@
     };
     list.onchange=e=>{
       if(e.target.matches("[data-dish-amount-source]")){
-        dishes[Number(e.target.dataset.dishAmountSource)].amountSource=e.target.value;
+        const current=dishes[Number(e.target.dataset.dishAmountSource)];
+        current.amountSource=e.target.value;
+        if(current.amountSource!=="photo"){
+          delete current.weightBasis;
+          e.target.closest(".dish-form-entry").querySelector("[data-photo-basis]")?.remove();
+        }
         totals();
         return;
       }
@@ -584,6 +595,11 @@
         dish.items[Number(e.target.dataset.grams)].grams=e.target.value;
         if(dish.linked&&dish.items.length===1){
           dish.portionGrams=e.target.value===""?null:Number(e.target.value);
+        if(["recipe","portion"].includes(dish.weightBasis)){
+          dish.weightBasis="estimate";
+          const basis=e.target.closest(".dish-form-entry").querySelector("[data-photo-basis]");
+          if(basis)basis.textContent="重量依据 · 自行估算";
+        }
           qs(list,'[data-dish-portion="'+active+'"]').value=e.target.value;
         }
         totals();
@@ -742,7 +758,9 @@
     const photoHost=qs(form,"[data-meal-attachment]");
     if(window.ByTimeMealPhotos){
       const acceptSuggestions=recognized=>{
-        const suggestions=recognized.map(row=>({
+        const suggestions=recognized.map(row=>row.local?{
+          ...row,linked:!row.yieldGrams&&row.items.length===1
+        }:({
           name:row.name,portionGrams:row.grams,items:[],ingredients:row.ingredients?.length?row.ingredients.map(i=>({...i})):null,
           estimate:{grams:row.grams,min:row.minGrams,max:row.maxGrams,allergens:row.allergen_info?.possible||[]},amountSource:"photo"
         }));
@@ -755,7 +773,10 @@
       const photoDetails=qs(photoHost,"details");
       const photoHeader=qs(photoDetails,"summary");
       photoHeader.innerHTML=ico('photo')+'饮食照片';
-      if(mode==="photo")photoHost.parentElement.prepend(photoHost);
+      if(mode==="photo"){
+        form.prepend(photoHost);
+        photoHost.classList.add("fr-wide");
+      }
     }
     submit(m,ctx,form,async v=>{
       if(hasPendingPrice())throw Error("还有称重菜未加入草稿。请先加入或清空称重信息。");

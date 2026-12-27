@@ -151,11 +151,12 @@
       const kcal=m.totals&&(m.totalsKnown!==false||m.items?.length||m.labelValues)
         ?(m.totalsKnown===false?'<small>部分约</small> ':'')+fmt(m.totals.kcal)+' <small>千卡</small>'
         :'<small>营养待补</small>';
-      return '<article class="nut-meal"><div><h3>'+html(heading)+'</h3><strong>'+kcal+'</strong></div>'
+      return '<article class="nut-meal" data-rv-row="'+m.id+'"><div><h3>'+html(heading)+'</h3><strong>'+kcal+'</strong></div>'
         +(names.length?'<ul>'+names.map((name,i)=>{
           const dish=m.dishes?.[i];
           const grams=dish?.portionGrams;
           return '<li>'+html(name)+(grams!=null?' <small>'+fmt(grams,2)+' 克</small>':'')+
+            (dish?.weightBasis?' <small>'+html(window.ByTimeFoodReview.basis[dish.weightBasis])+'</small>':'')+
             (dish?.labelValues?' <small>'+html(dish.labelSource)+(dish.totalsKnown?'':' · 部分营养待补')+'</small>':dish?.totalsKnown===false?' <small>热量待补</small>':'')+'</li>';
         }).join('')+'</ul>':'<p>待补菜名</p>')
         +(m.notes?'<p>'+html(m.notes)+'</p>':'')
@@ -194,7 +195,8 @@
       root.innerHTML='<header class="fx-head nut-head"><div><div class="fx-kicker"><i></i>'+(ctx.mode==='personal'?'个人档案':'演示数据')+'</div><h1>饮食日记</h1></div><div class="nut-head-actions"><button type="button" class="fx-btn fx-secondary" data-fx="diet-patterns">饮食模式资料库</button><button type="button" class="fx-btn fx-secondary" data-action="next-meal">下一餐</button><button type="button" class="fx-btn fx-secondary" data-photo-archive>打包饮食</button><button type="button" class="fx-btn fx-secondary" data-fx="meal-photo-gallery">饮食照片</button><button type="button" class="fx-btn fx-primary" data-fx="meal">'+(window.btIcon?window.btIcon('plus',16):'＋')+'记录饮食</button></div></header>'
         +(mode==='goal'?'<div class="nut-guidance"><span>图表按日期展示当时生效的能量目标。</span><button class="nut-text" type="button" data-n-plan>查看能量建议</button></div>':'')
         +(failed?'<div class="nut-guidance" role="status"><span>暂时无法读取每日目标，餐食记录仍可查看。</span><button class="nut-text" data-n-retry>重新读取</button></div>':'')
-        +calendar(p,ctx,gets,groups)+mealDetails(d,groups.get(d.date)||[],ctx,failed||!ready)+chart(p,gets);
+        +(window.ByTimeReviews?.tools(ctx,d.date,'meal')||'')+calendar(p,ctx,gets,groups)+mealDetails(d,groups.get(d.date)||[],ctx,failed||!ready)+chart(p,gets);
+      if(ready||failed)window.ByTimeReviews?.badge(root);
       if(focus)root.querySelector(focus)?.focus({preventScroll:true});
     }
     async function load(focus){const seq=++version,end=mins(last(p.month),today);ready=false;

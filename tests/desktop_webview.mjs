@@ -318,6 +318,25 @@ try {
             typeof window.ByTimeAutoDiary?.open,page.ok,(await page.text()).includes('本次同步'),
             status.protocol,status.connection,status.pending.length];
   })()`),['function','function','function',true,true,'bytime/1',null,0],'桌面日记同步入口未安装或未隔离。');
+  const reviewCheck=await evaluate(`(async()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=120;canvas.height=120;
+    const g=canvas.getContext('2d');
+    g.fillStyle='#323821';g.fillRect(0,0,120,120);
+    const result=await window.ByTimeFoodReview.classify(canvas);
+    const response=await fetch('/api/meals/photo-draft?mode=personal',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'红烧牛肉',grams:180,basis:'weighed'})});
+    const draft=await response.json();
+    const review=await window.ByTimeReviews.post('reviews',{date:${JSON.stringify(day)}});
+    const personal={mode:'personal'};
+    const has=(kind,button)=>window.ByTimeReviews.tools(personal,review.date,kind).includes(button);
+    return [typeof window.ByTimeBench?.open,typeof window.ByTimeSquat?.inspectVideo,
+      has('work','bench-video'),has('meal','photo-review'),has('meal','day-reviews'),
+      result.length>0, response.ok&&draft.totals.kcal>0, draft.draft.weightBasis,
+      review.items.length,review.targets.work.length];
+  })()`);
+  assert.deepEqual(reviewCheck,['function','function',true,true,true,true,true,'weighed',0,3],
+                   '桌面包未带齐本机视觉模型、复盘与分析入口，或未隔离计划和实做。');
   // Only this isolated test database gets a due reminder. The visible page stays in demo mode.
   assert.equal(await evaluate(`window.pywebview.api.reminder_profile('personal')`),true,'桌面提醒未连接本机档案。');
   await hideWindow('minimize', nativeWindow.handle);
@@ -359,6 +378,22 @@ try {
       state.workouts.some(w=>w.setRole==='top' && w.targets.weight[1]===60);
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
+  // Verify the shipped bridge on an isolated profile without touching the system clipboard.
+  await evaluate(`localStorage.setItem('bytime-mode','personal');location.replace('/?check=browser#profile')`);
+  await waitFor(()=>evaluate(`!!document.querySelector('[data-auto-row]:not([hidden]) button')`),'桌面版未显示自动同步。');
+  await waitFor(()=>evaluate(`document.querySelector('[data-diary-status]')?.textContent==='开启自动同步'`),'缺少顶部同步入口。');
+  await evaluate(`document.querySelector('[data-diary-status]').click()`);
+  await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未找到复制登录链接。');
+  await evaluate(`(()=>{
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.testInvitation=text}}});
+    document.querySelector('#ad-form [name=origin]').value='https://synthetic.example.chatgpt.site';
+    document.querySelector('#ad-form [value=copy]').click();
+  })()`);
+  await waitFor(()=>evaluate(`!!window.testInvitation`),'授权链接没有返回桌面窗口。');
+  assert.equal(await evaluate(`window.testInvitation.startsWith('https://synthetic.example.chatgpt.site/sync/browser#${port}.')`),true);
+  assert.equal(await evaluate(`document.body.innerText.includes(window.testInvitation)`),false);
+  await evaluate(`document.querySelector('[data-ad=cancel]').click()`);
+  await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未能取消待确认的浏览器授权。');
   await quitWindow();
   console.log('桌面图标、独立透明桌宠、托盘及后台提醒、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
 } catch (error) {

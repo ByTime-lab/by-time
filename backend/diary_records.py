@@ -32,7 +32,7 @@ BEGIN
  DELETE FROM diary_identity WHERE user_id=OLD.user_id AND kind='{_kind}' AND local_id=CAST(OLD.id AS TEXT);
 END;
 """
-SCOPES = {"personal": ("bio",), "meals": ("meal", "complete", "menu"), "training": ("work",), "recovery": ("metric",),
+SCOPES = {"reviews": (), "personal": ("bio",), "meals": ("meal", "complete", "menu"), "training": ("work",), "recovery": ("metric",),
           "performance": ("test",), "schedule": ("busy", "slot"), "goals": ("target", "setting","mode")}
 METRICS = dict(weight="weightKg", sleep="sleepHours", bodyFat="bodyFatPct", waist="waistCm",
                hrv="hrvMs", activeEnergy="activeKcal")

@@ -76,10 +76,13 @@
       const items=[...new Set([value,...exercises.map(x=>x[key])])];
       return field(label,'<select data-import-new="'+key+'">'+items.map(x=>option(x,x,value)).join('')+'</select>');
     };
+    let automaticTimer;
     let rows=[], result, revision=0, saving=false, lastPayload='', requestId, manualKind=false, manualDate=false;
 
     function invalidate(){
+      clearTimeout(automaticTimer);
       revision++;
+      preview.textContent="解析并预览";
       review.hidden=true;
       by('[data-import-entry]').hidden=false;
       list.replaceChildren();
@@ -181,7 +184,7 @@
       updateSummary();
     }
 
-    function draw(){
+    function draw(automatic=false){
       const warningBox=by('[data-import-warnings]');
       const warnings=result.warnings.filter(w=>!rows.some(r=>r.line===w.line&&r.warning===w.message&&!r.invalid));
       warningBox.innerHTML=warnings.length?'<details class="work-import-unread" open><summary>'+warnings.length+' 行需要核对</summary><ul>'+
@@ -190,10 +193,11 @@
       updateHint();
       by('[data-import-title]').textContent=result.title||(kind.value==='plan'?'训练计划':'实际训练');
       list.innerHTML=rows.map(drawRow).join('');
-      by('[data-import-entry]').hidden=true;
+      by('[data-import-entry]').hidden=!automatic;
+      if(automatic)preview.textContent="核对拆解结果";
       review.hidden=false;
       refresh();
-      dialog.dialog.scrollTop=0;
+      if(!automatic)dialog.dialog.scrollTop=0;
     }
 
     function updateHint(){
@@ -204,11 +208,15 @@
       by('[data-import-hint]').textContent=hint.join(' ');
     }
 
-    entry.oninput=()=>{
+    entry.oninput=event=>{
       if(!manualKind)kind.value=initialKind;
       if(!manualDate)date.value=initialDate;
       invalidate();
+      if(!event?.isComposing&&entry.value.trim().length>=3){
+        automaticTimer=setTimeout(()=>{if(dialog.dialog.isConnected&&!saving)runPreview(true)},480);
+      }
     };
+    dialog.dialog.addEventListener('close',()=>clearTimeout(automaticTimer),{once:true});
     date.oninput=()=>{
       manualDate=true;
       if(!review.hidden)updateHint();
@@ -221,12 +229,20 @@
     };
     by('[data-import-example]').onclick=()=>{entry.value=sample;entry.oninput();entry.focus()};
     by('[data-import-edit]').onclick=()=>{invalidate();entry.focus()};
-    preview.onclick=async()=>{
+    preview.onclick=()=>{
+      if(review.hidden)return runPreview(false);
+      // The auto preview is already editable. Focusing it must not discard corrections.
+      by('[data-import-entry]').hidden=true;
+      dialog.dialog.scrollTop=0;
+      by('[data-import-edit]').focus({preventScroll:true});
+    };
+    async function runPreview(automatic){
+      clearTimeout(automaticTimer);
       const text=entry.value.trim();
       dialog.error('');
       if(!text){dialog.error('请先粘贴训练文字。');entry.focus();return}
       const submitted=++revision;
-      preview.disabled=true;
+      preview.disabled=!automatic;
       const parse=mode=>ctx.api('workout-import/preview',{method:'POST',body:JSON.stringify({kind:mode,text})});
       const stale=()=>!dialog.dialog.isConnected||submitted!==revision;
       try{
@@ -242,10 +258,10 @@
         if(result.date&&!manualDate)date.value=result.date;
         rows=result.rows.map(row=>({...row,selected:!row.invalid,
           unmatched:!row.exerciseId&&!row.invalid&&row.name?normalizeName(row.name):null}));
-        draw();
+        draw(automatic);
       }catch(error){
-        if(!stale())dialog.error(error.message);
-      }finally{preview.disabled=false}
+        if(!stale()&&!automatic)dialog.error(error.message);
+      }finally{if(submitted===revision||review.hidden)preview.disabled=false}
     };
 
     list.onclick=event=>{

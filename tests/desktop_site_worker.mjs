@@ -38,7 +38,7 @@ async function serve(msg){
     assert.ok(mimeType);
     return {status:200,type:mimeType,data:readFileSync(path).toString('base64')};
   }
-  assert.ok(['/sync/desktop','/api/sync/auto','/mcp'].includes(u.pathname));
+  assert.ok(['/sync/desktop','/sync/browser','/api/sync/auto','/mcp'].includes(u.pathname));
   const request=new Request(u,{method:msg.method,headers:{...msg.headers,'oai-authenticated-user-id':'simulated-windows-only'},
     body:msg.body||undefined});
   const r=await worker.fetch(request,globalThis.__fixture,{props:{},waitUntil(){}});

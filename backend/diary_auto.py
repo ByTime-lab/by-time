@@ -27,10 +27,17 @@ CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+-- Optional local browser transport. Never store a Site cookie, login URL or
+-- the browser's random tab key. Removing the grant also invalidates the tab.
+CREATE TABLE IF NOT EXISTS diary_browser(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ device TEXT NOT NULL, tab_digest TEXT NOT NULL, desktop_id TEXT NOT NULL
+);
 """
 # Both the old and new date matter when moving an entry. Track commits made
 # from any writer, including plan acceptance, imports and the local web UI.
 DATED = {
+    "reviews": (),
     "meals": ("meals", "planned_meals", "meal_days"),
     "training": ("workouts",),
     "recovery": ("body_metrics",),
@@ -127,6 +134,21 @@ def disable(db):
     db.execute("DELETE FROM diary_auto WHERE user_id=?", (UID,))
 
 
+def browser_binding(db, config):
+    if config:
+        row = db.execute("SELECT tab_digest,desktop_id FROM diary_browser WHERE user_id=? AND device=?",
+                         (UID, config["device"])).fetchone()
+        if row:
+            return tuple(row)
+
+
+def bind_browser(db, config, binding):
+    require_current(db, config)
+    db.execute("DELETE FROM diary_browser WHERE user_id=?", (UID,))
+    if binding:
+        db.execute("INSERT INTO diary_browser VALUES(?,?,?,?)", (UID, config["device"], *binding))
+
+
 def dates_with_records(db, cfg):
     dates = set()
     for s in cfg["scopes"]:
@@ -213,6 +235,7 @@ class Cycle:
         self.active = active
         self.choices = choices or {}
         self.conflicts, self.legacy, self.invalid, self.holds = [], [], [], []
+        self.check_meals = []
         self.incoming = self.outgoing = 0
         self.again = False
         self.latest = {}
@@ -332,7 +355,7 @@ class Cycle:
                 return
             self.incoming += len(state["pulls"])
             self.outgoing += len(state["pushes"])
-            if state["pulls"]:
+            if state["pulls"] or "reviews" in state:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             mark_ready(db,day)
 
@@ -354,7 +377,9 @@ class Cycle:
             self.conflicts.extend(issues)
             if "legacy-meals" in plan["warnings"]:
                 self.legacy.append(day)
-            if issues and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
+            if "check-meals" in plan["warnings"]:
+                self.check_meals.append(day)
+            if (issues or "check-meals" in plan["warnings"]) and "reviews" not in plan and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID,day))
                 return
             packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"])
@@ -378,4 +403,4 @@ class Cycle:
             checked = sync.stamp()
             db.execute("UPDATE diary_auto SET checked=? WHERE user_id=?", (checked,UID))
         return dict(checked=checked,incoming=self.incoming,outgoing=self.outgoing,conflicts=self.conflicts,
-                    invalid=self.invalid,legacy=self.legacy,holds=self.holds,again=self.again)
+                    invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again)

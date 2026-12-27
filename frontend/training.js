@@ -245,7 +245,7 @@
     const line=[showDate?short(first.date):'',fmt(count)+'／'+fmt(rows.length)+' 组',
       warmups?'热身 '+fmt(warmups)+' 组':first.phase==='mobility'?'活动度':'',
       uniform?setDose(focus[0]):load,failed?fmt(failed)+' 组未完成':''].filter(Boolean).join(' · ');
-    return '<div class="bt-record bt-set-group'+(pending?' has-next':'')+'" data-bt-set-group="'+first.setGroup+'">'
+    return '<div class="bt-record bt-set-group'+(pending?' has-next':'')+'" data-bt-set-group="'+first.setGroup+'" data-rv-row="'+rows.map(w=>w.id).join(",")+'">'
       +'<details class="bt-set-details"><summary>'+motion(first)+'<span class="bt-rec-main"><strong>'+esc(first.name)+'</strong>'
       +'<small>'+esc(line)+'</small></span><span class="bt-set-chevron"><span class="sr-only">组次明细</span>'+icon('chevron',16)+'</span></summary>'
       +'<div class="bt-set-bands">'+setBands(rows,chosen)+'</div><div class="bt-set-focus" aria-live="polite">'+selectedSet(chosen)+'</div></details>'
@@ -259,7 +259,7 @@
     $(panel,'.bt-set-focus').innerHTML=selectedSet(w);
   }
   function exerciseRows(ctx,records,showDate=false){
-    const legacy=w=>'<div class="bt-record">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+muscleButton(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
+    const legacy=w=>'<div class="bt-record" data-rv-row="'+w.id+'">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+muscleButton(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
       +(!w.failed&&completed(w)<w.sets?button('完成一组','complete','secondary','check',w.id):'')+(completed(w)?button('撤销一组','undo','secondary','undo',w.id):'')+button('编辑','edit-workout','secondary','',w.id)+button('删除','delete-workout','secondary','',w.id)+'</div></div>';
     const groups=groupSets(records),row=rows=>rows[0].setGroup!=null?groupedRecord(rows,showDate):legacy(rows[0]);
     return groups.slice(0,6).map(row).join('')+(groups.length>6?'<details class="fx-more"><summary>查看其余 '+fmt(groups.length-6)+' 项</summary>'+groups.slice(6).map(row).join('')+'</details>':'');
@@ -451,12 +451,13 @@
     const content=isPlan
       ? summary+section('今日计划','动作安排',todayPlans.length?exerciseRows(ctx,todayPlans):none('今天还没有待完成计划','可导入一段文字，或逐项添加动作。'),button('添加计划','plan-library','secondary','plus'))+section('其他日期的安排','按日期查看',pending.length?exerciseRows(ctx,pending,true):none('暂无其他待完成安排','添加计划时可以填写训练日期。'))
       : calendar(ctx,pref,days,byDay)+selectedDay(ctx,pref.selected,byDay.get(pref.selected)||[])+trends(ctx,pref,days,byDay);
-    return '<div class="fx-page bt-page">'+head+nav+content+'</div>';
+    return '<div class="fx-page bt-page">'+head+(window.ByTimeReviews?.tools(ctx,isPlan?s.today:pref.selected,'work')||'')+nav+content+'</div>';
   }
   function render(route,node,ctx,heatmap){
     if(route==='goals'){node.innerHTML='<div class="fx-page">'+section('运动目标','个人档案',textList(ctx.state.profile.goals)||none('尚未选择目标','选择一个或多个运动目标。'),button('管理目标','goal-settings','primary','plus'))+'</div>';$(node,'[data-bt]').onclick=()=>goals(ctx);return true}
     if(route!=='training')return false;
     node.innerHTML=training(ctx);
+    window.ByTimeReviews?.badge(node);
     const page=$(node,'.bt-page'),pref=diary(ctx);
     const heatmapAnchor=$(page,'.bt-selected-day')||page.lastElementChild;
     const through=trainingTab==='plans'?ctx.state.today:pref.selected;
@@ -552,11 +553,11 @@
     try{
       const conf=await api(ctx,'model');
       if(!m.d.isConnected)return;
-      m.body.innerHTML='<p class="fx-note">使用支持对话补全的服务。照片识别需要支持图片输入的模型。两项可单独配置。</p>'+
+      m.body.innerHTML='<p class="fx-note">文字服务用于训练复盘。个人照片仅由内置模型在本机分析。</p>'+
         '<form novalidate class="fx-form">'+
         field('服务基础地址','baseUrl',conf.baseUrl||'',{required:true,placeholder:'填写服务商提供的基础地址'})+
         field('文字模型','model',conf.model||'',{placeholder:'用于训练复盘，选填'})+
-        field('图像模型','visionModel',conf.visionModel||'',{placeholder:'用于饮食照片识别，选填'})+
+        (ctx.mode==='demo'?field('图像模型','visionModel',conf.visionModel||'',{placeholder:'仅限本机演示，选填'}):'')+
         field(conf.hasKey?'服务密钥（已保存，留空保留）':'服务密钥','apiKey','',{type:'password',autocomplete:'off'})+
         '<p class="fx-note">密钥保存在本机。更换服务地址后请重新输入密钥。保存配置不会发出请求。</p>'+
         submit('保存服务设置')+'</form><div class="bt-divider"></div><div data-test-config></div>';
@@ -565,7 +566,7 @@
         const slot=$(m.body,'[data-test-config]');
         const test=current.configured?button('测试文字服务','test-service'):'';
         const remove=current.baseUrl?button('移除服务','remove-service'):'';
-        const image=current.visionConfigured?'已配置图像模型。选中照片后可按次确认识别。':'尚未配置图像模型。';
+        const image=ctx.mode==='demo'&&current.visionConfigured?'已配置图像模型。仅本机地址可用于演示。':'饮食照片使用内置模型。';
         slot.innerHTML='<p class="fx-note">'+(current.configured?'已配置文字模型。':'训练复盘使用本地结果。')+' '+image+'</p>'+
           '<div class="bt-inline">'+test+remove+'</div><div data-test-action></div>';
         const actions=$(slot,'[data-test-action]');
@@ -589,7 +590,7 @@
       }
       display(conf);
       onSubmit(m,form,async values=>{
-        const settings={baseUrl:values.baseUrl.trim(),model:values.model.trim(),visionModel:values.visionModel.trim()};
+        const settings={baseUrl:values.baseUrl.trim(),model:values.model.trim(),...(ctx.mode==='demo'?{visionModel:values.visionModel.trim()}:{})};
         if(values.apiKey)settings.apiKey=values.apiKey;
         const updated=await api(ctx,'model','PUT',settings);
         form.elements.apiKey.value='';

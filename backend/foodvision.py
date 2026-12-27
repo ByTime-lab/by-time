@@ -7,6 +7,7 @@ import math
 import re
 import secrets
 from unicodedata import category
+from urllib.parse import urlsplit
 
 from . import mealmedia, modelservice
 from .allergens import classify_allergens
@@ -42,7 +43,12 @@ _SYSTEM = (
 
 def _destination(uid,connection):
     base,model,cipher=connection
-    configured=modelservice.describe_connection(connection)["configured"]
+    endpoint = urlsplit(base or "")
+    # The bundled classifier is the default. The optional legacy demo can
+    # call only a loopback model, never a configured external provider.
+    loopback = endpoint.hostname in ("127.0.0.1", "::1") or (
+        endpoint.scheme == "http" and endpoint.hostname == "localhost")
+    configured=uid == 1 and loopback and modelservice.describe_connection(connection)["configured"]
     token=None
     if configured:
         credential=hashlib.sha256(cipher).hexdigest() if cipher else ""
@@ -126,7 +132,7 @@ def recognize(db,uid,mime,body,confirm,token):
     connection=modelservice.vision_connection(db,uid)
     service=_destination(uid,connection)
     if not service["configured"]:
-        raise ValueError("请先设置支持图像输入的模型，也可以继续手动记录。")
+        raise ValueError("请使用内置照片分析。个人照片不会发送到模型服务。")
     if not isinstance(token,str) or not re.fullmatch(r"[0-9a-f]{64}",token) or not hmac.compare_digest(token,service["previewToken"]):
         raise ValueError("识别服务设置已变化，请重新确认后发送。")
     mealmedia.validate_image(mime,body)
