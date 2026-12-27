@@ -2,7 +2,7 @@
 from hashlib import sha256
 from zipfile import ZIP_STORED, ZipFile
 
-from .mealmedia import validate_image
+from .mealmedia import album_schema, photo_id, validate_image
 
 
 MIME = "image/jpeg"
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS fitness_photos (
     UNIQUE(user_id,date,digest)
 );
 CREATE INDEX IF NOT EXISTS ix_fitness_photos_day ON fitness_photos(user_id,date,id);
-"""
+""" + album_schema("fitness_photos")
 
 
 def validate_jpeg(content):
@@ -48,14 +48,13 @@ def validate_jpeg(content):
 def save(db, uid, day, content):
     validate_jpeg(content)
     digest = sha256(content).hexdigest()
-    db.execute(
-        "INSERT INTO fitness_photos(user_id,date,digest,content) VALUES (?,?,?,?) "
-        "ON CONFLICT(user_id,date,digest) DO NOTHING", (uid, day, digest, content),
-    )
-    row = db.execute(
-        "SELECT id FROM fitness_photos WHERE user_id=? AND date=? AND digest=?", (uid, day, digest),
-    ).fetchone()
-    return {"id": row["id"], "date": day, "mime": MIME}
+    key, created = photo_id(db, "fitness_photos", uid, day, digest)
+    if created:
+        db.execute(
+            "INSERT INTO fitness_photos(id,user_id,date,digest,content) VALUES (?,?,?,?,?)",
+            (key, uid, day, digest, content),
+        )
+    return {"id": key, "date": day, "mime": MIME}
 
 
 def _selected(db, uid, first, last, *, include_content=False):
