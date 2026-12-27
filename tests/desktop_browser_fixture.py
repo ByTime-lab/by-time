@@ -22,6 +22,9 @@ DAY=date.today().isoformat()
 def run(tmp):
     paths=DesktopPaths(tmp/"only-test.sqlite3",tmp,tmp,tmp/"ui")
     store=Store(paths.database)
+    with closing(store.connect()) as db, db:
+        store.write(db,2,"profile","PUT",None,dict(nutritionMode="固定",energyTarget=2150,
+                    proteinTarget=110,carbsTarget=260,fatTarget=70))
     relay=BrowserRelay()
     def start():
         client=DesktopDiary(store,tmp,url,relay=relay)

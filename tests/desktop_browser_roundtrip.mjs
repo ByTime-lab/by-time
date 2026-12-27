@@ -6,6 +6,7 @@ import {createInterface} from 'node:readline';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {createDiary} from '../integrations/chatgpt/diary-client.mjs';
 
 const checkout=resolve(process.argv[2]);
 const {chromium}=await import(pathToFileURL(resolve(process.argv[3])));
@@ -72,7 +73,19 @@ try{
   const started=await pc();
   local=started.local;
   const date=started.day;
-  await cloud('log_day',{date,meals:[{slot:'午餐',items:[{name:'米饭',grams:160}]}]});
+  const access={tools:['connect','history','nutrition','log_day','estimate_meal','update_meals'].map(k=>'bytime_'+k),
+    write:new Set(['bytime_log_day','bytime_update_meals'])};
+  let loseReceipt=false;
+  const diary=createDiary({getAccess:()=>access,invoke:async(tool,args)=>{
+    const result=await cloud(tool.slice('bytime_'.length),args);
+    if(loseReceipt&&tool==='bytime_update_meals'){loseReceipt=false;throw Error('模拟回执丢失')}
+    return result;
+  }});
+  const lunch=await diary.said('帮我记午饭米饭160克');
+  assert.equal(lunch.status,'saved');
+  assert.equal(lunch.date,date);
+  assert.equal(lunch.totals.kcal,185.6);
+  assert.equal((await diary.said('帮我记午饭米饭160克')).status,'same');
   await cloud('save_analysis',{date,summary:'卧推逐次复盘',limits:'仅测试',analysis:{kind:'动作视频',name:'卧推',view:'侧面',
     duration:6,sampleSeconds:.1,reps:[{start:1,bottom:2,rise:2.5,end:3.5}],marks:[{at:2,label:'最低点',observation:'观察'}]}});
   browser=await chromium.launch({executablePath,headless:true,args:['--disable-background-networking','--no-first-run']});
@@ -171,6 +184,62 @@ try{
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>window.testText=text}});
   },new URL(local).origin);
   await app.setViewportSize({width:1280,height:900});
+  const sync=async()=>{const g=(await pc('tick')).generation;await pc({action:'sync',data:{}});
+    await waitFor(x=>x.generation>g&&x.code==='on')};
+  const read=()=>app.evaluate(async()=>(await fetch('/api/state?mode=personal')).json());
+  const nutrientPreview=()=>app.evaluate(async()=>(await fetch('/api/next-meal?mode=personal')).json());
+  async function checkLunch(kcal){
+    const desktop=await read();
+    assert.equal(desktop.meals.filter(m=>m.date===date).length,1);
+    assert.equal(desktop.summary.kcal,kcal);
+    const next=await nutrientPreview();
+    assert.equal(next.intake.totals.kcal,kcal);
+    assert.equal(next.remaining.kcal,Math.round((2150-kcal)*100)/100);
+    await app.waitForFunction(value=>{
+      const label=document.querySelector('.nut-details .nut-kcal b')?.textContent;
+      return Math.round(Number(label))===Math.round(value);
+    },kcal,{timeout:10000});
+    for (const n of [7,28]){
+      await app.locator('[data-n-span="'+n+'"]').click();
+      assert.equal(await app.locator('[data-n-point]').count(),n);
+      const bar=app.locator('[data-n-point="'+date+'"]');
+      assert.match(await bar.getAttribute('aria-label'),new RegExp(String(Math.round(kcal))));
+      await bar.click();
+      assert.equal(await app.locator('.nut-records article').count(),1);
+    }
+    const cloudDay=await history();
+    assert.deepEqual(cloudDay.meals.map(m=>m.id),[lunch.id]);
+    assert.equal(cloudDay.nutrition.totals.kcal,kcal);
+  }
+  await app.goto(local+'#nutrition');
+  await checkLunch(185.6);
+  const portion=await diary.said('午餐米饭其实是125克');
+  assert.equal(portion.id,lunch.id);
+  assert.equal(portion.status,'saved');
+  await sync();
+  await checkLunch(145);
+  await shot(app,'portion-28');
+  const undo=await diary.undo(portion);
+  assert.equal(undo.status,'saved');
+  await sync();
+  await checkLunch(185.6);
+  loseReceipt=true;
+  const retried=await diary.said('午餐米饭改成125克');
+  assert.equal(retried.status,'recovered');
+  await sync();
+  await checkLunch(145);
+  await pc('restart');
+  await waitFor(x=>x.enabled&&x.code==='on');
+  await app.reload();
+  await checkLunch(145);
+  await app.goto(local+'#home');
+  await visible(app,'145');
+  assert.equal(await app.locator('.meter-number').innerText(),'145');
+  await app.locator('[data-action="next-meal"]').click();
+  await app.locator('.nm-targets').waitFor();
+  assert.match(await app.locator('.nm-targets').innerText(),/2,?005/);
+  await shot(app,'portion-next');
+  await app.locator('dialog [data-close]').click();
   await app.goto(local+'#nutrition');
   await app.locator('[data-diary-status]').click();
   const firstInput=app.locator('#ad-policy [name=first]');
@@ -189,13 +258,10 @@ try{
     dish:{slot:'加餐',description:'香蕉牛奶',nutrients:{kcal:210,protein:9,carbs:30,fat:6}},basis:['一杯牛奶和半根香蕉']}});
   await cloud('save_analysis',{date,summary:'拉力训练',limits:'强度来自自述',analysis:{kind:'训练内容',status:'已训练',
     moves:[{name:'坐姿划船',sets:3,reps:10,kg:42.5,rpe:7,description:'肘部贴近躯干，拉向腹部。',note:'私有备注不能传入桌面'}]}});
-  const sync=async()=>{const g=(await pc('tick')).generation;await pc({action:'sync',data:{}});
-    await waitFor(x=>x.generation>g&&x.code==='on')};
   await sync();
   await app.goto(local+'#home');
   await app.locator('[data-ra-today] button').first().waitFor();
   assert.equal(await app.locator('[data-ra-today] button').count(),2);
-  const read=()=>app.evaluate(async()=>(await fetch('/api/state?mode=personal')).json());
   const before=await read();
   assert.equal(before.meals.length,2);
   await app.goto(local+'#nutrition');
@@ -263,4 +329,4 @@ try{
   await browser?.close();
   await Promise.all([pc.end(),site.end()]);
 }
-console.log('通过 已登录浏览器、一次性链接、刷新、改日期补查、餐食与力量草稿核对、增量去重、重启续接、重连、撤销和正常退出。');
+console.log('通过 合成对话改餐、撤销、断线回查、七天与二十八天图表、余量、隔离浏览器、一次性链接、刷新、改日期补查、餐食与力量草稿核对、增量去重、重启续接、重连、撤销和正常退出。');

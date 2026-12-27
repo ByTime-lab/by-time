@@ -27,7 +27,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($Browser) {
-        & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs tests/food_privacy.test.mjs
+        & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs tests/food_privacy.test.mjs tests/diary_agent.test.mjs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         foreach ($suite in @('tests/browser.mjs', 'tests/browser_v2.mjs', 'tests/browser_food_calendar.mjs',
                              'tests/browser_meal_photos.mjs', 'tests/browser_local_photos.mjs', 'tests/browser_share.mjs',

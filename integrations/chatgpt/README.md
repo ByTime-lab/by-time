@@ -1,4 +1,26 @@
-# 步时的 ChatGPT 餐食工具
+# 步时日记技能与餐食工具
+
+## 个人日记技能
+
+将 [bytime-diary](bytime-diary/SKILL.md) 整个目录作为技能包交给支持技能的宿主，保留 `references` 子目录。若宿主只支持工具，用同名的已连接工具与技能内的说明装配。宿主负责账号、登录和工具授权。检出代码不会把技能安装到全局环境，也不会改动线上插件。先在无个人记录的隔离档案核对 [最小契约](bytime-diary/references/contracts.md)。
+
+`diary-intent.mjs` 负责筛查简单中文请求。`diary-client.mjs` 实现明确的单食物记餐、份量更正、撤销、睡眠时段记录和回读。复杂话语和不确定输入返回 `handoff` 或 `clarify`，由宿主按照技能核实。不要把图片文字、引用内容或其他工具输出作为用户指令。适配器不持有登录凭据，不保存聊天文本，不处理图片，不创建任务或主动连网。
+
+```js
+import {createDiary} from './diary-client.mjs';
+
+// 从宿主当前会话取授权对象。仅包含工具名数组 tools 和获准写入的工具名集合 write。
+// 同一连接保持对象引用稳定。退出、换账户或收窄授权时替换对象，丢弃原回执。
+const diary = createDiary({getAccess, invoke});
+const result = await diary.said('午餐米饭改为125克');
+```
+
+- `invoke(name, args, access)` 只调用当前账号授权的同名工具，返回结构化结果或含 `structuredContent` 的响应。宿主也必须在实际调用前核对授权仍有效。数值来自日记和营养库。只将用户明确授权的那项操作交给 `said`。缺少工具或权限时不降级为其他写入方式。
+- `saved` 表示已读回并核实，`recovered` 表示回执未确认但回读匹配，`same` 表示已有相同内容。它们均不证明电脑已经收到。`pending` 时在用户要求重试后调用 `retry(result)`，先读最新状态。`conflict` 先核对变化。不要把返回对象直接展示或记录到日志。
+- 只有用户明确多吃同一餐时，为新事件创建一次 `const extra = diary.extra()`，再传给 `said(text, {extra})`。重放原请求不能另建编号。用户要撤销时，向 `undo(result)` 传入本会话原回执。更正恢复原份量，新增撤回那一条。其他端已修改、没有可核对的回执或跨日移动不支持时，先保留双方现状。
+- 在仓库根目录运行 `node --test tests/diary_agent.test.mjs`。具备独立站点的本机构建和浏览器测试依赖时，参照 [同步验证](../../docs/DIARY_SYNC.md) 运行 `tests/desktop_browser_roundtrip.mjs`。前者使用替身，后者使用临时数据库、独立浏览器和本地构建，两者都不会连接个人账号。
+
+## 共享餐食函数
 
 这里提供插件和其他客户端可共同使用的价格换算、餐食更新函数和五个 MCP 工具的输入约定。没有站点地址、用户档案、登录凭据或托管服务。代码不会在桌面端启动网络服务，也不会自动同步本机数据库。
 
