@@ -29,7 +29,10 @@
       if(!isCurrent())throw Error('档案已变更，请重新打开。');
       return data;
     };
-    return {state,mode,isCurrent,api:request,refresh,navigate,setMode,viewMode:currentView(),toast};
+    // Keep the version the user actually saw. Re-reading at confirmation
+    // could make a stale editor overwrite new sets after a sync.
+    const workoutGuard=Object.freeze({journalVersion:state?.journalVersion,workoutRevision:state?.workoutRevision});
+    return {state,mode,isCurrent,workoutGuard,api:request,refresh,navigate,setMode,viewMode:currentView(),toast};
   };
   let switching=false;
   async function switchView(value){
@@ -63,6 +66,7 @@
       const next=await fetchProfile(target);
       window.ByTimeFeatures?.close();
       window.ByTimeMealEditor?.dismissReceipt?.();
+      window.ByTimeNextTraining?.dismissReceipt?.();
       ++profileGeneration;mode=target;state=next;
       save('bytime-mode',mode);toast('');
       render();

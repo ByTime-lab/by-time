@@ -122,7 +122,7 @@
 
   function controls(data,r){
     const pending=r.state==='待确认',meal=isMeal(r);
-    if(r.kind==='动作视频'&&!r.linked.length&&r.reps.length){
+    if(r.kind==='动作视频'&&!r.detached&&!r.linked.length&&r.reps.length){
       const already=data.targets.work.find(w=>w.name===r.name);
       return already?'<small>已有同名动作，请关联对应记录。</small>':btn('data-ra-set','用可见次数填写一组','fx-btn fx-secondary');
     }
@@ -201,7 +201,8 @@
       const x=ctx.state.exercises.find(w=>w.name===(aliases[r.name]||r.name))||ctx.state.exercises.find(w=>w.name===r.name);
       if(!x)return m.error('动作库中还没有此动作，请先在训练页添加。');
       if(data.targets.work.some(w=>w.name===x.name)||ctx.state.workouts.some(w=>w.date===data.date&&w.exerciseId===x.id))return m.error('当天已有同一动作，请在训练页核对对应组。');
-      window.ByTimeWorkoutSets.open({...ctx,entryDate:data.date,observedReps:r.reps.length},x);
+      window.ByTimeWorkoutSets.open({...ctx,entryDate:data.date,observedReps:r.reps.length,
+        videoSource:{id:r.id,source:r.source,date:data.date,revision:data.revision}},x);
     };
     const help=box.querySelector('[data-ra-help]');
     if(help)help.onclick=async()=>{

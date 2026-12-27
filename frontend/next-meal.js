@@ -162,6 +162,7 @@
   function open(ctx, initialPattern = '') {
     const attempts = new Map();
     const selected = ctx.state.today;
+    const journalVersion = ctx.state.journalVersion;
     const layer = window.ByTimeFeatures.layer("下一餐","今日饮食",
       '<p class="fx-note" role="status">正在读取今天的饮食与目标…</p>');
     layer.dialog.classList.add("nm-dialog");
@@ -262,7 +263,7 @@
               const intent=[selected,key,row.id,row.grams].join('/');
               if(!attempts.has(intent))attempts.set(intent,crypto.randomUUID());
               const saved=await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action:"add",confirm:true,
-                requestId:attempts.get(intent),items:[{foodId:row.id,grams:row.grams}]})});
+                requestId:attempts.get(intent),journalVersion,items:[{foodId:row.id,grams:row.grams}]})});
               layer.finish();await ctx.refresh();
               ctx.toast?.(saved.changed?'这份计划已变动，请到饮食页核对。':'已放入用餐计划，可在饮食页核对。');
             }catch(e){layer.error(e.message||'计划未保存，请重试。')}

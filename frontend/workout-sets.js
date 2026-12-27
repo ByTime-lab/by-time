@@ -22,7 +22,7 @@
     const [label, min, max, step] = numbers[key];
     return `<input type="number" name="${key}" data-set-field="${key}" aria-label="第 ${ordinal} 组${label}" ` +
       `value="${escape(row[key])}" min="${min}" max="${max}" step="${step}" inputmode="${step === 1 ? 'numeric' : 'decimal'}"` +
-      (required ? ' required' : '') + (disabled ? ' disabled' : '') + '>';
+      (key==='weight' ? ' placeholder="未填"' : '') + (required ? ' required' : '') + (disabled ? ' disabled' : '') + '>';
   }
 
   function rowMarkup(row, index, details, allowRemove, isPlan, mixed) {
@@ -41,7 +41,7 @@
         <span class="workout-set-phase-control"><select class="workout-set-phase" data-set-field="phaseOverride" data-set-phase="${phase}" name="phaseOverride" aria-label="${label('训练阶段')}">
           ${option('', phaseNames[phase] + ' · 自动', row.phaseOverride ?? '')}${choices(phaseNames, row.phaseOverride)}
         </select></span>
-        ${numeric('weight', row, ordinal, true)}
+        ${numeric('weight', row, ordinal)}
         <div class="workout-set-quantity">${quantity}</div>
         <label class="workout-set-check" title="${row.failed ? '尝试未完成' : '完成此组'}">${toggle('done', row.done, label('已完成'), isPlan || row.failed)}</label>
         <button type="button" class="fx-iconbtn" data-set-more aria-expanded="${details}" aria-label="${label('更多设置')}" title="更多设置">${icon('chevron', 14)}</button>
@@ -65,6 +65,7 @@
 
   function open(ctx, exercise, kind = 'record', old = null) {
     const plan = kind === 'plan';
+    const observed = !plan && !old && Number.isInteger(ctx.observedReps) && Boolean(ctx.videoSource);
     let exerciseId = exercise.id;
     const date = old?.date || ctx.entryDate || ctx.state.today;
     const title = old ? '编辑训练' : plan ? '添加训练计划' : '记录训练';
@@ -80,6 +81,7 @@
         <div class="workout-set-grid workout-set-heading" aria-hidden="true"><span>组</span><span>阶段</span><span>公斤</span><span data-set-unit>次数</span><span>完成</span></div>
         <div data-set-list></div>
       </div>
+      ${observed?'<label class="br-next"><input type="checkbox" data-confirm-observed required>已核对这一组。没填的重量保留为未知。</label>':''}
       <button type="button" class="fx-btn fx-secondary workout-set-add" data-set-add hidden>${icon('plus')} 添加一组</button>
       <div class="workout-sets-footer">
         <span data-set-tally aria-live="polite"></span>
@@ -99,13 +101,13 @@
     const sourceText = form.querySelector('[data-set-source]');
     const tally = form.querySelector('[data-set-tally]');
     const expanded = new Set();
-    let rows = [], revision = '', queryVersion = 0, phaseVersion = 0, phaseTimer, saving = false;
+    let rows = [], revision = '', editVersion = '', queryVersion = 0, phaseVersion = 0, phaseTimer, saving = false;
     let retryBody, retryId;
 
     function updateTally() {
       const finished = rows.filter(row => row.done && !row.failed).length;
       tally.textContent = rows.length ? `${rows.length} 组${plan ? '' : ` · 完成 ${finished}`}` : '';
-      add.disabled = rows.length >= maxSets;
+      add.disabled = observed || rows.length >= maxSets;
     }
 
     function render(focusIndex = undefined, focusField = undefined) {
@@ -123,10 +125,10 @@
     function classify() {
       const version = ++phaseVersion;
       clearTimeout(phaseTimer);
-      const valid = rows.length && rows.every(row => Number.isFinite(Number(row.weight)) && row.weight !== '');
+      const valid = rows.length && rows.every(row => Number.isFinite(Number(row.weight)));
       if (!valid) return;
       phaseTimer = setTimeout(async () => {
-        const payload = rows.map(({phaseOverride, measure, weight, failed}) => ({phaseOverride, measure, weight: Number(weight ?? 0), failed: Boolean(failed)}));
+        const payload = rows.map(({phaseOverride, measure, weight, failed}) => ({phaseOverride, measure, weight: Number(weight ?? 0), weightUnknown:weight==='' && measure==='reps', failed: Boolean(failed)}));
         try {
           const result = await ctx.api('workout-sets/classify', {method: 'POST', body: JSON.stringify({rows: payload})});
           if (!ui.dialog.isConnected || version !== phaseVersion || result.phases.length !== rows.length) return;
@@ -149,6 +151,7 @@
       retry.hidden = true;
       const preserve = keepRows && rows.length;
       sheet.hidden = add.hidden = !preserve;
+      if(observed){dateInput.readOnly=true;form.querySelector('[data-confirm-observed]').checked=false;}
       ui.error('');
       if (!dateInput.reportValidity()) return;
       sourceText.textContent = '读取记录中';
@@ -157,6 +160,12 @@
       try {
         const data = await ctx.api('workout-sets?' + query);
         if (!ui.dialog.isConnected || version !== queryVersion) return;
+        if (old && editVersion && data.editVersion !== editVersion) {
+          sourceText.textContent = '记录已更新';
+          ui.error('原记录已变化，请关闭窗口并重新核对。');
+          return;
+        }
+        if (old) editVersion = data.editVersion;
         if (!preserve) {
           expanded.clear();
           rows = data.rows.map(row => ({...row, weight:row.weightUnknown?'':row.weight, measure: row.measure || 'reps', phaseOverride: row.phaseOverride ?? null}));
@@ -172,10 +181,10 @@
             return;
           } else {
             rows=[{weight:'',reps:ctx.observedReps,measure:'reps',phase:'work',phaseOverride:'work',done:true,failed:false}];
-            sourceText.textContent='视频可见次数 · 请填写负重，徒手填零';
+            sourceText.textContent='视频可见次数 · 未知负重可留空，徒手填零';
           }
         }
-        sheet.hidden = add.hidden = false;
+        sheet.hidden = false;add.hidden=observed;
         render();
         if (preserve) classify();
         save.disabled = false;
@@ -235,6 +244,7 @@
       const field = event.target;
       const key = field.dataset.setField;
       if (!key || saving) return;
+      if(observed)form.querySelector('[data-confirm-observed]').checked=false;
       const index = Number(field.closest('[data-workout-set]').dataset.workoutSet);
       const row = rows[index];
       row[key] = field.type === 'checkbox' ? field.checked : (key === 'phaseOverride' ? field.value || null : field.value);
@@ -264,6 +274,8 @@
         const details = {id, phaseOverride, measure, perSide: Boolean(perSide), done: !plan && Boolean(done), failed: !plan && Boolean(failed), pain: pain || '', notes: notes || ''};
         for (const key of Object.keys(numbers)) details[key] = row[key] == null || row[key] === '' ? null : Number(row[key]);
         details.reps = measure === 'reps' ? details.reps ?? 1 : 1;
+        // A blank is not a measurement. Re-entering 0 explicitly records no load.
+        if (measure==='reps' && details.weight===null) details.weightUnknown=true;
         details.weight ??= 0;
         if (!old || old.exerciseId === exerciseId) {
           if (row.targets) details.targets = row.targets;
@@ -272,6 +284,7 @@
         return details;
       })};
       if (old?.id != null) payload.editId = old.id;
+      if(observed)payload.videoSource={...ctx.videoSource,confirm:true};
       const signature = JSON.stringify(payload);
       if (signature !== retryBody) {
         retryBody = signature;

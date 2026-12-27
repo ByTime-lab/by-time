@@ -21,12 +21,15 @@
       (personal?'<div class="ra-drafts" data-ra-drafts hidden></div>':'');
   }
   // Badge queries contain only the selected date. Reading does not authorize or contact the Site.
+  const badgeCalls=new WeakMap();
   async function badge(root){
     const b=root.querySelector('[data-rv-kind]');
     if(!b)return;
     try{
-      const day=await post('reviews',{date:b.dataset.rvDate});
-      if(!b.isConnected)return;
+      const date=b.dataset.rvDate,tag={};
+      badgeCalls.set(b,tag);
+      const day=await post('reviews',{date});
+      if(!b.isConnected||badgeCalls.get(b)!==tag||day.date!==date||b.dataset.rvDate!==date)return;
       const n=day.items.filter(r=>work(r)===(b.dataset.rvKind==='work')).length;
       b.querySelector('[data-rv-badge]').textContent=n||'';
       const training=b.dataset.rvKind==='work';
@@ -81,18 +84,27 @@
       '<p>'+esc(r.view)+' · 片长 '+display(r.duration)+' 秒</p></details>';
   }
   function panel(data,r,i){
-    const kind=work(r)?'work':'meal', list=data.targets[kind], links=list.filter(t=>r.linked.includes(t.id));
+    const kind=work(r)?'work':'meal', links=data.targets[kind].filter(t=>r.linked.includes(t.id));
+    const list=data.targets[kind].filter(v=>r.candidates?.includes(v.id));
+    const bench=r.kind==='动作视频'&&r.name==='平板卧推';
+    const actual=bench ? data.targets.work.filter(v=>v.workingSets>0) : [];
+    const measured=actual.length>0 && actual.every(row=>row.volume!=null);
+    const timeline=bench?`<div class="br-highlight" data-rv-comparison>
+        视频中 ${r.reps.length} 次　·　当天卧推正式组 ${actual.reduce((n,w)=>n+w.workingSets,0)} 组
+        ${measured?' · '+display(actual.reduce((n,w)=>n+w.volume,0))+' 公斤':''}
+        ${r.via==='手动'?'':'<br>组序待核对，分析不增加实绩。'}</div>`:'';
+    const feedback=actual.length&&!r.unlinked?`<button type="button" data-rv-feedback>${r.suggestedSeconds?'核对下次停顿提示':'记录停顿反馈'}</button>`:'';
     const labels=links.length<=2?links.map(v=>v.label).join('、'):
       [...new Set(links.map(v=>v.name))].join('、')+' · '+links.length+' 条记录';
-    const link=links.length?(r.via==='同日匹配'?'同日匹配':'已关联')+' · '+labels:
+    const link=r.unlinked?'已取消关联，可重新选择当天记录。':links.length?(r.via==='同日匹配'?'同日匹配':'已关联')+' · '+labels:
       (r.recordIds.length?(work(r)?'日记已记入，等待对应记录同步':'已记入私有日记，尚未关联本机餐食。'):'仅供复盘，未增加'+(work(r)?'训练量':'摄入'));
-    const pick=r.via!=='编号'&&list.length?'<details class="rv-picker"><summary>'+(r.via?'调整关联':'关联当天记录')+'</summary>'+
-      '<div class="br-row"><select aria-label="选择当天记录"><option value="">按日期匹配</option>'+list.map((v,j)=>
+    const pick=!r.recordIds.length&&r.status!=='计划'&&list.length?'<details class="rv-picker"><summary>'+(r.via?'调整关联':'关联当天记录')+'</summary>'+
+      '<div class="br-row"><select aria-label="选择当天记录"><option value="">不关联</option>'+list.map((v,j)=>
         '<option value="'+v.id+'" '+(v.id===r.linked[0]&&r.via==='手动'?'selected':'')+'>'+ (j+1)+' · '+esc(v.label)+'</option>').join('')+
       '</select><button data-rv-link>确定</button></div></details>':'';
     return '<article data-rv-index="'+i+'"><div class="br-row"><strong>'+esc(r.kind)+'</strong><small>'+
       (r.source==='local'?'本机':'私有日记')+(r.status?' · '+esc(r.status):'')+' · '+esc(r.state)+'</small></div>'+
-      '<p>'+esc(r.summary)+'</p>'+describe(r)+(r.tip?'<p>'+esc(r.tip)+'</p>':'')+
+      (bench?timeline:'<p>'+esc(r.summary)+'</p>')+describe(r)+feedback+(r.tip?'<p>'+esc(r.tip)+'</p>':'')+
       '<p class="br-sub">'+esc(r.limits)+'</p><div class="rv-links">'+
       (r.state==='待确认'&&!links.length?'':'<p>'+esc(link)+'</p>')+pick+'</div>'+
       window.ByTimeReviewAssistant.controls(data,r)+
@@ -112,11 +124,20 @@
     const status=m.body.querySelector('.rv-day > p');
     let data, request=0;
     async function load(action='reviews',params={}){
+      if(ctx.isCurrent?.()===false||!m.dialog.isConnected)return;
+      const date=input.value;
+      if(!date||!input.checkValidity())return;
+      if(action!=='reviews'){
+        if(!data||data.date!==date)return m.error('日期已切换，请重新读取。');
+        params={...params,revision:data.revision};
+      }
       const seq=++request;
+      data=null;
       m.error('');list.textContent='正在读取本机记录…';
       try{
-        const v=await post(action,{date:input.value,...params});
-        if(!m.dialog.isConnected||seq!==request)return;
+        const v=await post(action,{date,...params});
+        if(!m.dialog.isConnected||seq!==request||ctx.isCurrent?.()===false||input.value!==date)return;
+        if(v.date!==date)throw Error('分析日期与所选日期不一致，请重新读取。');
         data=v;
         m.body.querySelector('[data-rv-sync]').hidden=!v.auto||!window.pywebview?.api?.auto_diary;
         const ids=focus&&day===input.value?focus.split(',').map(Number):[];
@@ -134,10 +155,11 @@
     const refresh=()=>{if(m.dialog.open&&input.value&&input.checkValidity()&&!list.querySelector('.ra-editor'))load()};
     window.addEventListener('bytime-diary-update',refresh);
     m.dialog.addEventListener('close',()=>window.removeEventListener('bytime-diary-update',refresh),{once:true});
+    input.oninput=()=>{++request;data=null;list.replaceChildren();status.textContent='';helper.resetPrompt(prompt);};
     input.onchange=()=>{if(input.value&&input.reportValidity()){helper.resetPrompt(prompt);load()}};
     m.body.onclick=e=>{
       const b=e.target.closest('button');if(!b||!b.isConnected)return;
-      const box=b.closest('[data-rv-index]'),r=box&&data.items[Number(box.dataset.rvIndex)];
+      const box=b.closest('[data-rv-index]'),r=box&&data?.items[Number(box.dataset.rvIndex)];
       if(b.hasAttribute('data-rv-load')){
         if(list.querySelector('.ra-editor'))return m.error('请先完成核对或取消修改。');
         load();
@@ -151,7 +173,13 @@
         if(window.pywebview?.api?.auto_diary)window.ByTimeAutoDiary.open();
         else window.open('/diary.html','_blank','noopener,noreferrer');
       }
-      if(!r||box.querySelector('.ra-editor'))return;
+      if(!r||box.querySelector('.ra-editor')||data.date!==input.value||ctx.isCurrent?.()===false)return;
+      if(b.hasAttribute('data-rv-feedback')){
+        const item=r.via==='手动' ? r.linked[0] : null;
+        window.ByTimeBenchFeedback.open(ctx,item,{fromDay:data.date,seconds:r.suggestedSeconds,
+          videoSource:{id:r.id,source:r.source,revision:data.revision,date:data.date,confirm:true}});
+        return;
+      }
       if(b.hasAttribute('data-rv-replay'))window.ByTimeBench.open(ctx,data.date,r);
       if(b.hasAttribute('data-rv-link'))load('review-link',{source:r.source,id:r.id,rowId:Number(box.querySelector('select').value)||null});
       if(b.hasAttribute('data-rv-delete')&&window.confirm('删除这份标点？训练记录和原片都会保留。'))load('review-delete',{source:r.source,id:r.id});

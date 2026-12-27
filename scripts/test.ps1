@@ -27,7 +27,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($Browser) {
-        & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs tests/food_privacy.test.mjs tests/diary_agent.test.mjs tests/diary_training_agent.test.mjs tests/agent_safety_review.test.mjs
+        & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs tests/food_privacy.test.mjs tests/diary_agent.test.mjs tests/diary_training_agent.test.mjs tests/agent_safety_review.test.mjs tests/diary_scope.test.mjs tests/diary_slots.test.mjs tests/diary_check.test.mjs tests/diary_check_security.test.mjs tests/diary_analysis_agent.test.mjs tests/diary_analysis_security.test.mjs tests/agent_owner_security.test.mjs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         foreach ($suite in @('tests/browser.mjs', 'tests/browser_v2.mjs', 'tests/browser_food_calendar.mjs', 'tests/browser_meal_balance.mjs',
                              'tests/browser_meal_photos.mjs', 'tests/browser_local_photos.mjs', 'tests/browser_share.mjs',
@@ -37,7 +37,7 @@ try {
                              'tests/browser_workout_sets.mjs', 'tests/browser_workout_review.mjs',
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',
                              'tests/browser_body_heatmap.mjs', 'tests/browser_activity_trends.mjs', 'tests/browser_metric_changes.mjs', 'tests/browser_training_planner.mjs', 'tests/browser_training_methods.mjs',
-                             'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_diary_sync.mjs',
+                             'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_next_training.mjs', 'tests/browser_bench_feedback.mjs', 'tests/browser_diary_sync.mjs',
                         'tests/browser_diary_review.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

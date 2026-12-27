@@ -73,6 +73,9 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   await click('[data-rv-kind=work]');
   await see('[data-rv-replay]');
   await click('[data-rv-replay]');await js('window.setTestVideo()');
+  await see('[data-br-confirm]');
+  assert.ok(await js('document.querySelector("[data-br-seek]").disabled'));
+  await click('[data-br-confirm]');
   await click('[data-br-seek]');
   assert.ok(Math.abs(await js('document.querySelector("video").currentTime')-.8)<.01);
   await click('dialog [data-close]');

@@ -168,7 +168,14 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await js("location.hash='#insights'");await stable();
   assert.equal(await selected(),date(-1));
   // Another window modifies a measurement after the card was rendered.
-  await request('metrics','POST',{date:date(-1),weight:74.1});
+  await assert.rejects(request('metrics','POST',{date:date(-1),weight:74.1}),/记录已变化/);
+  const fresh=await request('state');
+  const prior=fresh.metrics.find(m=>m.date===date(-1));
+  assert.equal(prior.weight,74.7);
+  await request('metrics/change','POST',{method:'PUT',rec:prior.id,data:{
+    date:prior.date,metricIdentity:prior.metricIdentity,metricVersion:prior.metricVersion,
+    journalVersion:fresh.journalVersion,before:{weight:prior.weight},changes:{weight:74.1}
+  }});
   await op('metric');
   await shown('.at-detail','74.1 公斤');
   assert.equal(await js("!!document.querySelector('dialog[open]')"),false);

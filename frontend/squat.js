@@ -304,7 +304,7 @@
       event.preventDefault();
       if (save.disabled || !form.reportValidity()) return;
       const reps = count.valueAsNumber;
-      const payload = {confirm:true, requestId:key, date:form.elements.date.value,
+      const payload = {confirm:true, ...ctx.workoutGuard, requestId:key, date:form.elements.date.value,
         exerciseId:Number(form.elements.exerciseId.value), weight:readValue(form, 'weight'), reps,
         effort:readValue(form, 'effort'), fatigue:readValue(form, 'fatigue'),
         videoTiming:{source:identified?'video':'manual', segments:collect(reps)}};

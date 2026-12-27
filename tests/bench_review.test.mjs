@@ -56,3 +56,12 @@ test('不把未标注的停顿假定为零，秒数和时间顺序校验',()=>{
   for(const patch of [{start:NaN},{bottom:1},{end:6},{rise:1},{rise:4}])assert.equal(valid({...r,...patch},5),false);
   assert.equal(valid(r,5,1.01),false);
 });
+test('未标明推起起点时，分段显示整段时间并说明不能区分停顿',()=>{
+  const rep={start:2,bottom:3.35,end:4.4};
+  const card=window.ByTimeBench.repCard(rep,0,false);
+  assert.match(card,/最低点至结束 1.05 秒，可能含停留/);
+  assert.doesNotMatch(card,/推起 1.05|停顿 0/);
+  const known=window.ByTimeBench.repCard({...rep,rise:3.6},0,false);
+  assert.match(known,/推起 0.8(?:0)? 秒/);
+  assert.match(known,/停顿 0.25 秒/);
+});

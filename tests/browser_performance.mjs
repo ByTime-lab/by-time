@@ -107,7 +107,10 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   assert.equal(await js(`document.querySelector(${JSON.stringify(squatClasses)}).value`),findClass('squat-max','men',83).id);
   assert.match(await textOf('.pf-lift-context'),/按最近记录体重 80 公斤/);
   assert.match(await textOf('[data-pf-lift-gap]'),/距本级榜首参考 182\.5 公斤/);
-  await request('metrics','POST',{date:today,weight:83.01});
+  const {metrics,journalVersion}=await request('state');
+  const {id:rec,date,weight,metricVersion,metricIdentity}=metrics.find(r=>r.date===today);
+  await request('metrics/change','POST',{method:'PUT',rec,
+    data:{date,metricVersion,metricIdentity,journalVersion,before:{weight},changes:{weight:83.01}}});
   await send('Page.reload');
   await wait(()=>js(`document.querySelector(${JSON.stringify(squatClasses)})?.value===${JSON.stringify(findClass('squat-max','men',93).id)}`),'更新体重应重新选级');
   await language('更新体重后的力量举榜');

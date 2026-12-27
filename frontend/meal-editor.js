@@ -94,13 +94,13 @@
   function dismissReceipt(){ dismiss?.(); }
 
   function mealRequest(ctx){
-    const requestId=crypto.randomUUID();
+    const requestId=crypto.randomUUID(),journalVersion=ctx.state.journalVersion;
     let uncertain=false, first=null;
     const send=async (path,method,body)=>{
       if(ctx.isCurrent?.()===false)throw Error('档案已切换，请重新打开。');
       const post=(url,data,verb='POST')=>ctx.api(url,{method:verb,body:JSON.stringify(data)});
       const check=async()=>{
-        const r=await post('meals/receipt',{requestId});
+        const r=await post('meals/receipt',{requestId,journalVersion});
         if(typeof r.ok!=='boolean')throw Error('暂时无法核对保存结果，请稍后重试。');
         return r;
       };
@@ -109,7 +109,7 @@
         if(last.ok)return last;
         if(first!==JSON.stringify([path,method,body]))throw Error('未查到上次结果，当前内容已有变化。请关闭并核对当天记录。');
       }
-      const payload={...body,requestId};
+      const payload={...body,requestId,journalVersion};
       first=JSON.stringify([path,method,body]);
       try{
         const result=await post(path,payload,method);
@@ -125,7 +125,7 @@
     };
     send.recover=async()=>{
       if(!uncertain)return null;
-      const found=await ctx.api('meals/receipt',{method:'POST',body:JSON.stringify({requestId})});
+      const found=await ctx.api('meals/receipt',{method:'POST',body:JSON.stringify({requestId,journalVersion})});
       if(typeof found.ok!=='boolean')throw Error('保存结果待核对，请恢复连接后重试。');
       return found.ok ? found : null;
     };
@@ -133,8 +133,9 @@
   }
 
   function receipt(ctx,saved,date,message){
-    dismissReceipt();
     if(ctx.isCurrent?.()===false)return;
+    dismissReceipt();
+    window.ByTimeNextTraining?.dismissReceipt?.();
     const card=el('aside',null,'meal-receipt'), note=el('span');
     card.setAttribute('aria-label','餐食操作');
     note.setAttribute('role','status');card.append(note);

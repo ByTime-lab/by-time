@@ -71,6 +71,7 @@
     return true;
   }
   async function api(ctx,path,method="GET",body){
+    if(ctx.api)return ctx.api(path,{method,...(body?{body:JSON.stringify(body)}:{})});
     const url="/api/"+path+(path.includes("?")?"&":"?")+"mode="+encodeURIComponent(ctx.mode==="personal"?"personal":"demo");
     let res,obj;try{res=await fetch(url,{method,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});obj=await res.json()}catch{throw new Error("无法连接本地服务，请稍后再试。")}
     if(!res.ok)throw new Error(obj.error||"未能保存，请检查输入后重试。");return obj;
@@ -197,7 +198,7 @@
       const act=b.dataset.fx,id=Number(b.dataset.id);
       if(act==="toggle-workout"){
         const w=ctx.state.workouts.find(x=>x.id===id);if(!w)return;
-        b.disabled=true;try{await api(ctx,"workouts/"+id,"PUT",{done:!w.done});await ctx.refresh();ctx.toast?.(w.done?"已标记为待完成":"已记录完成")}catch(err){b.disabled=false;notice(err.message)}return;
+        b.disabled=true;try{await api(ctx,"workouts/"+id,"PUT",{done:!w.done,...ctx.workoutGuard});await ctx.refresh();ctx.toast?.(w.done?"已标记为待完成":"已记录完成")}catch(err){b.disabled=false;notice(err.message)}return;
       }
       if(act==="switch-mode"){try{await ctx.setMode(ctx.mode==="personal"?"demo":"personal")}catch{notice("无法切换档案，请重试。")}return}
       if(act==="export"){const a=document.createElement("a");a.href="/api/export?mode="+encodeURIComponent(ctx.mode);a.download="运动档案-"+ctx.state.today+".json";document.body.append(a);a.click();a.remove();return}
@@ -209,11 +210,12 @@
   }
   const versionOf=row=>({date:row.date,metricIdentity:row.metricIdentity,metricVersion:row.metricVersion});
   function metricRequest(ctx){
+    const journalVersion=ctx.state.journalVersion;
     let signature=null,requestId;
     return async(method,rec,data)=>{
       const key=JSON.stringify([method,rec,data]);
       if(signature!==key){signature=key;requestId=crypto.randomUUID()}
-      const result=await ctx.api("metrics/change",{method:"POST",body:JSON.stringify({method,rec,data:{...data,requestId}})});
+      const result=await ctx.api("metrics/change",{method:"POST",body:JSON.stringify({method,rec,data:{...data,requestId,journalVersion}})});
       if(!result.ok)throw Error("身体记录保存结果待核对。");
       return result;
     };
@@ -233,7 +235,7 @@
       b.disabled=true;
       try{
         const saved=meal?await send("meals/"+id,"DELETE",{revision:meal.revision}):
-          metric?await applyMetric("DELETE",id,versionOf(metric)):await api(ctx,resource+"/"+id,"DELETE");
+          metric?await applyMetric("DELETE",id,versionOf(metric)):await api(ctx,resource+"/"+id,"DELETE",ctx.workoutGuard);
         m.finish();await ctx.refresh();
         if(meal)window.ByTimeMealEditor.receipt(ctx,saved,meal.date,"已删除"+meal.name);
         else ctx.toast?.("记录已删除");
