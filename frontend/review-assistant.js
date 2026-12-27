@@ -218,7 +218,7 @@
       form.innerHTML=(decision===ok?(isMeal(r)?mealForm(r):workForm(r)):'')+
         '<div data-ra-output aria-live="polite"></div><p class="br-sub">'+
         (decision===keep?'仅保留分析，不记入当天合计。':isMeal(r)?
-          (decision===release?'不新增餐食。':'向步时私有日记确认这餐的菜品和营养。')+'允许已授权餐食的电脑同步这餐估值，不发图片。':
+          (decision===release?'不新增餐食。':'向步时私有日记确认这餐的菜品和营养。')+'只授权这台电脑接收本餐估值，不传原图。更改后需另行核对。':
           '将核对后的动作和组次参数发到步时私有日记，随后同步回本机。')+'</p>'+
         '<div class="ra-actions">'+btn('data-ra-cancel','取消')+'<button type="submit" class="fx-btn fx-primary" disabled>'+
         (decision===ok?'确认记入并同步':decision===keep?'确认仅留分析':'确认同步这餐')+'</button></div>';

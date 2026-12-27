@@ -290,6 +290,8 @@ try{
   const snack=saved.meals.find(m=>m.date===date&&m.name==='加餐');
   assert.equal(snack.totals.kcal,226);
   assert.equal(snack.totals.protein,10.5);
+  assert.equal(snack.labelSource,'照片估算');
+  assert.equal(snack.dishes[0].amountSource,'photo');
   assert.equal((await history()).meals.length,2);
   await app.goto(local+'#training');
   await app.locator('.ra-card').first().click();

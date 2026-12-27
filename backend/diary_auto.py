@@ -166,7 +166,7 @@ def advertised(reply):
     return dict(editableRange=flags.get("editableSyncRange") is True,
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
-                perMeal=flags.get("reviewMealRelease")=="per-meal")
+                perMeal=flags.get("reviewMealRelease")=="per-meal-device")
 
 
 def changed_policy(db, cfg, request):
@@ -458,7 +458,7 @@ class Cycle:
             # only those exact values become the prior shared baseline.
             remote=None
             if state["pushes"] and self.latest.get(day,0)>state["version"]:
-                remote=self.download(day)
+                remote,_=self.download(day)
             with self.locked() as db:
                 row=db.execute("SELECT batch FROM diary_outbox WHERE user_id=? AND day=?",(UID,day)).fetchone()
                 if not row or row[0]!=pending["batch"]:
@@ -481,7 +481,7 @@ class Cycle:
         # Force another comparison in case previous replies were lost during resolution.
         return False
 
-    def send(self, day, packet):
+    def send(self, day, packet, *, releases=None):
         if not packet["days"]:
             return
         require(len(packet["days"])==1 and packet["days"][0]["date"]==day and not packet["analysis"])
@@ -505,9 +505,21 @@ class Cycle:
                 abort_outbox(db,day)
                 self.again=True
                 return
-            self.incoming += len(state["pulls"])
+            accepted=0
+            if releases:
+                # Only an authenticated, current download has this side channel.
+                # It never enters export packets, manual receipts, or the outbox.
+                from . import diary_assistant
+                accepted,held=diary_assistant.receive_releases(self.store,db,day,releases)
+                if held and day not in self.check_meals:
+                    self.check_meals.append(day)
+                cfg=one(self.cfg,day)
+                rows,hidden=sync.local(self.store,db,UID,cfg)
+                fingerprint=EMPTY if held or state.get("partial") else sync.local_digest(rows.get(day,{}),hidden,day)
+                db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?", (fingerprint,UID,day))
+            self.incoming += len(state["pulls"])+accepted
             self.outgoing += len(state["pushes"])
-            if state["pulls"] or "reviews" in state:
+            if state["pulls"] or "reviews" in state or accepted:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             mark_ready(db,day)
 
@@ -515,13 +527,24 @@ class Cycle:
         cfg=one(self.cfg,day)
         args={**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
         extra={"assistant":1} if self.flags.get("assistant") and "reviews" in cfg["scopes"] else {}
-        return self.request("download",args=args,**extra).get("result")
+        if extra and self.flags.get("perMeal") and "meals" in cfg["scopes"]:
+            extra["reviewMeals"]=1
+        data=self.request("download",args=args,**extra).get("result")
+        approvals=[]
+        if isinstance(data,dict) and isinstance(data.get("days"),list):
+            for cloud in data["days"]:
+                if not isinstance(cloud,dict) or "releasedMeals" not in cloud:
+                    continue
+                require(extra.get("reviewMeals")==1 and len(data["days"])==1)
+                from . import diary_assistant
+                approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day)
+        return data,approvals
 
     def process(self, day):
         cfg = one(self.cfg,day)
         if self.resume(day):
             return
-        data = self.download(day)
+        data,releases = self.download(day)
         with self.locked() as db:
             if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID,day)).fetchone():
                 self.holds.append(day)
@@ -539,14 +562,26 @@ class Cycle:
             if (issues or "check-meals" in plan["warnings"]) and "reviews" not in plan and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID,day))
                 return
+            if releases:
+                # A lost receipt before the protected pull must trigger
+                # a new owner-checked read, not silently mark this day up to date.
+                plan["releaseRead"]=True
+                if any(i["kind"]=="meal" for i in issues):
+                    releases=[]
             packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"],assistant=self.flags.get("assistant",False))
-        self.send(day,packet)
+        self.send(day,packet,releases=releases)
 
     def run(self):
         # Only a fresh owner/device/scope-checked read may unlock writes.
         self.latest = self.index()
         with self.locked() as db:
-            if features(db)!=self.flags:
+            previous=features(db)
+            if previous!=self.flags:
+                if self.flags.get("perMeal") and not previous.get("perMeal") and {"meals","reviews"}<=set(self.cfg["scopes"]):
+                    # Re-evaluate protected rows once after an upgrade, even if
+                    # ordinary snapshots already have the current version.
+                    db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_reviews "
+                               "WHERE user_id=? AND source='diary' AND day>=?", (UID,self.cfg["first"]))
                 db.execute("INSERT OR REPLACE INTO diary_features VALUES(?,?)",(UID,encode(self.flags)))
         if "reviews" in self.cfg["scopes"]:
             from . import diary_assistant

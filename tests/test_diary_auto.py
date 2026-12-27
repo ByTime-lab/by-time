@@ -25,7 +25,7 @@ class Journal:
     def __init__(self, config):
         self.policy = {**SITE, **config}
         self.features = dict(editableSyncRange=True,movementDescriptions=True,
-                             reviewConfirmation=True,reviewMealRelease="per-meal")
+                             reviewConfirmation=True,reviewMealRelease="per-meal-device")
         self.days = {}
         self.seen = {}
         self.calls = []

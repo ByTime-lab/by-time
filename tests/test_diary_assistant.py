@@ -214,10 +214,122 @@ class ReviewFlow(TestCase):
         self.assertIn("dayTotals",self.call("review-preview",self.draft))
         with self.assertRaisesRegex(ValueError,"对话"):
             self.queue(self.draft)
-        self.server.features=dict(movementDescriptions=True,reviewConfirmation=True,reviewMealRelease="per-meal")
+        self.server.features=dict(movementDescriptions=True,reviewConfirmation=True,reviewMealRelease="per-meal-device")
         self.sync()
         self.queue(self.draft)
         self.server.records()["version"]+=1
         self.sync()
         self.assertFalse(any(r.get("args",{}).get("operation")=="review" for r in self.server.calls))
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+
+    def approved(self):
+        self.meal.update(state="已记入",recordIds=["meal7"])
+        self.server.records().update(version=2,hidden=[dict(kind="meal",id="meal7"),dict(kind="complete",id="all")])
+        return dict(id="meal7",reviewId=self.meal["id"],value=dict(slot=self.meal["slot"],
+            source="照片估算",nutrients=self.meal["totals"],
+            dishes=[dict(name=self.meal["description"],amountSource="photo",items=[])]))
+
+    def attach(self,releases):
+        def link(q):
+            r=self.server(q)
+            if q["action"]=="download":
+                r["result"]["days"][0]["releasedMeals"]=releases
+            return r
+        return link
+
+    def test_confirmed_photo_needs_device_authorization_replays_and_stays_protected(self):
+        item=self.approved()
+        self.assertEqual(self.sync()["incoming"],0)
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        self.server.records()["version"]+=1
+        deliver=self.attach([item])
+        report=self.sync(deliver)
+        self.assertFalse(report["invalid"])
+        self.assertEqual((report["incoming"],report["outgoing"]),(1,0))
+        row,=self.store.records(self.db,2,"meals")
+        self.assertEqual(row["labelSource"],"照片估算")
+        self.assertEqual(row["labelValues"],self.meal["totals"])
+        self.assertEqual(row["dishes"][0]["amountSource"],"photo")
+        self.assertFalse(self.db.execute("SELECT 1 FROM meal_days WHERE user_id=2").fetchall())
+        self.assertEqual(self.db.execute("SELECT protected FROM diary_base WHERE remote_id='meal7'").fetchone()[0],1)
+        with self.db:
+            self.store.write(self.db,2,"meals","PUT",row["id"],{
+                "name":"加餐","date":TODAY,"dishes":item["value"]["dishes"],
+                "labelValues":{"kcal":121},"labelSource":"照片估算"})
+        for i in range(3):
+            self.server.records()["version"]+=1
+            report=self.sync(deliver)
+            self.assertEqual((report["incoming"],report["outgoing"]),(0,0))
+            self.assertFalse(report["invalid"])
+            meal,=self.store.records(self.db,2,"meals")
+            self.assertEqual(meal["labelValues"]["kcal"],121)
+        self.assertTrue(all(not d["changes"] for q in self.server.calls if q["action"]=="upload" for d in q["args"]["days"]))
+
+    def test_ingredient_totals_are_independently_verified_and_cached_versions_upgrade(self):
+        item=self.approved()
+        grain=dict(foodId=1,grams=93)
+        dish=dict(name=FOOD_MAP[1]["name"],amountSource="photo",items=[grain])
+        item["value"]=dict(dishes=[dish],slot=self.meal["slot"])
+        self.meal.update(items=[dict(grain,name=dish["name"])],totals=dict(kcal=419))
+        self.assertEqual(self.sync(self.attach([item]))["invalid"],[TODAY])
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        self.meal["totals"]=meal_totals([grain],FOOD_MAP)
+        self.server.features["reviewMealRelease"]="per-meal"
+        self.assertFalse(self.sync()["invalid"])
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        self.server.features["reviewMealRelease"]="per-meal-device"
+        self.assertEqual(self.sync(self.attach([item]))["incoming"],1)
+        self.server.calls.clear()
+        self.assertEqual(self.sync(self.attach([item]))["incoming"],0)
+        self.assertFalse(any(q["action"]=="download" for q in self.server.calls))
+        meal,=self.store.records(self.db,2,"meals")
+        self.assertEqual(meal["totals"],self.meal["totals"])
+
+    def test_unapproved_or_inconsistent_single_photo_cannot_enter_the_ledger(self):
+        row=self.approved()
+        for invalid in [[],[row,row],[dict(row,id="unrelated")],[dict(row,reviewId="bar")],
+                [dict(row,value=dict(row["value"],source="估算"))],
+                [dict(row,value=dict(row["value"],nutrients={"kcal":300}))],
+                [dict(row,value=dict(row["value"],slot="午餐"))],
+                [dict(row,value=dict(row["value"],attachment="unused"))]]:
+            with self.subTest(case=len(invalid)):
+                self.assertEqual(self.sync(self.attach(invalid))["invalid"],[TODAY])
+                self.assertFalse(self.store.records(self.db,2,"meals"))
+                self.assertFalse(self.db.execute("SELECT 1 FROM diary_outbox").fetchone())
+        self.server.features["reviewMealRelease"]="per-meal"
+        self.assertEqual(self.sync(self.attach([row]))["invalid"],[TODAY])
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        self.assertNotIn("reviewMeals",next(q for q in reversed(self.server.calls) if q["action"]=="download"))
+
+    def test_approved_pull_does_not_overwrite_local_meal_or_silently_recreate(self):
+        approved=self.approved()
+        with self.db:
+            self.store.write(self.db,2,"meals","POST",None,dict(date=TODAY,name="加餐",items=[{"foodId":1,"grams":120}]))
+        report=self.sync(self.attach([approved]))
+        self.assertFalse(report["invalid"])
+        self.assertEqual(report["checkMeals"],[TODAY])
+        self.assertEqual((report["incoming"],report["outgoing"]),(0,0))
+        row,=self.store.records(self.db,2,"meals")
+        self.assertEqual(row["items"][0]["grams"],120)
+
+    def test_approved_pull_waits_for_receipt_and_lost_reply_is_not_a_second_meal(self):
+        approved=self.approved()
+        def interrupted(q):
+            result=self.attach([approved])(q)
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return result
+        with self.assertRaises(auto.LinkError):
+            self.sync(interrupted)
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        state=self.db.execute("SELECT state FROM diary_outbox").fetchone()[0]
+        self.assertNotIn("releasedMeals",state)
+        for _ in range(2):
+            self.assertFalse(self.sync(self.attach([approved]))["invalid"])
+        row,=self.store.records(self.db,2,"meals")
+        self.assertEqual(row["labelSource"],"照片估算")
+        with self.db:
+            self.store.write(self.db,2,"meals","DELETE",row["id"],{})
+        self.server.records()["version"]+=1
+        self.assertFalse(self.sync(self.attach([approved]))["invalid"])
         self.assertFalse(self.store.records(self.db,2,"meals"))

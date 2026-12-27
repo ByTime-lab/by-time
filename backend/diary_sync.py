@@ -477,6 +477,8 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False):
         if device:
             state["auto"]=device
             state["assistant"]=assistant and "reviews" in config["scopes"]
+            if plan.get("releaseRead"):
+                state["releaseRead"]=True
         state["partial"]=plan.get("partial",False) or "check-meals" in plan["warnings"]
         require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
         db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
@@ -572,7 +574,7 @@ def acknowledge(store,db,uid,obj):
                                (uid,storage_day,kind,lid,rid,local_signature,signature,protected))
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
                        (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],
-                        EMPTY if state.get("partial") else local_digest(shaped,blocked,day),stamp()))
+                        EMPTY if state.get("partial") or state.get("releaseRead") else local_digest(shaped,blocked,day),stamp()))
             done.append(day)
         db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=? AND day=?",(uid,batch,day))
     return dict(done=done,stale=stale,already=missing,pending=status(db,uid)["pending"])

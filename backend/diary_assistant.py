@@ -7,7 +7,7 @@ record IDs. Its standard three-way merge returns the confirmed rows to SQLite.
 from datetime import date
 import json
 
-from . import diary_auto as auto, diary_reviews as reviews, diary_sync as sync, meal_plans
+from . import diary_records as records, diary_auto as auto, diary_reviews as reviews, diary_sync as sync, meal_plans
 from .diary_records import fields, numeric, require, title, MEALS, checked_work
 from .formulas import divided_recipe, meal_totals, training_stats
 
@@ -109,6 +109,82 @@ def training_preview(row, changes, day):
         volume,_=training_stats(move.get("kg",0),n,move.get("reps",1),working)
         total+=volume*(2 if move.get("perSide") else 1)
     return {"completed":completed,"warm":warm,"volume":round(total,2),"unknownLoad":unweighted}
+
+
+def checked_releases(cloud, approvals, day):
+    """An analysis is never input to the ledger. Validate the separate approved ledger row."""
+    require(isinstance(approvals,list) and 0<len(approvals)<=30)
+    require(cloud["date"]==day and cloud["version"]>0 and not cloud.get("warnings"))
+    hidden={(v["kind"],v["id"]) for v in cloud["hidden"]}
+    require(("complete","all") in hidden)
+    reviews_by_id={r["id"]:r for r in reviews.validate(cloud["reviews"])}
+    seen=set()
+    for entry in approvals:
+        fields(entry,("id","reviewId","value"),("id","reviewId","value"))
+        mid,v=entry["id"],entry["value"]
+        require(isinstance(mid,str) and ("meal",mid) in hidden and mid not in seen)
+        seen.add(mid)
+        r=reviews_by_id.get(entry["reviewId"])
+        require(r and r["kind"]==MEAL and r["state"]=="已记入" and r["recordIds"]==[mid] and r.get("totals"))
+        records.ensure_safe_text(v)
+        records.check_value("meal",mid,v,day,True)
+        require(v["slot"]==r["slot"] and "mealName" not in v and v["dishes"])
+        require(all(d.get("amountSource")=="photo" and "ingredients" not in d for d in v["dishes"]))
+        if r["items"]:
+            require("nutrients" not in v)
+            parts=[]
+            for dish in v["dishes"]:
+                if "referenceDishId" in dish:
+                    parts.append((dish["referenceDishId"],dish["portionGrams"]))
+                else:
+                    require(dish.get("items") and dish.get("yieldGrams")==r.get("cookedGrams")
+                            and dish.get("portionGrams")==r.get("portionGrams"))
+                    parts.extend((item["foodId"],item["grams"]) for item in dish["items"])
+            require(parts==[(item["foodId"],item["grams"]) for item in r["items"]])
+            changes={"kind":MEAL,"slot":r["slot"],"grams":[g for _,g in parts]}
+            if "portionGrams" in r:
+                changes["portionGrams"]=r["portionGrams"]
+            estimated=meal_preview(r,changes)["totals"]
+            require(all(k in estimated and abs(estimated[k]-amount)<.011 for k,amount in r["totals"].items()),
+                    "两端食材库计算结果不一致，请在同步日记中核对。")
+        else:
+            require(v.get("source")=="照片估算" and v.get("nutrients")==r["totals"])
+    return approvals
+
+
+def receive_releases(store,db,day,releases):
+    """Pull once after the authenticated receipt. Never replace edits, re-create deletions,
+    publish a protected value, or combine two same-slot meals without a choice.
+    Caller holds the write lock for both this step and the ordinary acknowledgement.
+    """
+    count,held=0,False
+    slots={meal_plans.canonical_slot(name,None) for name, in
+           db.execute("SELECT name FROM meals WHERE user_id=? AND date=?",(UID,day))}
+    for row in releases:
+        mid,v=row["id"],row["value"]
+        key=sync.digest([day,"meal",mid])
+        old=db.execute("""SELECT local_id,remote_id,protected,server_hash FROM diary_base
+            WHERE user_id=? AND day=? AND kind='meal' AND (local_id=? OR remote_id=?)""",
+            (UID,day,key,mid)).fetchall()
+        if old:
+            if (len(old)!=1 or old[0]["remote_id"]!=mid or not old[0]["protected"]
+                    or old[0]["server_hash"]!=sync.digest(v)):
+                held=True
+            continue
+        if (None in slots or v["slot"] in slots or records.local_id(db,UID,"meal",key) is not None
+                or records.local_id(db,UID,"meal",mid) is not None):
+            held=True
+            continue
+        records.apply_day(store,db,UID,day,[dict(kind="meal",id=key,value=v)],True)
+        rid=int(records.local_id(db,UID,"meal",key))
+        local=next(x for x in store.records(db,UID,"meals",day,day) if x["id"]==rid)
+        saved=records.meal_wire(local)
+        require(records.has_analysis("meal",saved))
+        db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,1)",
+                   (UID,day,"meal",key,mid,sync.digest(saved),sync.digest(v)))
+        slots.add(v["slot"])
+        count+=1
+    return count,held
 
 
 def check_overlap(store, db, day, args):
