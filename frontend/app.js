@@ -254,6 +254,10 @@
       window.addEventListener('focus',()=>{if(mode==='personal'&&!document.querySelector('dialog[open]'))refresh().catch(e=>toast(e.message))},{once:true});
       return;
     }
+    if(action==='bench-video'){window.ByTimeBench.open(ctx,b.dataset.rvDate);return}
+    if(action==='motion'&&b.dataset.rvDate){window.ByTimeSquat.open({...ctx,entryDate:b.dataset.rvDate});return}
+    if(action==='day-reviews'){window.ByTimeReviews.open(ctx,b.dataset.rvDate,b.dataset.rvKind||b.dataset.rvSection,b.dataset.rvInline);return}
+    if(action==='photo-review'){window.ByTimeFeatures.open('photo',{...ctx,entryDate:b.dataset.rvDate});return}
     if(action==='companion'){window.ByTimeCompanion.open(ctx);return}
     if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}
     if(action==='next-training'){window.ByTimeNextTraining.open(ctx);return}

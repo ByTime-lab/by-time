@@ -27,7 +27,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($Browser) {
-        & node --test tests/test_squat.mjs
+        & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         foreach ($suite in @('tests/browser.mjs', 'tests/browser_v2.mjs', 'tests/browser_food_calendar.mjs',
                              'tests/browser_meal_photos.mjs', 'tests/browser_local_photos.mjs', 'tests/browser_share.mjs',
@@ -37,7 +37,8 @@ try {
                              'tests/browser_workout_sets.mjs', 'tests/browser_workout_review.mjs',
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',
                              'tests/browser_body_heatmap.mjs', 'tests/browser_training_planner.mjs', 'tests/browser_training_methods.mjs',
-                             'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_diary_sync.mjs')) {
+                             'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_diary_sync.mjs',
+                        'tests/browser_diary_review.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

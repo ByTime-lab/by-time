@@ -458,6 +458,8 @@ class Handler(BaseHTTPRequestHandler):
                 if method=="POST" and route=="meals/weigh":
                     price=self.store.read_profile(db,uid).get("canteenPrice")
                     self.json_out(200,canteen.weigh(data,price));return
+                if method=="POST" and route=="meals/photo-draft":
+                    self.json_out(200,meal_preview.photo_draft(data));return
                 if method=="POST" and route=="meals/preview":
                     self.json_out(200,meal_preview.estimate(data));return
                 if method=="POST" and route=="recipes/parse":

@@ -51,6 +51,28 @@ PLAN_LABEL = re.compile(r"^(?:训练计划|计划|计划安排|课表)(?:\s|[:]|
 ACTUAL_LABEL = re.compile(r"^(?:实际(?:训练|记录)?|训练记录|已完成|实做|实练)(?:\s|[:]|$)")
 
 
+CN_DIGITS = "零一二三四五六七八九"
+CN_NUMBER = r"[一二两三四五六七八九百十零]{1,5}(?:点[零一二三四五六七八九]{1,2})?"
+LAST_SET = re.compile(r"(?:最后|末)\s*(?:的)?(?:一|1)?组")
+
+
+def _chinese_quantity(match):
+    """Only convert quantities anchored to a unit or an explicit effort label."""
+    raw, _, frac = match[0].replace("两","二").partition("点")
+    if (not re.fullmatch(r"(?:[一二三四五六七八九]百零?)?(?:[一二三四五六七八九]?十)?[一二三四五六七八九]?", raw)
+            or re.search(r"百[一二三四五六七八九]$|零$", raw)):
+        return match[0]
+    total = digit = 0
+    for ch in raw:
+        if ch in "百十":
+            total += (digit or 1)*(100 if ch=="百" else 10)
+            digit = 0
+        else:
+            digit = CN_DIGITS.index(ch)
+    decimal = "".join(str(CN_DIGITS.index(ch)) for ch in frac)
+    return str(total + digit) + ("." + decimal if decimal else "")
+
+
 def clean_line(original):
     raw = normalize("NFKC", original).strip(" \t\\#*").strip()
     raw = re.sub(r"\s+", " ", raw)
@@ -59,6 +81,23 @@ def clean_line(original):
     raw = re.sub(r"\[(热身组?|正式组?|顶单|回退组?)\]|【(热身组?|正式组?|顶单|回退组?)】",r" \1\2 ",raw).strip()
     raw = re.sub(rf"(空杆|自重|徒手)\s*{MULT}\s*(?={NUM})", r"\1 1×", raw, flags=re.I)
     raw = re.sub(r"(?<![0-9.])(\d+)\s*次\s*[/每]\s*组\s*[,，]?\s*(\d+)\s*组",r"\2×\1次",raw)
+    # Spoken Chinese, compact app exports and English set notation. Never
+    # guess a unit for a bare weight or promote a target range to an actual.
+    raw = re.sub(rf"(?<![第后末上下前每这一二三四五六七八九十百零]){CN_NUMBER}(?=\s*(?:组|次|下|{LOAD}))",
+                 _chinese_quantity, raw, flags=re.I)
+    raw = re.sub(rf"((?:RPE|@|强度|费力程度|主观用力程度)\s*[:=]?\s*)({CN_NUMBER})",
+                 lambda m: m[1]+re.sub(CN_NUMBER, _chinese_quantity, m[2]), raw, flags=re.I)
+    raw = re.sub(rf"(?<![\d./])({NUM}(?:\s*/\s*{NUM}){{2,39}})(?=\s*{LOAD}\s*{MULT})",
+                 lambda m: m[1].replace("/", "-"), raw, flags=re.I)
+    raw = re.sub(r"(?<=\d)\s*下(?=$|[，,、。；;() @/]|每侧|每组|第|强度|RPE)", "次", raw, flags=re.I)
+    raw = re.sub(r"(?<=\d)(?=@|RPE)", " ", raw, flags=re.I)
+    raw = re.sub(r"(?<=\d)\s*sets?\s+of\s+(?=\d)", "组×", raw, flags=re.I)
+    raw = re.sub(r"费力程度|主观用力程度|自感强度", "主观强度", raw)
+    raw = re.sub(rf"(?:使用重量|负重|重量)\s*[:为]?\s*(?={NUM}\s*{LOAD})", " ", raw, flags=re.I)
+    raw = re.sub(rf"({LOAD})\s*[,，]?\s*(?:一共|总共|共计|共|完成了?|做了?|练了?|推了?|蹲了?)\s*(?=\d+\s*(?:组|{MULT}))",
+                 r"\1 ", raw, flags=re.I)
+    raw = re.sub(rf"(?<=[^\d\s])\s*(?:做了|完成了|练了)\s*(?={NUM}\s*{LOAD}|\d+\s*组)", " ", raw, flags=re.I)
+    raw = re.sub(r"每组\s*(\d+)\s*次\s*[,，]?\s*(?:共计|共|做了?)?\s*(\d+)\s*组", r"\2组×\1次", raw)
     raw = re.sub(r"(?<=\d)\s*sets?\b", "组", raw, flags=re.I)
     raw = re.sub(r"(?<=\d)\s*reps?\b", "次", raw, flags=re.I)
     raw = re.sub(r"(?<=次)\s*/\s*组(?!\s*\d)", "", raw)
@@ -83,6 +122,27 @@ def clean_line(original):
     return raw
 
 
+def _rep_series(raw):
+    """Expand a complete per-set rep list, with one effort value per set or a shared value."""
+    # Unit repeated per set ("5次、5次、4次") or a bare list ("5/5/4").
+    raw = re.sub(r"(?<=\d)次(?:\s*[,、/]\s*|\s+)(?=\d{1,3}\s*次)", ",", raw)
+    series = re.fullmatch(
+        rf"(.*?)(?<![\d.])({NUM}\s*{LOAD})\s*(?:{MULT}\s*)?"
+        rf"(\d{{1,3}}(?:\s*[,、/]\s*\d{{1,3}}){{1,39}})\s*次?"
+        rf"(?:\s*[,;]?\s*((?:最后|末)(?:一|1)?组)?\s*(?:@|RPE|主观强度)\s*[:=]?\s*({NUM}(?:\s*[,、/]\s*{NUM}){{0,39}}))?",
+        raw, re.I)
+    if not series:
+        return raw
+    name, weight, values, last_only, effort = series.groups()
+    counts = re.split(r"[,、/]", values)
+    ratings = re.split(r"[,、/]", effort) if effort else []
+    if (last_only and len(ratings)!=1) or len(ratings) not in (0, 1, len(counts)):
+        raise ValueError("逐组次数和主观强度数量不同，请逐组对应或只写一个共同强度。")
+    return name + " ".join(weight + " ×" + n.strip() +
+        (" @"+ratings[i % len(ratings)].strip() if ratings and (not last_only or i==len(counts)-1) else "")
+        for i,n in enumerate(counts))
+
+
 def segments(text):
     """Keep physical line numbers even when several exercises share a line."""
     for line, original in enumerate(text.replace("\\n", "\n").splitlines(), 1):
@@ -91,7 +151,11 @@ def segments(text):
         # Break on separators outside parentheses. Protect commas inside RPE/rest notes.
         protected = re.sub(r"[(（][^()（）]*[)）]", lambda m: re.sub("[;；]", ",", m[0]), original)
         for part in re.split(r"[;；\\]+|[，,、](?=\s*[^()（）0-9\s]+?\s*[0-9][^()（）,，]*[xX×✕✖*])", protected):
-            raw = clean_line(part)
+            raw = _rep_series(clean_line(part))
+            # Slash between weighted groups is a separator, unlike 90/90,
+            # repetitions per side and the slash in a recovery annotation.
+            raw = re.sub(rf"\s*/\s*(?={NUM}\s*{LOAD}\s*(?:{MULT}|\d+\s*(?:组)?{MULT}))",
+                         " ", raw, flags=re.I)
             if not raw:
                 continue
             # "卧推 20kg×8 正式组 60kg 3×5" and adjacent named prescriptions.
@@ -241,7 +305,14 @@ def quantities(template, matches, raw, kind):
         by_distance = bool(re.fullmatch(DISTANCE_UNIT, unit))
         timed = not by_distance and unit not in ("", "次")
         end = matches[index+1].start() if index+1<len(matches) else len(raw)
-        after, fields = annotations(raw[match.end():end])
+        tail=raw[match.end():end]
+        ratings = re.search(rf"(?:@|RPE|主观强度)\s*[:=]?\s*({NUM}(?:\s*[,、/]\s*{NUM}){{1,99}})\s*级?(?=$|[)\s。]|[,、]?\s*(?:组间|休|rest))", tail, re.I)
+        if ratings:
+            values = re.split(r"[,、/]",ratings[1])
+            if len(values)!=sets or sets>40:
+                raise ValueError("请核对组数和每组的主观强度，超过四十组请分行填写。")
+            tail=tail[:ratings.start()]+tail[ratings.end():]
+        after, fields = annotations(tail)
         after, trailing_role = stage_suffix(after)
         if by_distance:
             distance = DISTANCE.fullmatch(qty + unit)
@@ -291,9 +362,23 @@ def quantities(template, matches, raw, kind):
             set_target(result,"durationSeconds" if timed else "reps",amounts,kind)
             if clock:
                 result["durationSeconds"]=number(seconds(clock["timing"]),"训练计时",.01,86400)
+            if ratings:
+                if failed or len(loads)>1 or "effort" in fields:
+                    raise ValueError("失败尝试、递增负重和额外强度请逐组分行填写。")
+                for value in values:
+                    single = dict(result, sets=1, completedSets=int(kind=="actual"))
+                    if "targets" in single:
+                        single["targets"]=single["targets"].copy()
+                    annotate(single,{**fields,"effort":[number(value.strip(),"主观强度",1,10)]},kind)
+                    rows.append(single)
+                continue
+            if sets>1 and ("effort" in fields or failed) and LAST_SET.search(after):
+                previous = dict(result, sets=sets-1, completedSets=sets-1 if kind=="actual" else 0, failed=False, notes="")
+                if "targets" in result:
+                    previous["targets"]=result["targets"].copy()
+                annotate(previous,{k:v for k,v in fields.items() if k!="effort"},kind)
+                rows.append(previous)
+                result.update(sets=1,completedSets=int(kind=="actual" and not failed))
             annotate(result,fields,kind)
-            if failed and sets>1 and re.search(r"(?:最后|末)\s*(?:的)?(?:一|1)?组",after):
-                rows.append(dict(result,sets=sets-1,completedSets=sets-1,failed=False,notes=""))
-                result["sets"]=1
             rows.append(result)
     return rows

@@ -37,7 +37,7 @@
       invalidate();images=list;chosen=0;host.hidden=!images.length;
       tools.innerHTML=(images.length>1?'<label class="fx-field"><span>选择要识别的照片</span><select data-vision-image>'+
         images.map((_,i)=>'<option value="'+i+'">第 '+(i+1)+' 张</option>').join('')+'</select></label>':'')+
-        '<button type="button" class="fx-btn fx-secondary" data-vision-start>'+window.btIcon('spark',17)+'识别菜品和食材比例</button>';
+        '<button type="button" class="fx-btn fx-secondary" data-vision-start>'+window.btIcon('spark',17)+'其他本机模型（演示）</button>';
       const picker=find(tools,'select');
       if(picker)picker.onchange=()=>{invalidate();chosen=Number(picker.value)};
       find(tools,'[data-vision-start]').onclick=preview;
@@ -51,7 +51,7 @@
         const provider=await ctx.api('food-vision');
         if(!host.isConnected||version!==revision)return;
         if(!provider.configured){
-          status.textContent='请在「我的 → 模型服务」填写支持图像的模型名称。可手动填写菜品和分量。';
+          status.textContent='请使用内置照片分析，或在「我的 → 模型服务」设置本机演示服务。';
           return;
         }
         status.textContent='';
@@ -91,11 +91,12 @@
     let consent=ctx.state.mealPhotoConsent??null;
     let urls=[],blobs=[],pending=null,choicePending=null;
     host.innerHTML='<details class="fx-details meal-photo-picker"'+(expanded?' open':'')+'><summary>添加照片</summary>'+
-      '<p class="fx-note">可对照照片填写菜名。在本机保存的照片会按记录日期归档。</p>'+
+      '<p class="fx-note">照片留在本机。保存后可按日期查看。</p>'+
       '<label class="fx-file">'+window.btIcon('camera',17)+'选择照片<input type="file" data-photo accept="image/*" multiple aria-label="选择饮食照片"></label>'+
-      '<div class="meal-photo-preview" data-photo-preview></div><div class="meal-vision" data-meal-vision hidden></div><div data-photo-choice></div><p class="fx-note" data-photo-status aria-live="polite"></p></details>';
+      '<div class="meal-photo-preview" data-photo-preview></div><div class="meal-vision" data-meal-vision hidden></div><div data-photo-choice></div><div data-food-review hidden></div><p class="fx-note" data-photo-status aria-live="polite"></p></details>';
     const input=find(host,'[data-photo]'),choice=find(host,'[data-photo-choice]'),previews=find(host,'[data-photo-preview]'),status=find(host,'[data-photo-status]');
-    const vision=onRecognized?recognizer(find(host,'[data-meal-vision]'),ctx,modal,onRecognized):null;
+    const local=onRecognized?window.ByTimeFoodReview?.attach(find(host,'[data-food-review]'),ctx,modal,onRecognized):null;
+    const vision=onRecognized&&ctx.mode==='demo'?recognizer(find(host,'[data-meal-vision]'),ctx,modal,onRecognized):null;
     function setChoice(){
       if(!blobs.length&&consent===null){choice.innerHTML='';return}
       if(consent===null){
@@ -127,7 +128,7 @@
         urls.forEach(url=>URL.revokeObjectURL(url));
         blobs=images;urls=images.map(image=>URL.createObjectURL(image));modal.urls.push(...urls);
         previews.innerHTML=urls.map((url,i)=>'<img src="'+url+'" alt="待保存的饮食照片 '+(i+1)+'">').join('');
-        status.textContent='已选择 '+images.length+' 张照片。';setChoice();vision?.show(images);
+        status.textContent='已选择 '+images.length+' 张照片。';setChoice();vision?.show(images);local?.show(images);
       }).catch(error=>{modal.error(error.message);status.textContent='本次选择未更新。'})
         .finally(()=>{input.disabled=false;pending=null});
     };
@@ -135,7 +136,8 @@
       async ready(){
         if(pending)await pending;
         if(choicePending)await choicePending;
-        if(vision?.busy())throw Error('菜品正在识别，完成后可核对并保存。');
+        if(local?.pending())throw Error('还有照片菜品未加入草稿，请先加入或清空照片分析里的菜名。');
+        if(vision?.busy()||local?.busy())throw Error('菜品正在识别，完成后可核对并保存。');
         if(blobs.length&&consent===null)throw Error('请为照片选择「允许保存」或「仅预览」。');
       },
       async save(date){

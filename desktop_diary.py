@@ -368,7 +368,7 @@ class DesktopDiary:
         else:
             code="on"
         conflicts=self.report.get("conflicts",[])
-        changes={k:self.report.get(k,[]) for k in ("invalid","holds","legacy")}
+        changes={k:self.report.get(k,[]) for k in ("invalid","holds","legacy","checkMeals")}
         if not detail:
             changes={k:len(v) for k,v in changes.items()}
         info=dict(enabled=enabled,code=code,status=ERRORS.get(code,""),checked=self.checked,

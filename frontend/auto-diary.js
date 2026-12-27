@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=s=>document.querySelector(s);
-  const labels={meals:'餐食与计划',training:'训练与计划',recovery:'睡眠与身体',performance:'体能成绩',schedule:'日程时段',goals:'目标与偏好'};
+  const labels={meals:'餐食与计划',training:'训练与计划',recovery:'睡眠与身体',performance:'体能成绩',schedule:'日程时段',goals:'目标与偏好',reviews:'已保存分析（只下载）'};
   const esc=x=>String(x??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
   const dateAgo=n=>{const d=new Date();d.setDate(d.getDate()-n);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
   const time=iso=>iso?new Date(iso).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'等待首次同步';
@@ -12,7 +12,7 @@
   function updateButton(s){
     const holder=$('[data-auto-row]'),badge=$('.local-status'),status=document.querySelector('[data-diary-status]');
     if(holder)holder.hidden=!bridge()||!personal();
-    const alert=s&&(s.count||['invalid','holds','legacy'].some(k=>s[k]?.length||s[k]>0)||s.status&&(s.enabled||s.code!=='cancel'));
+    const alert=s&&(s.count||['invalid','holds','legacy','checkMeals'].some(k=>s[k]?.length||s[k]>0)||s.status&&(s.enabled||s.code!=='cancel'));
     const active=!!(s&&(s.enabled||alert||s.code==='grant')&&personal());
     if(holder&&s){
       holder.querySelector('[data-auto-note]').textContent=s.count?'有 '+s.count+' 处改动需要你选择。':
@@ -114,7 +114,7 @@
       '<fieldset class="ad-scopes"><legend>自动更新的内容</legend>'+
       Object.entries(labels).map(([k,v])=>'<label><input name="scope" type="checkbox" value="'+k+'" '+(['meals','training'].includes(k)?'checked':'')+'>'+v+'</label>').join('')+'</fieldset>'+
       '<label class="ad-date">同步起始日<input type="date" required name="first" value="'+dateAgo(6)+'" min="1900-01-01" max="'+dateAgo(0)+'"></label>'+
-      '<p>从这一天起，启动、记录后和托盘运行时自动双向同步。单边删除会同步，双方改动冲突时由你选择。</p>'+
+      '<p>启动、记录和托盘运行时自动同步。分析仅下载讲解、食材和时间点，不重复记账。单边删除会同步，双方改动冲突时由你选择。</p>'+
       '<details><summary>隐私与登录</summary><p>交换范围限于所选日记。原始图片、视频、私人备注、密钥和数据库留在本机。照片估算和深蹲节奏仍需手动确认。登录状态保存在这台电脑，可随时停用。</p></details>'+
       '<div class="ad-actions"><button type="submit" class="fx-btn fx-primary">登录并核对授权</button></div></form>';
   }
@@ -127,9 +127,9 @@
   function conflict(p,i){
     const overlap=p.action==='overlap';
     const options=overlap?['local','cloud','both']:['local','cloud'];
-    return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?'训练组数重叠':esc(p.label||'记录冲突'))+'</legend>'+
+    return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?(p.kind==='meal'?'餐食可能重复':'训练可能重复'):esc(p.label||'记录冲突'))+'</legend>'+
       options.map(k=>'<label><input type="radio" data-key="'+esc(p.token)+'" name="decision-'+i+'" value="'+k+'" '+(choices[p.token]===k?'checked':'')+'><span><b>'+
-        ({local:'本机',cloud:'私有日记',both:'两份都保留'})[k]+'</b>'+esc(k==='both'?'两次训练都计入训练量':compare(p,k))+'</span></label>').join('')+'</fieldset>';
+        ({local:'本机',cloud:'私有日记',both:'两份都保留'})[k]+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
   }
   function render(s){
     const body=dialog.body.querySelector('.ad-body');
@@ -139,9 +139,9 @@
     const title=s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.code==='queued'?'本机有改动，等待同步':s.enabled?'已开启自动同步':'仅连接自己的电脑');
     prompt.textContent=title;
     prompt.dataset.warn=String(!!(s.status||s.count));
-    const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执']].flatMap(([k,t])=>s[k]?.length?[t+'　'+s[k].join('、')]:[]);
+    const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执'],['checkMeals','可能与未授权餐食重复，请在「同步日记」中核对照片估算餐食']].flatMap(([k,t])=>s[k]?.length?[t+'　'+s[k].join('、')]:[]);
     error.textContent=issues.join('\n');
-    const stamp=s.enabled?JSON.stringify([s.device,s.account,s.first,s.scopes,s.conflicts?.map(x=>x.token),login]):
+    const stamp=s.enabled?JSON.stringify([s.device,s.account,s.first,s.scopes,s.conflicts?.map(x=>x.token),s.checkMeals,login]):
       s.code==='grant'?'grant':'new';
     if(stamp!==signature){
       signature=stamp;
@@ -152,7 +152,7 @@
       else body.innerHTML='<article class="ad-summary"><strong>'+esc(s.origin)+'</strong><span>账号 '+esc(s.account)+'　电脑 '+esc(s.device)+'</span>'+
         '<div class="ad-tags">'+s.scopes.map(k=>'<span>'+labels[k]+'</span>').join('')+'</div><span>'+esc(s.first)+' 起 · <span class="ad-last"></span></span></article>'+
         (s.count?'<div class="ad-picks"><p>只需处理有差异的记录。选中的内容将更新到两边。</p>'+s.conflicts.map(conflict).join('')+'</div>':'')+
-        '<div class="ad-actions">'+btn('disable','停用自动同步')+
+        '<div class="ad-actions">'+(s.checkMeals?.length?'<button type="button" class="fx-btn" data-action="private-diary">核对餐食</button>':'')+btn('disable','停用自动同步')+
         (login?btn('login','重新登录',true):s.count?btn('resolve','应用所选版本',true):btn('sync','立即同步',true))+'</div>';
     }
     const summary=body.querySelector('.ad-last');

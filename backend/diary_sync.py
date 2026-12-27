@@ -5,7 +5,7 @@ import json
 import re
 from uuid import uuid4
 
-from . import diary_records as records
+from . import diary_records as records, diary_reviews
 from .diary_records import SCOPES, NAMES, require, fields, KEY_RE
 
 PROTOCOL="bytime/1"
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS diary_outbox(
  user_id INTEGER NOT NULL REFERENCES users(id),batch TEXT NOT NULL,day TEXT NOT NULL,
  state TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
-"""
+""" + diary_reviews.SCHEMA
 EMPTY="absent"
 
 
@@ -147,6 +147,48 @@ def workout_identity(v):
     return digest([v.get(k) for k in core])
 
 
+def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_hidden):
+    """Only compare unpaired, first-contact rows. Never infer a deletion from a hidden entry."""
+    by_slot = {rid: r["slot"] for r in reviews if r["kind"] == "餐食照片" for rid in r["recordIds"]}
+    reviewed = {rid for r in reviews if r["kind"] == "训练内容" for rid in r["recordIds"]}
+    # Photo estimates excluded by the grant cannot be shown or sent in a conflict.
+    # Hold the possible counterpart for a manual exchange with explicit consent.
+    cloud_slots = {by_slot.get(rid) for k, rid in remote_hidden if k == "meal"}
+    local_slots = set()
+    if any(k == "meal" for k, _ in local_hidden):
+        for stable, name in db.execute("""SELECT i.stable_id, m.name FROM meals m JOIN diary_identity i
+            ON m.user_id=i.user_id AND i.kind='meal' AND i.local_id=CAST(m.id AS TEXT)
+            WHERE m.user_id=? AND m.date=?""", (uid, day)):
+            if ("meal", stable) in local_hidden:
+                local_slots.add(name if name in records.MEALS else "其他")
+    buckets = {}
+    held = False
+    for p in fresh:
+        if p["action"] not in ("push", "pull") or "group" in p:
+            continue
+        v = p["local"] or p["cloud"]
+        if p["kind"] == "meal":
+            slots = cloud_slots if p["local"] else local_slots
+            if v["slot"] in slots or None in slots:
+                p["held"] = held = True
+                continue
+            sig = ("meal", v["slot"])
+        elif p["kind"] == "work" and reviewed and v["completedSets"]:
+            sig = ("work", diary_reviews.exercise_key(v["name"]), v["phase"], v["measure"])
+        else:
+            continue
+        buckets.setdefault(sig, []).append(p)
+    for sig, items in buckets.items():
+        if not any(p["local"] for p in items) or not any(p["cloud"] for p in items):
+            continue
+        if not any(records.has_analysis("meal", p["local"] or p["cloud"]) if sig[0] == "meal"
+                   else p["cloud"] and p["remoteId"] in reviewed for p in items):
+            continue
+        for p in items:
+            p["group"] = day + "/review/" + digest(sig)
+    return held
+
+
 def merge_day(db,uid,day,config,local_rows,hidden,remote):
     from .store import day as valid_day
     selected={k for s in config["scopes"] for k in SCOPES[s]}
@@ -154,7 +196,7 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
     is_today=day==date.today().isoformat()
     if not is_today:
         selected.discard("setting")
-    fields(remote,("date","version","records","hidden","warnings","profileHash"),("date","version","records"))
+    fields(remote,("date","version","records","hidden","warnings","profileHash","reviews"),("date","version","records"))
     if "profileHash" in remote:
         require("setting" in selected and isinstance(remote["profileHash"],str) and DIGEST.fullmatch(remote["profileHash"]))
     warnings=remote.get("warnings",[])
@@ -186,11 +228,15 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
     local_rows=local_rows.copy()
     pairs=[]
     # Profile preferences persist when today's date rolls over. Nutrient targets remain dated.
+    unmatched_local=blocked.copy()
+    unmatched_cloud=protected.copy()
     for r in db.execute("SELECT * FROM diary_base WHERE user_id=? AND ((day=? AND kind<>'setting') "
                         "OR (day='profile' AND kind='setting' AND ?)) ORDER BY kind,local_id",(uid,day,is_today)):
         kind,lid,rid=r["kind"],r["local_id"],r["remote_id"]
         if kind not in selected:
             continue
+        unmatched_local.discard((kind,lid))
+        unmatched_cloud.discard((kind,rid))
         a,b=local_rows.pop((kind,lid),None),remote_rows.pop((kind,rid),None)
         if (kind,lid) in blocked or (kind,rid) in protected or (r["protected"] and not config["analysis"]):
             continue
@@ -228,6 +274,7 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
             pairs.append((kind,lid,rid,EMPTY,EMPTY,None,b))
 
     result=[]
+    fresh=[]
     for kind,lid,rid,base,remote_base,a,b in pairs:
         left,right=digest(a),digest(b)
         if left==right or (left==base and right==remote_base) or (
@@ -242,6 +289,8 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
         else:
             action="conflict"
         result.append(dict(kind=kind,id=lid,remoteId=rid,action=action,local=a,cloud=b))
+        if base==EMPTY and (a is None or b is None):
+            fresh.append(result[-1])
     # A grouped log and the same sets typed one at a time have no 1:1 identifier.
     # Never silently add their volumes or discard the per-set detail.
     groups={}
@@ -258,6 +307,9 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
         if all(counts) and counts[0]!=counts[1] and sum(counts[0])==sum(counts[1]):
             for p in items:
                 p["group"]=day+"/group/"+sig
+    held=check_review_collisions(db,uid,day,fresh,remote.get("reviews",[]),unmatched_local,unmatched_cloud)
+    if held:
+        result=[p for p in result if not p.get("held") and p["kind"]!="complete"]
     # A changed meal list always invalidates a previous "finished" flag, unless copying an entire new day.
     meals=[r for r in result if r["kind"]=="meal"]
     complete=next((r for r in result if r["kind"]=="complete"),None)
@@ -266,7 +318,7 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
         any(r["action"] in ("delete","conflict") for r in meals)
     ):
         complete["action"]="clear"
-    return result
+    return result,held
 
 
 def compare(store,db,uid,payload):
@@ -297,11 +349,18 @@ def compare(store,db,uid,payload):
     blocked=len(hidden)
     for day,cloud in sorted(days.items()):
         local_rows=rows.get(day,{})
-        pairs=merge_day(db,uid,day,config,local_rows,hidden,cloud)
+        require(("reviews" in cloud)==("reviews" in config["scopes"]),
+                "分析授权或数据不完整，请更新私有日记，或暂时取消已保存分析。")
+        snapshot=diary_reviews.incoming(db,uid,day,cloud["reviews"]) if "reviews" in cloud else None
+        pairs,held=merge_day(db,uid,day,config,local_rows,hidden,cloud)
         blocked+=len(cloud.get("hidden",[]))
-        if pairs or cloud["version"] or local_rows:
+        if held or pairs or cloud["version"] or local_rows or snapshot is not None:
             plans.append(dict(date=day,version=cloud["version"],pairs=pairs,warnings=cloud.get("warnings",[]),
                               profileHash=cloud.get("profileHash"),localHash=local_digest(local_rows,hidden,day)))
+            if held:
+                plans[-1]["warnings"]=[*plans[-1]["warnings"],"check-meals"]
+            if snapshot is not None:
+                plans[-1]["reviews"]=snapshot
     return config,plans,blocked
 
 
@@ -314,7 +373,7 @@ def summary(plans,config,blocked):
             if "group" in p:
                 key=p["group"]
                 if key not in groups:
-                    groups[key]=dict(date=day["date"],kind="work",action="overlap",key=key,local=[],cloud=[])
+                    groups[key]=dict(date=day["date"],kind=p["kind"],action="overlap",key=key,local=[],cloud=[])
                     changes.append(groups[key])
                 side="local" if p["local"] else "cloud"
                 groups[key][side].append(p[side])
@@ -324,6 +383,8 @@ def summary(plans,config,blocked):
                 continue
             changes.append({**p,"date":day["date"],"label":NAMES[p["kind"]],"key":choice_key(day,p)})
     return {"token":digest([config,plans]),"changes":changes,"matching":duplicates,"excluded":blocked,
+            "reviewDays":[p["date"] for p in plans if "reviews" in p],
+            "heldMeals":[p["date"] for p in plans if "check-meals" in p["warnings"]],
             "legacyMeals":[p["date"] for p in plans if "legacy-meals" in p["warnings"]],"days":len(plans)}
 
 
@@ -333,13 +394,25 @@ def choice_key(day,p):
 
 def select_ops(plan, choices):
     pulls,pushes,bases=[],[],[]
+    # A one-to-one replacement can preserve BOTH stable identifiers (and linked annotations).
+    groups={}
+    for p in plan["pairs"]:
+        if "group" in p and choices.get(p["group"])!="both":
+            groups.setdefault(p["group"],[]).append(p)
     for p in plan["pairs"]:
         kind,lid,rid=p["kind"],p["id"],p["remoteId"]
         action=p["action"]
         if "group" in p:
             choice=choices.get(p["group"])
-            require(choice in ("local","cloud","both"),"请核对合并组与逐组记录是否是同一次训练。")
+            require(choice in ("local","cloud","both"),"请核对可能重复的记录，选择保留的内容。")
             if choice!="both":
+                entries=groups[p["group"]]
+                if len(entries)==2:
+                    if p["local"] is None:
+                        continue
+                    other=next(x for x in entries if x["cloud"] is not None)
+                    rid=other["remoteId"]
+                    p={**p,"cloud":other["cloud"]}
                 action="push" if choice=="local" else "pull"
         if action in ("conflict","delete"):
             choice=choices.get(choice_key(plan,p))
@@ -385,9 +458,11 @@ def stage(store,db,uid,config,plans,choices,*,device=None):
         preview_apply(store,db,uid,day,pulls,config["analysis"])
         state=dict(config=config,localHash=plan["localHash"],version=plan["version"],
                    profileHash=plan["profileHash"],pulls=pulls,pushes=pushes,bases=bases)
+        if "reviews" in plan:
+            state["reviews"]=plan["reviews"]
         if device:
             state["auto"]=device
-            state["partial"]=plan.get("partial",False)
+        state["partial"]=plan.get("partial",False) or "check-meals" in plan["warnings"]
         require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
         db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
     return outgoing(store,db,uid,batch,True,check_fresh=False) if plans else {"batch":None,"days":[]}
@@ -440,6 +515,8 @@ def acknowledge(store,db,uid,obj):
             db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?",(EMPTY,uid,day))
         else:
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
+            if "reviews" in state:
+                diary_reviews.save(db,uid,day,state["reviews"])
             # An undated field in a legacy profile is dated only when its transfer succeeds.
             if day==date.today().isoformat():
                 for op in state["pushes"]:
@@ -467,6 +544,8 @@ def acknowledge(store,db,uid,obj):
 def dispatch(store,db,uid,action,payload):
     require(uid==2,"只有个人档案可以连接私有日记。")
     require(isinstance(payload,dict))
+    if action in ("reviews","review-link","review-video","review-delete"):
+        return diary_reviews.dispatch(store,db,uid,action,payload)
     if action=="status":
         return status(db,uid)
     if action=="authorize":

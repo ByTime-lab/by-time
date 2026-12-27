@@ -139,11 +139,18 @@ def parse_preview(text, kind, exercises, *, reference_day=None):
             if previous is not None and values != previous:
                 warnings.append(dict(line=line, text=original, message="与上一组的休息或强度冲突，已保留先写的数值。"))
                 return
+        if "effort" in fields and row["sets"]>1 and grammar.LAST_SET.search(note):
+            row["sets"]-=1
+            row["completedSets"]=min(row["completedSets"],row["sets"])
+            row=dict(row,line=line,text=original,sets=1,completedSets=int(kind=="actual"),notes="")
+            if "targets" in row:
+                row["targets"]=row["targets"].copy()
+            append(row)
         grammar.annotate(row,fields,kind)
         if note:
             row["notes"]=" · ".join(filter(None,[row["notes"], note]))[:500]
             if kind=="actual" and grammar.FAILURE.search(note):
-                if row["sets"]>1 and re.search(r"(?:最后|末)(?:一|1)?组",note):
+                if row["sets"]>1 and grammar.LAST_SET.search(note):
                     row["sets"]-=1
                     row["completedSets"]=row["sets"]
                     row["notes"]=""

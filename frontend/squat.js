@@ -165,7 +165,7 @@
     });
   }
 
-  async function inspectVideo(video, onProgress, signal) {
+  async function inspectVideo(video, onProgress, signal, analyze = analyzeSamples) {
     let detector;
     try {
       detector = await createDetector();
@@ -194,7 +194,7 @@
           await new Promise(resume => setTimeout(resume, 0));
         }
       }
-      return analyzeSamples(samples, canvas.width / canvas.height);
+      return analyze(samples, canvas.width / canvas.height);
     } finally {
       detector.close();
     }
@@ -252,7 +252,7 @@
       + (identified ? '校正次数和逐次节奏后，可记入一次实际训练。' : '手动填写实际次数。节奏可以留空。')
       + '只保存已确认的训练数据，视频留在当前设备。</p></header><div class="fx-fieldgrid">'
       + '<label class="fx-field"><span>记录日期</span><input type="date" name="date" required max="' + ctx.state.today
-      + '" value="' + ctx.state.today + '"></label><label class="fx-field"><span>深蹲类型</span><select name="exerciseId">' + options + '</select></label>'
+      + '" value="' + (ctx.entryDate && ctx.entryDate <= ctx.state.today ? ctx.entryDate : ctx.state.today) + '"></label><label class="fx-field"><span>深蹲类型</span><select name="exerciseId">' + options + '</select></label>'
       + field('实际次数', 'reps', 'min="1" max="100" step="1" required value="' + Math.min(100, original.length || 1) + '"')
       + field('外加负重（公斤）', 'weight', 'min="0" max="1200" step="0.01" required value="0"')
       + field('主观强度（一级至十级）', 'effort', 'min="1" max="10" step="0.1"')
@@ -460,5 +460,5 @@
     };
   }
 
-  window.ByTimeSquat = Object.freeze({open, analyzeSamples});
+  window.ByTimeSquat = Object.freeze({open, analyzeSamples, inspectVideo, sampleRate:SAMPLES_PER_SECOND});
 })();

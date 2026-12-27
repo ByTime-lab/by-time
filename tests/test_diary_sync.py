@@ -61,6 +61,153 @@ class Sync(unittest.TestCase):
         receipt = {"date": TODAY, "version": version, "batch": batch, "status": status}
         return self.call("receipt", {**INFO, "batch": batch, "receipts": [receipt]})
 
+    def test_review_receipts_link_by_id_no_double_entry_or_stale_copy(self):
+        self.bind()
+        cfg = dict(CONFIG, scopes=["training","reviews"])
+        bench = dict(name="平板卧推", sets=1, completedSets=1, reps=5, kg=50, phase="正式", measure="reps")
+        item = dict(id="alpha", state="待确认", recordIds=[], kind="训练内容", status="已训练",
+                    moves=[dict(name="卧推", sets=1, reps=5, kg=50, rpe=7.5)], summary="逐组", limits="自报")
+        read = lambda: self.call("reviews", {"date": TODAY})["items"]
+        self.preview(version=1, cfg=cfg, reviews=[item])
+        self.assertEqual(self.view["reviewDays"], [TODAY])
+        self.assertEqual(self.send(), [])
+        self.assertNotIn("alpha", json.dumps(self.packet))
+        self.assertEqual(read(), [])
+        self.ack("stale")
+        self.assertEqual(read(), [])
+        self.preview(version=1, cfg=cfg, reviews=[item])
+        self.send()
+        self.assertEqual(self.call("retry", dict(batch=self.packet["batch"], confirm=True)), self.packet)
+        self.ack()
+        self.assertEqual(len(read()), 1)
+        self.assertEqual(self.store.records(self.db, 2, "workouts"), [])
+        item.update(state="已记入", recordIds=["right"])
+        rows = [row("work", rid, bench) for rid in ("left","right")]
+        self.preview(*rows, version=2, cfg=cfg, reviews=[item])
+        self.assertFalse(self.send())
+        self.ack()
+        self.ack()
+        records = self.store.records(self.db, 2, "workouts")
+        self.assertEqual(len(records), 2)
+        self.assertEqual(read()[0]["via"], "编号")
+        self.assertEqual(read()[0]["linked"], [records[1]["id"]])
+        self.preview(*rows, version=3, cfg=cfg, reviews=[])
+        self.send()
+        self.ack()
+        self.assertEqual(read(), [])
+        self.assertEqual(len(self.store.records(self.db, 2, "workouts")), 2)
+
+    def test_review_meal_collision_holds_before_consent_then_preserves_both_ids(self):
+        self.bind()
+        cfg = dict(CONFIG, scopes=["meals", "reviews"])
+        local_id = self.write("meals", dict(name="午餐", items=[dict(foodId=1, grams=140)]))
+        self.write("meals", dict(name="晚餐", items=[dict(foodId=3, grams=70)]))
+        meal = row("meal", "photo", dict(slot="午餐", dishes=[
+            dict(name="米饭", items=[dict(foodId=1, grams=160)], amountSource="photo")]))
+        review = dict(id="r", kind="餐食照片", state="已记入", recordIds=["photo"], slot="午餐",
+                      summary="米饭", basis=["碗"], limits="目测", items=[dict(foodId=1, name="米饭", grams=160)])
+        hidden = [dict(kind="meal", id="photo"), dict(kind="complete", id="all")]
+        self.preview(version=1, cfg=cfg, reviews=[review], hidden=hidden)
+        self.assertEqual(self.view["heldMeals"], [TODAY])
+        [dinner] = self.send()
+        self.assertEqual(dinner["value"]["slot"], "晚餐")
+        self.ack()
+        cfg["analysis"] = True
+        [issue] = self.preview(meal, dinner, version=2, cfg=cfg, reviews=[review])
+        self.assertEqual((issue["kind"], issue["action"]), ("meal", "overlap"))
+        with self.assertRaises(ValueError):
+            self.send(confirmAnalysis=True)
+        self.assertFalse(self.send(confirmAnalysis=True, choices={issue["key"]: "cloud"}))
+        self.ack()
+        self.assertFalse(self.preview(meal, dinner, version=2, cfg=cfg, reviews=[review]))
+        self.assertEqual(len(self.store.records(self.db,2,"meals")), 2)
+        [link] = self.call("reviews", dict(date=TODAY))["items"]
+        self.assertEqual(link["linked"], [local_id])
+        self.assertEqual(link["via"], "编号")
+
+    def test_local_photo_guard_works_without_review_scope(self):
+        self.bind()
+        self.write("meals", dict(name="晚餐", dishes=[dict(name="鸡蛋", amountSource="photo",
+                   items=[dict(foodId=3, grams=70)])]))
+        other = row("meal","egg",dict(slot="晚餐",dishes=[dict(name="煎蛋",items=[dict(foodId=3,grams=80)])]))
+        self.assertEqual(self.preview(other, version=1), [])
+        self.assertEqual(self.view["heldMeals"], [TODAY])
+        cfg=dict(CONFIG,analysis=True)
+        [issue]=self.preview(other, version=1,cfg=cfg)
+        [op]=self.send(confirmAnalysis=True,choices={issue["key"]:"local"})
+        self.assertEqual((op["id"],op["value"]["slot"]),("egg","晚餐"))
+        self.ack()
+        self.assertFalse(self.preview(op,version=2,cfg=cfg))
+        self.assertEqual(len(self.store.records(self.db,2,"meals")),1)
+
+    def test_review_matches_exercise_session_but_does_not_guess_between_sessions(self):
+        self.bind()
+        cfg = dict(CONFIG, scopes=["reviews"])
+        bench = dict(exerciseId=4, sets=1, reps=5, weight=50, done=True)
+        ids = [self.write("workouts", bench) for _ in range(3)]
+        self.write("workouts",dict(bench,done=False))
+        with self.db:
+            sess = self.db.execute("INSERT INTO workout_set_sessions(user_id) VALUES (2)").lastrowid
+            for index, rid in enumerate(ids,1):
+                self.db.execute("INSERT INTO workout_set_members VALUES (?,?,?,?)",(rid,sess,index,"work"))
+        review = dict(id="bench", state="仅分析", recordIds=[], status="待核实", kind="训练内容",
+                      summary="训练组", limits="自报", moves=[dict(name="卧推",sets=3,reps=5)])
+        self.preview(version=1,cfg=cfg,reviews=[review])
+        self.send()
+        self.ack()
+        read = lambda: self.call("reviews", {"date": TODAY})["items"][0]
+        self.assertCountEqual(read()["linked"],ids)
+        self.write("workouts", bench)
+        self.assertEqual(read()["linked"],[])
+
+    def test_review_parse_and_local_video_privacy(self):
+        cfg = dict(CONFIG, scopes=["reviews"])
+        clip = dict(name="平板卧推", duration=12, view="侧面", sampleSeconds=.08, marks=[],
+                    reps=[dict(start=1, bottom=2, rise=2.1, end=3)])
+        command = dict(date=TODAY,id="l1",clip=clip)
+        self.call("review-video", command)
+        self.assertEqual(len(self.call("review-video", command)["items"]), 1)
+        for bad in [dict(clip, path="a.mp4"), dict(clip, reps=[dict(start=4,bottom=1,end=6)]),
+                    dict(clip, reps=[dict(start=1,bottom=2,end=14)])]:
+            with self.assertRaises(ValueError):
+                self.call("review-video", dict(command,clip=bad))
+        self.bind()
+        photo = dict(id="p", state="待确认", kind="餐食照片", recordIds=[], slot="午餐",
+                     basis=["按碗"], summary="米饭", limits="目测", items=[dict(foodId=2, name="米饭", grams=100)])
+        for bad in [[photo, photo], [dict(photo,raw="x")], [dict(photo, basis=["data:image/png;base64,AA"])],
+                    [dict(photo, recordIds=["p"])], [dict(photo, items=[dict(foodId=1,name="米饭",grams=-1)])]]:
+            with self.assertRaises(ValueError):
+                self.preview(version=1, cfg=cfg, reviews=bad)
+        with self.assertRaises(ValueError):
+            self.preview(version=1, reviews=[photo])
+        with self.assertRaises(ValueError):
+            self.preview(version=1, cfg=cfg)
+        self.preview(version=1,cfg=cfg,reviews=[photo])
+        self.send()
+        self.ack()
+        self.assertEqual(len(self.call("reviews",{"date":TODAY})["items"]),2)
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        self.call("revoke",{"confirm":True})
+        self.assertEqual([v["source"] for v in self.call("reviews",{"date":TODAY})["items"]],["local"])
+        w = dict(exerciseId=4,sets=1,reps=3,weight=70,done=True)
+        first = self.write("workouts", w)
+        second = self.write("workouts", w)
+        self.assertFalse(self.call("reviews",dict(date=TODAY))["items"][0]["linked"])
+        pair = dict(date=TODAY,source="local",id="l1",rowId=second)
+        linked = self.call("review-link",pair)["items"][0]
+        self.assertEqual(linked["linked"], [second])
+        self.assertEqual(linked["via"], "手动")
+        with self.assertRaises(ValueError):
+            self.call("review-link", dict(pair, date=YESTERDAY))
+        with self.assertRaises(ValueError):
+            self.call("review-link", dict(pair, rowId=1000))
+        with self.db:
+            self.db.execute("DELETE FROM workouts WHERE id=? AND user_id=2",(second,))
+        self.write("workouts",w)
+        self.assertFalse(self.call("reviews",dict(date=TODAY))["items"][0]["linked"])
+        self.assertFalse(self.call("review-delete",dict(date=TODAY,id="l1",source="local"))["items"])
+        self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
+
     def test_personal_and_origin_binding_revoke(self):
         self.assertIsNone(self.call("status")["connection"])
         for key, args in (("query", CONFIG), ("authorize", INFO),

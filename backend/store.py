@@ -331,6 +331,9 @@ def clean_meal(data):
             dish_name=label(dish.get("name",""),60)
             if not dish_name:
                 raise ValueError("请填写每道菜的名称。")
+            if "weightBasis" in dish and (dish.get("amountSource") != "photo" or
+                    dish["weightBasis"] not in ("weighed","label","portion","recipe","estimate")):
+                raise ValueError("请核对照片的重量依据。")
             portion=dish.get("portionGrams")
             if portion is not None:
                 portion=number(portion,"菜品分量",0.1,10000)
@@ -415,6 +418,8 @@ class Store:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN ingredients_json TEXT")
             if "amount_source" not in dish_columns:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN amount_source TEXT")
+            if "weight_basis" not in dish_columns:
+                con.execute("ALTER TABLE meal_dishes ADD COLUMN weight_basis TEXT")
             if "batch_json" not in dish_columns:
                 con.execute("ALTER TABLE meal_dishes ADD COLUMN batch_json TEXT")
             for uid,mode in [(1,"demo"),(2,"personal")]:
@@ -527,6 +532,7 @@ class Store:
                     name=r["name"], portionGrams=portion, items=dish, ingredients=ingredients,
                     totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None, amountSource=r["amount_source"],
                     allergen_info=allergy,
+                    **({"weightBasis":r["weight_basis"]} if r["weight_basis"] else {}),
                     **({"batch": batch} if batch else {}),
                     **({"referenceDishId":reference} if reference is not None else {})
                 ))
@@ -667,13 +673,14 @@ class Store:
                 db.execute("DELETE FROM meal_dishes WHERE meal_id=?",(rec,))
             else:
                 rec=db.execute("INSERT INTO meals(user_id,date,name) VALUES(?,?,?)",(uid,d,name)).lastrowid
-            for dish,items,portion,ingredients,source,batch in dishes:
+            for pos,(dish,items,portion,ingredients,source,batch) in enumerate(dishes):
                 dish_id = None
                 if dish:
                     stored_ingredients = pack(ingredients) if ingredients is not None else None
                     dish_id = db.execute(
-                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json,amount_source,batch_json) VALUES(?,?,?,?,?,?)",
-                        (rec,dish,portion,stored_ingredients,source,pack(batch) if batch else None),
+                        "INSERT INTO meal_dishes(meal_id,name,portion_grams,ingredients_json,amount_source,batch_json,weight_basis) VALUES(?,?,?,?,?,?,?)",
+                        (rec,dish,portion,stored_ingredients,source,pack(batch) if batch else None,
+                         data["dishes"][pos].get("weightBasis")),
                     ).lastrowid
                 db.executemany("INSERT INTO meal_items(meal_id,food_id,grams,dish_id) VALUES(?,?,?,?)",[(rec,i,g,dish_id) for i,g in items])
             if label_values is not None:

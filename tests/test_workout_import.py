@@ -46,6 +46,25 @@ class WorkoutImportTests(unittest.TestCase):
         with closing(self.store.connect()) as db:
             return self.store.records(db, 2, "workouts")
 
+    def test_chinese_units_per_set_effort_and_only_last_attempt_failed(self):
+        [work]=self.preview("卧推八十公斤做了三组，每组五次，主观强度八点五")["rows"]
+        self.assertEqual((work["weight"],work["sets"],work["reps"],work["effort"]),(80,3,5,8.5))
+        rows=self.preview("卧推 80kg 5次，5次，4次 最后一组RPE9")["rows"]
+        self.assertEqual([(r["reps"],r.get("effort")) for r in rows],[(5,None),(5,None),(4,9)])
+        self.assertEqual([r["weight"] for r in self.preview("深蹲 20/60/80kg×5")["rows"]],[20,60,80])
+        for separator in (" ","\n"):
+            ok,failed=self.preview("卧推 80kg 4x5"+separator+"最后一组被压 RPE10")["rows"]
+            self.assertEqual((ok["completedSets"],ok.get("effort"),failed["completedSets"],failed["effort"]),(3,None,0,10))
+            self.assertTrue(failed["failed"])
+        for mode in ("plan","actual"):
+            rows=self.preview("坐姿划船 40kg 3组×10次 (RPE 7/7.5/8)",mode)["rows"]
+            self.assertEqual([r["completedSets"] for r in rows],[int(mode=="actual")]*3)
+            if mode=="plan":
+                self.assertEqual([r["targets"]["effort"] for r in rows],[[7],[7.5],[8]])
+            else:
+                self.assertEqual([r["effort"] for r in rows],[7,7.5,8])
+        self.assertTrue(self.preview("平板卧推 80kg 3×5@7.5/8")["warnings"])
+
     def test_example_preserves_stage_attempt_and_units(self):
         preview = self.preview()
         rows = preview["rows"]
@@ -191,6 +210,24 @@ Back-off Sets
         self.assertEqual([r["exerciseId"] for r in rows], [4, 4, None, 5])
         self.assertEqual(rows[2]["name"], "未知拉伸")
         self.assertEqual(rows[-1]["phase"], "work")
+
+    def test_spoken_load_and_individual_effort(self):
+        for example in ("卧推80公斤做了3组，每组5次，RPE8", "卧推80kg×5×3@8", "卧推 3 sets of 5 @ 80kg RPE8",
+                        "卧推 80公斤 3组 每组5下 主观强度8", "卧推 每组5次 共3组 重量80公斤 费力程度8"):
+            parsed=self.preview(example)
+            self.assertEqual(parsed["warnings"], [], example)
+            move,=parsed["rows"]
+            self.assertEqual([move[k] for k in ("exerciseId","weight","sets","reps","effort")], [4,80,3,5,8])
+        parsed=self.preview("肩袖外旋 2×15\n杠铃卧推 80kg 5,5,4 RPE 8/8.5/9")
+        first,*bench=parsed["rows"]
+        self.assertEqual((first["exerciseId"],first["phase"]),(83,"warmup"))
+        self.assertEqual([(w["reps"],w["effort"]) for w in bench],[(5,8),(5,8.5),(4,9)])
+        with self.assertRaisesRegex(ValueError,"逐组"):
+            self.preview("卧推 80kg 5,5,4 @8/9")
+        self.assertEqual([w["weight"] for w in self.preview("卧推 80kg×5 @8 / 85kg×3 @9")["rows"]],[80,85])
+        for gap in (",","\n"):
+            a,b=self.preview("卧推 80kg 3×5"+gap+"最后一组 RPE 9")["rows"]
+            self.assertEqual((a["sets"],a.get("effort"),b["sets"],b["effort"]),(2,None,1,9))
 
     def test_notations_rest_side_clock_and_effort(self):
         for text in ("卧推 52.5kg 3组×5次", "杠铃卧推 ３组，每组５次＠５２．５公斤",

@@ -122,7 +122,7 @@
     else message('已连接，请选择日期和记录类别。');
   }
   const describe=(p,v)=>window.ByTimeDiaryDescription(p,v,state);
-  const actions={overlap:'组数相同，记录方式不同',conflict:'两端有差异',delete:'一端已删',pull:'接收到本机',push:'发送到日记',clear:'重新确认饮食'};
+  const actions={overlap:'可能重复',conflict:'两端有差异',delete:'一端已删',pull:'接收到本机',push:'发送到日记',clear:'重新确认饮食'};
   async function showPreview(bundle){
     clearPreview();
     if(manual){
@@ -145,8 +145,8 @@
         const overlap=p.action==='overlap';
         const options=[['local','本机'],['cloud','私有日记']];
         if(overlap){
-          row.append(node('p','如果是同一次训练，选择要保留的记录方式，另一端的对应组会被替换。'));
-          options.push(['both','两份都保留，分别计入训练量']);
+          row.append(node('p',p.kind==='meal'?'同一餐次有两种记录。选择一边会替换另一边列出的餐食。':'如果是同一次训练，选择要保留的记录方式，另一端的对应组会被替换。'));
+          options.push(['both',p.kind==='meal'?'两份都保留，分别计入摄入量':'两份都保留，分别计入训练量']);
         }
         for(const [side,text] of options){
           const label=node('label',''),radio=document.createElement('input');
@@ -157,7 +157,7 @@
           row.append(label);
           if(overlap&&p[side]?.length>1){
             const details=node('details','');
-            details.append(node('summary','核对'+text+'各组'));
+            details.append(node('summary','核对'+text+(p.kind==='meal'?'餐食':'各组')));
             p[side].forEach(v=>details.append(node('p',describe(p,v))));
             row.append(details);
           }
@@ -168,10 +168,12 @@
     $('count').textContent=data.changes.length?'共 '+data.changes.length+' 项':'没有待修改的记录';
     $('stats').replaceChildren(...Object.entries(counts).map(([k,v])=>node('span',actions[k]+' '+v)),
       node('span','已匹配 '+data.matching),node('span','跳过 '+data.excluded));
+    if(data.reviewDays?.length)list.prepend(node('p','更新 '+data.reviewDays.length+' 天的分析副本，仅供回看，不计入训练或餐食。'));
+    if(data.heldMeals?.length)list.prepend(node('p','已暂缓 '+data.heldMeals.join('、')+' 的部分餐食。请勾选已核对的照片估算餐食后重新比对，避免重复。','warn'));
     if(data.legacyMeals?.length)list.prepend(node("p","已跳过 "+data.legacyMeals.join("、")+" 的餐食。私有日记已有旧版合计，核对并移除旧合计后才能同步逐餐明细。","warn"));
     $('recipient').textContent='接收方　'+site+' · '+short(identity.account)+'。用于更新个人日记与计划。仅在两边确认后完成。';
     $('extra').hidden=!input.analysis;
-    $('confirm').textContent=manual?'生成变更包':data.changes.length?'确认本次同步':'确认已比对';
+    $('confirm').textContent=manual?'生成变更包':data.changes.length||data.reviewDays?.length?'确认本次同步':'确认已比对';
     $('changes').hidden=false;$('changes').scrollIntoView({block:'start'});
     message('请核对所选日期的变化。');
   }
@@ -255,8 +257,8 @@
     area.id='gpt-review';
     const row=node('div','','row'),open=node('button','查看分析','quiet');
     open.type='button';
-    row.append(node('h2','用 ChatGPT 分析'),open);
-    const note=node('p','先复制指令，再在 ChatGPT 选择步时并附上材料。此页不会传送照片、视频或本机日记。');
+    row.append(node('h2','私有日记分析'),open);
+    const note=node('p','可复制指令并在对话中提供已核对的文字和时间点。原片留在本机。勾选「已保存分析」后，结果会出现在对应日期。');
     const status=node('p','');
     status.setAttribute('role','status');
     const controls=node('div','','actions');
@@ -272,7 +274,7 @@
         const instruction='@步时 请分析这份'+label+'。'+detail+'先核对日期、已有日记与分析，保存分析，暂不新增训练或饮食记录。';
         try{
           await navigator.clipboard.writeText(instruction);
-          status.textContent='已复制'+label+'指令。请在 ChatGPT 中粘贴。';
+          status.textContent='已复制'+label+'指令。请在步时对话中粘贴。';
         }catch{
           status.textContent=instruction;
         }
