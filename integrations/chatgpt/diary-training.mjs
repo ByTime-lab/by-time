@@ -77,33 +77,6 @@ function input(value,plans,depth=0,budget={left:4096}){
   return copy;
 }
 
-// Only inspect the cloned response. Verify nested provenance before reading
-// a measurement or forwarding a selected task, including auxiliary arrays.
-function scoped(s,value){
-  const seen=new WeakSet(),pending=[value];
-  while(pending.length){
-    const v=pending.pop();
-    if(!v||typeof v!=='object'||seen.has(v))continue;
-    seen.add(v);
-    if(Array.isArray(v)){
-      require(Reflect.ownKeys(v).length===v.length+1,'conflict');
-      for(let i=0;i<v.length;i++){
-        require(Object.hasOwn(v,i),'conflict');
-        pending.push(v[i]);
-      }
-    }else{
-      require(object(v),'conflict');
-      s.assertScope(v);
-      for(const child of Object.values(v))pending.push(child);
-    }
-  }
-  return value;
-}
-function session(host){
-  const s=diarySession(host);
-  return {...s,call:async(...args)=>scoped(s,await s.call(...args)),
-    day:async(...args)=>scoped(s,await s.day(...args))};
-}
 function freeze(obj){
   if (obj&&typeof obj==='object') {for(const value of Object.values(obj)) freeze(value);Object.freeze(obj)}
   return obj;
@@ -780,27 +753,27 @@ export function createTraining(host){
   const profile=(q={})=>safe(async()=>{
     q=input(q);
     require(exact(q,['date'])&&(!('date' in q)||dateOK(q.date)));
-    const s=session(host),today=await s.connect(),date=q.date??today;
+    const s=diarySession(host),today=await s.connect(),date=q.date??today;
     require(dateOK(date)&&date<=today);
     return freeze(result('read',profileView(await s.call('profile',{date}),date)));
   });
   const history=(q={})=>safe(async()=>{
     q=input(q);
     require(object(q));
-    const s=session(host),today=await s.connect();
+    const s=diarySession(host),today=await s.connect();
     return trainingHistory(s,q,today);
   });
   const schedule=(q={})=>safe(async()=>{
     q=input(q);
     require(exact(q,['date'])&&(!('date' in q)||dateOK(q.date)));
-    const day=q.date,s=session(host),today=await s.connect(),date=day??today;
+    const day=q.date,s=diarySession(host),today=await s.connect(),date=day??today;
     require(dateOK(date)&&date<=shift(today,28));
     return scheduleView(s,date);
   });
   const preview=(kind,q)=>safe(async()=>{
     q=input(q);
     require(object(q)&&(!('date' in q)||dateOK(q.date)));
-    const s=session(host),today=await s.connect(),date=q.date??today;
+    const s=diarySession(host),today=await s.connect(),date=q.date??today;
     require(dateOK(date)&&date>=today&&date<=shift(today,28));
     let args=planQuery(kind,q,date),raw=await s.call(kind,args),original;
     const shape=kind==='next_plan'?trainingPlan:mealPlan;
@@ -824,7 +797,7 @@ export function createTraining(host){
     q=input(q,plans);
     require(object(q)&&['step','log','missed','correct','remove','reschedule','remaining','adopt'].includes(q.action));
     require(!('date' in q)||dateOK(q.date));
-    const s=session(host);
+    const s=diarySession(host);
     const plan=q.action==='adopt'?plans.get(q.plan):undefined;
     if(q.action==='adopt'){
       require(plan);
@@ -898,10 +871,12 @@ export function createTraining(host){
     };
     let s;
     try{
-      s=session(host);
+      s=diarySession(host);
       verify(s,state);
       s.allow(state.op.tool,true);
-      if(state.op.plan)require(!state.op.plan.expired,'conflict');
+      // Once submitted, only the bound receipt may recover this adoption.
+      // A second preview of the same plan cannot create another schedule.
+      if(state.op.plan&&!retry)require(!state.op.plan.expired,'conflict');
       if(map===staged)require(reply.writable,'authorization');
     }catch(e){invalidate();throw e}
     require(!writing.has(s.access),'conflict');
@@ -931,10 +906,8 @@ export function createTraining(host){
       }
       current??=await readDay(s,before.date);
       require(equal(before,current),'conflict');
-      map.delete(reply);
-      const replyAfter=await commit(s,state);
-      if(state.op.plan&&replyAfter.status!=='pending')state.op.plan.expired=true;
-      return replyAfter;
+      invalidate();
+      return await commit(s,state);
     }catch(e){
       if(['conflict','authorization','unsupported','rejected'].includes(problem(e)))invalidate();
       throw e;

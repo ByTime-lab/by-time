@@ -92,3 +92,23 @@ test('工具抛出的异常对象不会被反射、读取或转交到界面',asy
   await assert.rejects(s.connect(),{code:'failed'});
   assert.equal(touched,false);
 });
+
+test('复制后检查完整回包，包括统计、营养、分析与子结构',async()=>{
+  for(const tool of ['history','nutrition','analyses','next_plan','estimate_meal']){
+    for(const invalid of [
+      {account:'test-b'}, {subject:'test-b'}, {diaryConnected:false}, {revoked:true},
+      {stale:true}, {partial:true}, Object.assign([],{summary:'synthetic'}), new Array(3), new Set(['extra'])
+    ]){
+      const access={account:'test-a',subject:'test-a',tools:['bytime_'+tool]};
+      const s=diarySession({getAccess:()=>access,invoke:()=>({structuredContent:{result:{detail:[invalid]}}})});
+      await assert.rejects(s.call(tool),e=>['authorization','conflict'].includes(e.code));
+    }
+  }
+});
+test('循环、跨日的返回内容不得交由日记使用',async()=>{
+  const cyclic={};cyclic.next=cyclic;
+  for(const dayView of [{date:day,result:cyclic},{date:day,meals:[{date:'2021-09-13'}]}]){
+    const {s}=fixture(undefined,dayView);
+    await assert.rejects(s.call('history'),{code:'conflict'});
+  }
+});

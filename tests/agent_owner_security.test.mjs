@@ -8,8 +8,8 @@ const date='2023-04-05', marker='不应跨工具的合成文字';
 const yes={confirm:true}, movement={name:'平板卧推',sets:1,reps:5,kg:30};
 const log={action:'log',workouts:[movement]};
 function fixture(){
-  const writers=['log_day','schedule','correct'];
-  const tools=['connect','history','profile','next_plan','diet_plan',...writers].map(n=>'bytime_'+n);
+  const writers=['log_day','schedule','correct','update_meals'];
+  const tools=['connect','history','profile','next_plan','diet_plan','estimate_meal',...writers].map(n=>'bytime_'+n);
   const access={tools,account:'sample-a',generation:3,write:new Set(writers.map(n=>'bytime_'+n))};
   const calls=[];
   const f={access,calls,version:1,writes:()=>calls.filter(c=>writers.includes(c.name))};
@@ -76,6 +76,29 @@ test('明细里的档案不符、权限撤销与过期证据不能出现在训�
       assert.equal(result.measurements,undefined);
       assert.equal(result.plans,undefined);
       assert.equal(f.writes().length,0);
+    }
+  }
+});
+
+test('餐食的单项食材及估算明细须与当前档案一致，越权时禁止新增或改量',async()=>{
+  for(const editing of [true,false]){
+    for(const flag of [{account:'sample-b'},{authorized:false},{revoked:true}]){
+      const f=fixture();
+      const item={name:'米饭',foodId:1,grams:100};
+      f.before=name=>{
+        if(name==='history'){
+          const meals=editing?[{id:'sample-m',slot:'午餐',items:[{...item,...flag}],totals:{kcal:116}}]:[];
+          return {from:date,to:date,truncated:false,daily:[{date,version:1,recovery:{},tasks:[],workouts:[],meals,
+            ...(editing?{nutrition:{meals:1,totals:{kcal:116}}}:{})}]};
+        }
+        if(name==='estimate_meal'){
+          return {items:[{...item,grams:125,...(editing?{}:flag)}],totals:{kcal:145}};
+        }
+      };
+      const result=await f.diary.said(editing?'午餐米饭改成125克':'记午餐米饭125克');
+      assert.equal(f.writes().length,0);
+      assert.equal(f.calls.some(c=>c.name==='estimate_meal'),!editing);
+      assert.ok(['authorization','rejected','conflict'].includes(result.status));
     }
   }
 });
@@ -198,6 +221,22 @@ test('未核实写入的旧回执在撤权后不可恢复重试',async()=>{
   f.access.write.add('bytime_log_day');
   await f.training.retry(pending,yes);
   assert.equal(f.writes().length,1);
+});
+
+test('断线时第二个窗口不能重复采纳同一份计划，只能用绑定原请求的回执重试',async()=>{
+  const f=fixture();
+  f.before=name=>{if(name==='schedule')throw Error(marker)};
+  const plan=await f.training.nextPlan();
+  const adopt=()=>f.training.prepare({action:'adopt',plan});
+  const first=await adopt(),second=await adopt();
+  const receipt=await f.training.confirm(first,yes);
+  assert.equal(receipt.status,'pending');
+  assert.equal((await f.training.confirm(second,yes)).status,'conflict');
+  assert.equal((await adopt()).status,'conflict');
+  assert.equal(f.writes().length,1);
+  await f.training.retry(receipt,yes);
+  assert.equal(f.writes().length,2);
+  assert.deepEqual(f.writes()[0],f.writes()[1]);
 });
 
 test('训练任务允许常用编号，拒绝把电话样式数字与身份文本当作任务编号',async()=>{

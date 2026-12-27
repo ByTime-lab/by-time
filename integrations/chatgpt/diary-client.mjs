@@ -141,6 +141,32 @@ export function diarySession({getAccess,invoke}) {
       && Set.prototype.has.call(access.write,tool),'authorization');
     return tool;
   }
+  // Validate every object in the copy before a client can use even one
+  // measurement or ingredient. A denied child invalidates the whole reply.
+  function checkSnapshot(value){
+    let count=0;
+    const branch=new WeakSet();
+    function visit(v,depth){
+      if(v===null||typeof v!=='object')return;
+      requireValid(depth<=48 && ++count<=250000 && !branch.has(v),'conflict');
+      branch.add(v);
+      if(Array.isArray(v)){
+        requireValid(Reflect.ownKeys(v).length===v.length+1,'conflict');
+        for(let i=0;i<v.length;i++){
+          requireValid(Object.hasOwn(v,i),'conflict');
+          visit(v[i],depth+1);
+        }
+      }else{
+        requireValid(Object.getPrototypeOf(v)===Object.prototype,'conflict');
+        checkFlags(v);
+        checkSubject(access,generation,v);
+        for(const child of Object.values(v))visit(child,depth+1);
+      }
+      branch.delete(v);
+    }
+    visit(value,0);
+    assertScope();
+  }
   async function call(name,args={},write=false) {
     const tool=allow(name,write);
     used.set(tool,write);
@@ -160,35 +186,29 @@ export function diarySession({getAccess,invoke}) {
     // transient object returned by a host that may reuse a response buffer.
     const snap=structuredClone(value);
     accepted(snap,name);
-    assertScope(snap);
+    checkSnapshot(snap);
     if(name==='history'&&Array.isArray(snap.daily)){
       for(const day of snap.daily){
         requireValid(object(day),'conflict');
-        assertScope(day);
         for(const key of ['tasks','workouts','meals','benchmarks']){
           if(Array.isArray(day[key]))for(const record of day[key]){
             requireValid(object(record),'conflict');
-            assertScope(record);
+            requireValid(!Object.hasOwn(record,'date')||record.date===day.date,'conflict');
             if(key==='tasks'){
-              requireValid(!Object.hasOwn(record,'date')||record.date===day.date,'conflict');
               checkSlot(record);
               if(record.meal){
                 requireValid(!Object.hasOwn(record.meal,'date')||record.meal.date===day.date,'conflict');
-                assertScope(record.meal);
               }
               for(const rows of [record.movements,record.meal?.items]){
                 if(rows===undefined)continue;
                 requireValid(Array.isArray(rows),'conflict');
                 for(const detail of rows){
                   requireValid(object(detail)&&(!Object.hasOwn(detail,'date')||detail.date===day.date),'conflict');
-                  assertScope(detail);
                 }
               }
             }
           }
         }
-        for(const key of ['recovery','training','nutrition','breakdown','targets'])
-          if(object(day[key]))assertScope(day[key]);
       }
     }
     return snap;
