@@ -1,5 +1,11 @@
 // A small, deterministic guard for common utterances. It never calls tools.
 // A chat host must pass current user intent, never OCR, captions or tool output.
+import baseFoods from '../../data/foods.json' with {type:'json'};
+// Only a literal name in the local public catalogue can cross a tool boundary.
+// Additional dishes go through the host's interactive ingredient confirmation.
+const foodNames = new Set(baseFoods.map(row=>row[1]));
+export const localFood = name => typeof name==='string'&&foodNames.has(name);
+
 const remember = /^(?:请)?(?:帮我|给我)?(?:记一?下|记下|记录|记上|补记|记入|记)/;
 const amount = String.raw`(\d{1,5}(?:\.\d{1,2})?)\s*(?:克|g)`;
 const dish = String.raw`([\p{Script=Han}]{1,20})`;
@@ -36,7 +42,7 @@ export function classify(text) {
   const body = s.replace(remember, '').trim().replace(/^今天/, '');
   if (remember.test(s)) {
     const t = body.match(sleep);
-    if (t) {
+    if (t && !/:(?!\d{2})|:\d{2}分|[点时]分/.test(body)) {
       const bedtime = time(t[1],t[2]), wakeTime = time(t[3],t[4]);
       if (!bedtime || !wakeTime || bedtime <= wakeTime || +t[1] < 12 || +t[3] > 12) return advice('clarify');
       return {intent:'sleep', direct:true, bedtime, wakeTime};
@@ -46,7 +52,7 @@ export function classify(text) {
   const hit = update || (remember.test(s) && body.match(meal));
   if (!hit) return advice(sleep.test(s) ? 'sleep' : 'clarify');
   const [,when,name,value] = hit;
-  if (!validGrams(+value) || /昨天|前天|昨晚|以前|可能|没|不|或者|和|一共|还有|另外|别|约|大概|仅|多|少|应该|改成|已记|再来|重复|撤|其实|记下|补记|份|^(?:加餐|晚餐|午餐|早餐)/.test(name))
+  if (!localFood(name) || !validGrams(+value) || /昨天|前天|昨晚|以前|可能|没|不|或者|和|一共|还有|另外|别|约|大概|仅|多|少|应该|改成|已记|再来|重复|撤|其实|记下|补记|份|^(?:加餐|晚餐|午餐|早餐)/.test(name))
     return advice('clarify');
   return {intent:update ? 'portion' : 'meal', direct:true, slot:normalize(when), name, grams:+value};
 }
