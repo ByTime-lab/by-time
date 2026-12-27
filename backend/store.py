@@ -42,6 +42,17 @@ CREATE TABLE IF NOT EXISTS meals (id INTEGER PRIMARY KEY, user_id INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS meal_items (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, food_id INTEGER NOT NULL, grams REAL NOT NULL CHECK(grams>0));
 CREATE TABLE IF NOT EXISTS meal_dishes (id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, name TEXT NOT NULL, portion_grams REAL, ingredients_json TEXT);
 CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, data TEXT NOT NULL);
+-- Only old local clients use this narrow progress/update path. A write by
+-- another editor invalidates the stamp, even if values subsequently revert.
+CREATE TABLE IF NOT EXISTS workout_legacy_forms (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, workout_id INTEGER NOT NULL,
+    version TEXT, PRIMARY KEY(user_id,workout_id)
+);
+-- An old client has only a numeric id. A recycled id must never be promoted
+-- back to an unversioned form, including after an independent sync deletion.
+CREATE TRIGGER IF NOT EXISTS workout_legacy_retired AFTER DELETE ON workouts BEGIN
+    INSERT OR REPLACE INTO workout_legacy_forms VALUES(OLD.user_id,OLD.id,NULL);
+END;
 CREATE TABLE IF NOT EXISTS workout_imports (user_id INTEGER NOT NULL REFERENCES users(id), request_key TEXT NOT NULL, signature TEXT NOT NULL, record_ids TEXT NOT NULL, PRIMARY KEY(user_id,request_key));
 CREATE TABLE IF NOT EXISTS body_metrics (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(user_id,date));
 CREATE TABLE IF NOT EXISTS edits (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL, object_id INTEGER NOT NULL, action TEXT NOT NULL, recorded_at TEXT NOT NULL, fields TEXT NOT NULL);
@@ -633,8 +644,9 @@ class Store:
         summary["nutritionIncomplete"]=bool(summary["unknownMeals"])
         start=(date.fromisoformat(selected)-timedelta(days=29)).isoformat()
         weights=[m["weight"] for m in metrics if start<=m["date"]<=selected and m["weight"] is not None]
+        from .workout_summary import load_totals
         summary.update(done=sum(w["done"] for w in today_work),total=len(today_work),
-                       volume=round(sum(w["volume"] for w in today_work),2),
+                       **load_totals(today_work),
                        weightChange=round(weights[-1]-weights[0],2) if len(weights)>1 else None)
         daily_targets,mode,reason=next_meal.planning_targets(db,uid,selected)
         return dict(dailyTargets=daily_targets,nutritionMode=mode,nutritionReason=reason,mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
@@ -649,6 +661,56 @@ class Store:
                     mealPhotos=mealmedia.list_images(db,uid),mealPhotoConsent=mealmedia.consent(db,uid),
                     summary=summary,coach=evaluate(profile,summary,metrics,today_work,selected),
                     ai={"configured":False,"photo":False,"message":"未连接外部模型，当前使用本地规则。"})
+
+    def single_workout(self,db,uid,method,rec,data,*,versioned):
+        """HTTP single-row editor. Internal set and sync writers have their own guards."""
+        fields = {"date","exerciseId","pain","done","completedSets","phase","measure","weightUnknown",
+                  "durationSeconds","distanceMeters","failed","perSide","notes","setRole","targets",
+                  "videoTiming",*TRAIN_NUMS}
+        if data.keys()-fields or (method=="DELETE" and data) or (method!="DELETE" and not data):
+            raise ValueError("请核对单条训练的内容。")
+        if "videoTiming" in data:
+            timing=data["videoTiming"]
+            if (method!="POST" or not isinstance(timing,dict) or set(timing)!={"source","segments"}
+                    or timing["source"]!="manual"):
+                raise ValueError("请从动作视频分析入口核对后保存。")
+        old={}
+        if rec is not None:
+            row=db.execute("SELECT data FROM workouts WHERE user_id=? AND id=?",(uid,rec)).fetchone()
+            if not row:
+                raise Missing("未找到这条记录。")
+            old=json.loads(row["data"])
+            grouped=db.execute("SELECT 1 FROM workout_set_members WHERE workout_id=?",(rec,)).fetchone()
+            linked=db.execute("""SELECT 1 FROM bench_feedback WHERE user_id=? AND workout_id=?
+                UNION ALL SELECT 1 FROM diary_review_links WHERE user_id=? AND kind='work' AND row_id=?""",
+                              (uid,rec,uid,rec)).fetchone()
+            progress=not (data.keys()-{"done","completedSets"})
+            if not versioned and (not progress or grouped or linked or old.get("videoTiming")
+                    or db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND local_id=?",
+                                  (uid,str(rec))).fetchone()
+                    or not db.execute("""SELECT 1 FROM workout_legacy_forms JOIN workout_stamps USING(workout_id,version)
+                                         WHERE user_id=? AND workout_id=?""",(uid,rec)).fetchone()):
+                raise workout_sets.StaleWorkout("请刷新训练后重新核对这条记录。")
+            if method=="PUT":
+                if data.get("exerciseId",old["exerciseId"])!=old["exerciseId"]:
+                    raise ValueError("请从训练组中更换动作。")
+                if old.get("videoTiming") or (grouped or linked) and not progress:
+                    raise workout_sets.StaleWorkout("请打开对应训练组或动作分析进行修改。")
+        if "completedSets" in data and "done" in data:
+            total=number(data.get("sets",old.get("sets",1)),"组数",1,100,True)
+            if data["done"] is not (number(data["completedSets"],"已完成组数",0,total,True)==total):
+                raise ValueError("完成状态和实做组数不一致，请重新核对。")
+        result=self.write(db,uid,"workouts",method,rec,data)
+        if method!="DELETE":
+            rid=result["id"]
+            if versioned:
+                db.execute("UPDATE workout_legacy_forms SET version=NULL WHERE user_id=? AND workout_id=?",(uid,rid))
+            elif not db.execute("SELECT 1 FROM edits WHERE user_id=? AND kind='workouts' AND object_id=? AND action='delete'",
+                                (uid,rid)).fetchone():
+                db.execute("""INSERT INTO workout_legacy_forms SELECT ?,workout_id,version
+                    FROM workout_stamps WHERE workout_id=? ON CONFLICT(user_id,workout_id)
+                    DO UPDATE SET version=excluded.version WHERE workout_legacy_forms.version IS NOT NULL""",(uid,rid))
+        return result
 
     def write(self,db,uid,kind,method,rec,data,*,_restore_meal=False):
         if kind=="meals" and ("requestId" in data or "revision" in data):
@@ -679,9 +741,21 @@ class Store:
                 diary_targets.set_mode(db,uid,today,data["nutritionMode"] or None)
             if "energyTarget" in data and (confirm_fixed or p["energyTarget"]!=previous["energyTarget"]):
                 journal.write_target(db,uid,today,p["energyTarget"],"手动设置")
-            if (confirm_fixed and all(k in data for k in next_meal.TARGET_FIELDS)
-                    or any(p[key]!=previous[key] for key in next_meal.TARGET_FIELDS)):
-                next_meal.write_targets(db,uid,today,p)
+            changed_macros = {k.removesuffix("Target"):p[k] for k in next_meal.TARGET_FIELDS
+                              if k in data and (confirm_fixed or p[k] != previous[k])}
+            if changed_macros:
+                since = diary_targets.first_exchange(db,uid)
+                if since and since <= today and len(changed_macros) < len(next_meal.MACROS):
+                    # A local edit to one exchanged goal must not confirm the
+                    # untouched template values. The legacy edit log otherwise
+                    # makes today's first-run row look explicitly confirmed.
+                    initial = db.execute("SELECT * FROM meal_macro_targets WHERE user_id=? AND date=?",
+                                         (uid,today)).fetchone()
+                    if initial and not next_meal.explicit_macros(db,uid,initial):
+                        db.execute("DELETE FROM meal_macro_targets WHERE user_id=? AND date=?", (uid,today))
+                    diary_records.apply_targets(self,db,uid,today,changed_macros)
+                else:
+                    next_meal.write_targets(db,uid,today,p)
             db.execute("UPDATE user_profiles SET data=? WHERE user_id=?",(pack(p),uid))
             mark(uid,"update")
             return {"ok":True}
@@ -743,6 +817,10 @@ class Store:
             previous=json.loads(old["data"]) if old else {}
             v = (prepare_metric(data, previous) if kind=="metrics" else
                  prepare_workout(data, previous, catalog=self.exercise_map(db,uid)))
+            if kind=="workouts" and v["date"]>date.today().isoformat() and (v["completedSets"] or v.get("failed")):
+                raise ValueError("实做和失败尝试不能记在未来，请先保存训练计划。")
+            if kind=="workouts" and old and not can_move_workout(db,uid,old["date"],v["date"],rec):
+                raise workout_sets.StaleWorkout("训练已关联日记或正在同步，暂不能跨日移动。")
             if old and kind == 'metrics':
                 # A form editing another field must preserve device precision and attribution.
                 for key in METRIC_NUMS:

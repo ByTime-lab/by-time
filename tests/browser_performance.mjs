@@ -96,7 +96,7 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   await click('dialog [data-pf-delete]');
   await wait(async()=>/还没有测量/.test(await textOf('[data-pf-item=combine-grip]')),'删除后仍显示已删成绩');
   assert.deepEqual((await request('performance')).manual,[]);
-  await request('profile','PUT',{sex:'男'});
+  await request('profile','PUT',{profileRevision:(await request('state')).profileRevision,sex:'男'});
   await request('performance','POST',{metric:'squat-max',value:127.5,date:today});
   await send('Page.reload');
   await wait(()=>js('!!document.querySelector("[data-pf-item=squat-max]")'),'没有加载限级榜单');

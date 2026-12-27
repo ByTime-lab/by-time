@@ -28,7 +28,7 @@ try{
     await send('Page.navigate',{url:url+'/#profile'});
     await wait(()=>js('!!document.querySelector(".tp-goal-catalog [data-planner-goal=movement-specialty]")'),'未找到专项目标');
     await api('model','PUT',{baseUrl:`http://127.0.0.1:${model.address().port}/v1`,model:'planner-fixture'});
-    await api('profile','PUT',{trainingDays:3});
+    await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,trainingDays:3});
     assert.equal(await js('document.querySelectorAll(".tp-goal-catalog [data-planner-goal]").length'),24);
     await click('[data-planner-goal=movement-specialty]');
     await fill('dialog [data-tp-setting=specialtyExerciseId]','27');

@@ -237,7 +237,7 @@
     }
 
     async function save(next){
-      state=await send(ctx,'training-planner'+today,'PUT',next);
+      state=await send(ctx,'training-planner'+today,'PUT',{...next,profileRevision:state.profileRevision});
       cancelPreview();
       preview=null;
       pending=structuredClone(state.settings);
@@ -306,7 +306,7 @@
         const rows=active==='model'?ai.workouts:state.draft.workouts;
         const workouts=[...host.querySelectorAll('[data-tp-workout]:checked')].map(box=>rows[Number(box.dataset.tpWorkout)]);
         if(!workouts.length)return;
-        const result=await send(ctx,'plan/apply','POST',{confirm:true,...ctx.workoutGuard,workouts:workouts.map(({expectedSets,...plan})=>plan)});
+        const result=await send(ctx,'plan/apply','POST',{confirm:true,...ctx.workoutGuard,planRevision:state.planRevision,workouts:workouts.map(({expectedSets,...plan})=>plan)});
         modal.finish();
         window.ByTimeTraining?.selectDate(ctx,workouts[0].date);
         ctx.navigate('training');

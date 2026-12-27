@@ -29,6 +29,44 @@ END;
 """
 
 
+# Persist no medical, nutrition or profile values in the version index.
+# Even an edit followed by a restore must invalidate a stale open form.
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS personal_revisions(
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL, recovery TEXT NOT NULL
+);
+INSERT INTO personal_revisions SELECT id,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM users
+ WHERE NOT EXISTS (SELECT 1 FROM personal_revisions WHERE user_id=users.id);
+"""
+for _table in ("user_profiles", "diary_personal_fields", "energy_targets",
+               "meal_macro_targets", "meal_macro_confirmations", "diary_macro_changes",
+               "diary_target_coverage", "diary_target_modes", "body_metrics"):
+    _field = "recovery" if _table == "body_metrics" else "profile"
+    for _event in ("INSERT", "UPDATE", "DELETE"):
+        _ref = "OLD" if _event == "DELETE" else "NEW"
+        _when = "WHEN OLD.data IS NOT NEW.data" if _event == "UPDATE" and _table in ("body_metrics","user_profiles") else ""
+        SCHEMA += f"""
+CREATE TRIGGER IF NOT EXISTS personal_rev_{_table}_{_event} AFTER {_event} ON {_table}
+{_when}
+BEGIN
+    INSERT INTO personal_revisions VALUES({_ref}.user_id,lower(hex(randomblob(16))),lower(hex(randomblob(16))))
+    ON CONFLICT(user_id) DO UPDATE SET {_field}=excluded.{_field};
+END;
+"""
+
+
+def profile_revision(db, uid, *, planning=False):
+    """Bind the form to this local day and grant. No personal fields leave the database."""
+    from datetime import date
+    from .diary_sync import digest
+    row = db.execute("SELECT profile,recovery FROM personal_revisions WHERE user_id=?", (uid,)).fetchone()
+    if not row:
+        raise ValueError("个人档案缺少版本信息，请重新打开。")
+    return digest([uid, date.today().isoformat(), journal_version(db, uid),
+                   row[0], row[1] if planning else None])
+
+
 def stamp(db, uid):
     row = db.execute("SELECT version FROM diary_grant_stamps WHERE user_id=?", (uid,)).fetchone()
     return row[0] if row else None

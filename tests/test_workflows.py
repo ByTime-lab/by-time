@@ -85,7 +85,7 @@ class LocalApp(unittest.TestCase):
     def test_goals_and_profile_survive_restart(self):
         profile = {'name':'回归测试','age':32,'sex':'男','height':176,'weight':79,
                    'targetWeight':75,'goals':['提升力量','减脂'],'energyTarget':2300}
-        self.call('PUT', '/api/profile', profile)
+        self.call('PUT', '/api/profile', dict(profile,profileRevision=self.call('GET','/api/state')['profileRevision']))
         self.stop()
         self.start()
         saved = self.call('GET', '/api/state')['profile']

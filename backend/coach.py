@@ -1,5 +1,8 @@
 """只读、可解释的生活方式提示；不调用外部模型，不改变训练或营养目标。"""
 from datetime import date, timedelta
+from math import fsum
+
+from .workout_summary import load_totals, performed
 
 
 def evaluate(profile,summary,metrics,workouts,selected):
@@ -23,7 +26,7 @@ def evaluate(profile,summary,metrics,workouts,selected):
     if summary.get("nutritionIncomplete"):
         nutrition=("营养标签里还有缺项，已记录的热量会保留。" if summary.get("missingMacros") else
                    "有些菜品只记录了名称。补充食材分量后，可以估算全天摄入。")
-    elif summary["kcal"]:
+    elif summary.get("mealCount", summary["kcal"]):
         nutrition=f"已记入 {summary['kcal']:,.0f} 千卡、蛋白质 {summary['protein']:.0f} 克。先确认分量及烹调油是否完整。"
     else:
         nutrition="今天还没有餐食记录。可以先记录一餐，再核对食物分量。"
@@ -72,7 +75,12 @@ def weekly(state):
     from . import nutrition_totals
     complete=all_days.intersection(state.get("completedMealDays", []))
     complete.difference_update(m["date"] for m in meals if not nutrition_totals.complete(m, "kcal"))
-    kcal=sum(m["totals"]["kcal"] for m in meals if m["date"] in complete)
+    kcal=fsum(nutrition_totals.meal_values(m)["kcal"] for m in meals if m["date"] in complete)
+    actual=[w for w in workouts if performed(w)]
     return dict(start=first,end=last,foodDays=len(all_days),validDays=len(complete),averageKcal=round(kcal/len(complete)) if complete else None,
-                planned=len(workouts),done=sum(w["done"] for w in workouts),volume=round(sum(w["volume"] for w in workouts),1),
+                planned=len(workouts),done=sum(w["done"] for w in workouts), **load_totals(workouts),
+                plannedSets=sum(w["sets"] for w in workouts if not w.get("failed")),
+                completedSets=sum(performed(w) for w in actual),
+                formalSets=sum(performed(w) for w in actual if w.get("phase","work")=="work"),
+                trainingDays=len({w["date"] for w in actual}),
                 metricDays=len(metrics),message="只统计已记完且能量完整的日期。")

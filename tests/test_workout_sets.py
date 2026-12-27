@@ -116,13 +116,19 @@ class WorkoutSetTests(TestCase):
         previous = self.preview(self.yesterday)
         self.store_rows(self.payload(previous, [row(w) for w in (20, 60, 100, 100, 90)]))
         future = (date.today() + timedelta(days=1)).isoformat()
-        self.legacy(date=future, done=False, weight=120)
+        planned = self.legacy(date=future, done=False, weight=120)
         proposal = self.preview()
         self.assertEqual(proposal["source"], "history")
         self.assertEqual(proposal["sourceDate"], self.yesterday)
         self.assertEqual([w["weight"] for w in proposal["rows"]], [20, 60, 100, 100, 90])
         self.assertTrue(all("id" not in w for w in proposal["rows"]))
-        self.legacy(date=future, done=True, weight=150)
+        with self.assertRaisesRegex(ValueError, "未来"):
+            self.legacy(date=future, done=True, weight=150)
+        # Simulate an invalid record left by an older client. The current
+        # writer must refuse it and the history reader must still ignore it.
+        with self.db:
+            self.db.execute("""UPDATE workouts SET data=json_set(data,'$.done',json('true'),
+                '$.completedSets',3,'$.weight',150) WHERE id=? AND user_id=2""", (planned,))
         later_plan = (date.today() + timedelta(days=2)).isoformat()
         self.assertEqual(self.preview(day=later_plan, kind="plan")["sourceDate"], self.yesterday)
 

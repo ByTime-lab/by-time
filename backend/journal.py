@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from hashlib import sha256
 
-from .workout_summary import comparison, movements, performed
+from .workout_summary import comparison, load_totals, movements, performed
 from . import diary_targets
 
 TABLES = """
@@ -46,15 +46,20 @@ def energy_days(db,uid,meals,end,days):
             status = "unknown"
         else:
             status = "below" if value < low else "above" if value > high else "within"
+        # A partial subtotal is useful but is not an exact allowance.
+        known_gap = nutrition_totals.balance(targets, data["known"])
+        remaining = {key: gap if data["completeByNutrient"][key] else None for key, gap in known_gap.items()}
         result.append(dict(date=d, kcal=round(value) if value is not None else None,
                            target=t, targets=targets, targetMode=mode, low=low, high=high,
-                           remaining=nutrition_totals.balance(targets, data["known"]),
+                           remaining=remaining, knownRemaining=known_gap,
                            status=status, completed=d in complete, revision=meal_changes.day_revision(db, uid, d),
                            nutritionComplete=all(data["completeByNutrient"].values()), **data))
     return result
 
 
 def review(state):
+    from .store import EX_MAP
+
     day = state["selectedDate"]
     today = defaultdict(list)
     previous = defaultdict(list)
@@ -66,7 +71,7 @@ def review(state):
     recorded = [w for group in today.values() for w in group if performed(w)]
     actions = movements(recorded)
     sets = sum(m["sets"] for m in actions)
-    volume = round(sum(m["volume"] for m in actions), 1)
+    load = load_totals(recorded)
     done = sum(all(performed(w) == w["sets"] for w in group) for group in today.values())
     title = f"{len(actions)} 个动作 · {sets} 组" if actions else "当天还没有完成的训练"
     items = []
@@ -76,9 +81,14 @@ def review(state):
         items.append("已记录不适。请暂停引起不适的动作，持续或明显的疼痛应咨询专业人员。")
     elif tired:
         items.append("本次疲劳较高，下次训练前留意恢复情况。")
-    lines = [f"{day} · {title} · 负重训练量 {volume:g} 公斤"]
-    if discomfort or tired:
-        lines.append("本次记录了不适或较高疲劳，未附个人备注内容。")
+    headline = [day, title]
+    if load["knownVolume"] is not None:
+        label = "已知负重训练量" if load["unknownSets"] else "负重训练量"
+        headline.append(f"{label} {load['knownVolume']:g} 公斤")
+    if load["unknownSets"]:
+        headline.append(f"{load['unknownSets']} 组负重未填")
+    lines = [" · ".join(headline)]
+    custom_count = 0
     for m in actions:
         eid = m["exerciseId"]
         m["planned"] = sum(w["sets"] for w in today[eid])
@@ -91,10 +101,17 @@ def review(state):
         m["text"] = m["detail"]
         if m["change"]:
             m["text"] += "　" + m["change"]["text"]
-        lines.append(m["name"] + "　" + m["text"])
+        # Never forward a stored label, custom name, notes or discomfort details.
+        # Each preview uses its own anonymous order, independent of database IDs.
+        if eid in EX_MAP:
+            label = EX_MAP[eid]["name"]
+        else:
+            custom_count += 1
+            label = f"自定义动作 {custom_count}"
+        lines.append(label + "　" + m["text"])
     out = "\n".join(lines)
     return dict(date=day, total=len(today), done=done, logged=len(actions), sets=sets,
-                volume=volume, title=title, items=items, comparisons=actions,
+                **load, title=title, items=items, comparisons=actions,
                 warmup=sum(m["warmup"] for m in actions), work=sum(m["work"] for m in actions),
                 mobility=sum(m["mobility"] for m in actions), outboundSummary=out,
                 previewToken=sha256(out.encode()).hexdigest())

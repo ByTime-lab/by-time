@@ -19,7 +19,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   const state=await api('state');
   const today=state.today;
   const rice=state.foods.find(food=>food.name==='米饭');
-  await api('profile','PUT',{proteinTarget:160,carbsTarget:260,fatTarget:70});
+  await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,proteinTarget:160,carbsTarget:260,fatTarget:70});
   await api('meals','POST',{date:today,name:'午餐',dishes:[
     {name:'米饭',amountSource:'weighed',items:[{foodId:rice.id,grams:120}]},
     {name:'自制汤',items:[]}
@@ -56,7 +56,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await click('dialog[open] [data-close]');
 
   const squat=state.exercises.find(exercise=>exercise.name==='杠铃深蹲');
-  await api('profile','PUT',{goal:'提升力量',equipment:'杠铃、哑铃',trainingDays:3});
+  await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,goal:'提升力量',equipment:'杠铃、哑铃',trainingDays:3});
   const earlier=new Date(Date.parse(today+'T00:00:00Z')-2*86400000).toISOString().slice(0,10);
   await api('metrics','POST',{date:earlier,sleep:7.5});
   await api('metrics','POST',{date:today,sleep:5,sleepQuality:4,fatigue:8});

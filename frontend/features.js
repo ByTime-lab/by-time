@@ -110,12 +110,12 @@
   function training(ctx){
     const s=ctx.state, list=[...s.workouts].sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.id-b.id);
     const today=list.filter(x=>x.date===s.today),other=list.filter(x=>x.date!==s.today);const timed=today.filter(w=>w.done&&w.minutes!=null);
-    const workRow=a=>rows(a,w=>w.name,w=>dateText(w.date)+" · "+fmt(w.sets)+"组 × "+fmt(w.reps)+"次 · "+fmt(w.weight,1)+"公斤",w=>w.done?"已完成":"待完成",w=>'<div class="fx-row-tools">'+iconButton(w.done?"撤销完成":"标记完成","toggle-workout",w.id,w.done?"clock":"check")+iconButton("编辑训练","edit-workout",w.id,"edit")+iconButton("删除训练","delete-workout",w.id,"trash")+'</div>');
+    const workRow=a=>rows(a,w=>w.name,w=>dateText(w.date)+" · "+fmt(w.sets)+"组 × "+fmt(w.reps)+"次 · "+(w.weightUnknown?"未填负重":fmt(w.weight,2)+" 公斤"),w=>w.done?"已完成":"待完成",w=>'<div class="fx-row-tools">'+iconButton(w.done?"撤销完成":"标记完成","toggle-workout",w.id,w.done?"clock":"check")+iconButton("编辑训练","edit-workout",w.id,"edit")+iconButton("删除训练","delete-workout",w.id,"trash")+'</div>');
     return header("训练管理","训练计划","安排每一组训练，记录完成情况和表现。",button("添加训练","training","primary","plus"))
-    +'<div class="fx-stats">'+stat("今日完成",fmt(today.filter(w=>w.done).length)+"／"+fmt(today.length),"项","check")+stat("今日训练量",fmt(today.filter(w=>w.done).reduce((a,w)=>a+Number(w.volume||0),0)),"公斤","training")+stat("已完成时长",(timed.length?fmt(timed.reduce((a,w)=>a+Number(w.minutes),0)):"—"),"分钟","clock")+'</div>'
+    +'<div class="fx-stats">'+stat("今日完成",fmt(today.filter(w=>w.done).length)+"／"+fmt(today.length),"项","check")+stat(s.summary.unknownSets?"已知训练量":"今日训练量",s.summary.knownVolume==null?"—":fmt(s.summary.knownVolume,2),s.summary.knownVolume==null?"":"公斤","training")+stat("已完成时长",(timed.length?fmt(timed.reduce((a,w)=>a+Number(w.minutes),0)):"—"),"分钟","clock")+'</div>'
     +section("今日安排","训练清单",today.length?workRow(today):empty("今日还没有训练安排","添加一个动作，完成后即可打卡。","training"))
     +section("其他日期","训练日历",other.length?workRow(other):empty("暂无其他日期的安排","添加训练时可以调整日期。","clock"))
-    +section("训练表现","完成记录",list.some(w=>w.done)?rows(list.filter(w=>w.done),w=>w.name,w=>dateText(w.date)+" · 总训练量 "+fmt(w.volume)+"公斤",w=>w.e1rm?"估计最大重量 "+fmt(w.e1rm,1)+"公斤":"暂无重量估计",()=> "")+'<p class="fx-note fx-after">单次最大重量根据已完成的负重和次数估算，仅显示每组一至十次的记录。</p>':empty("暂无已完成训练","完成负重训练后可查看力量估计。","trend"));
+    +section("训练表现","完成记录",list.some(w=>w.done)?rows(list.filter(w=>w.done),w=>w.name,w=>dateText(w.date)+" · "+(w.weightUnknown?"未填负重":w.phase==="warmup"?"热身":w.measure&&w.measure!=="reps"?"按时间或距离记录":"负重训练量 "+fmt(w.volume,2)+" 公斤"),w=>w.e1rm?"估计最大重量 "+fmt(w.e1rm,1)+"公斤":"暂无重量估计",()=> "")+'<p class="fx-note fx-after">单次最大重量根据已完成的负重和次数估算，仅显示每组一至十次的记录。</p>':empty("暂无已完成训练","完成负重训练后可查看力量估计。","trend"));
   }
   const BODY_ROWS=6;
   const readingDate=d=>d.slice(0,4)+"年"+dateText(d);
@@ -1014,7 +1014,7 @@
         if(v[k])price[k]=Number(v[k]);delete b[k];
       }
       b.canteenPrice=Object.keys(price).length?price:null;
-      for(const k of numeric){if(v[k]!=="")b[k]=Number(v[k]);else b[k]=null}await api(ctx,"profile","PUT",b)});
+      for(const k of numeric){if(v[k]!=="")b[k]=Number(v[k]);else b[k]=null}await api(ctx,"profile","PUT",{...b,profileRevision:ctx.state.profileRevision})});
   }
   function coachDialog(ctx){
     const c=ctx.state.coach;
@@ -1025,7 +1025,7 @@
   async function weeklyDialog(ctx){
     const m=layer("近七天周报","训练与营养回顾",'<p class="fx-note" role="status">正在汇总当前档案…</p>');
     try{const w=await api(ctx,"weekly");if(!m.dialog.isConnected)return;
-      const facts=[["饮食记录",fmt(w.foodDays)+" 天"],["日均能量 · "+fmt(w.validDays)+" 天",w.averageKcal==null?"暂无记完的日期":fmt(w.averageKcal)+" 千卡"],["训练完成",fmt(w.done)+" ／ "+fmt(w.planned)+" 项"],["累计训练量",fmt(w.volume,1)+" 公斤"],["身体记录",fmt(w.metricDays)+" 天"]];
+      const facts=[["饮食记录",fmt(w.foodDays)+" 天"],["日均能量 · "+fmt(w.validDays)+" 天",w.averageKcal==null?"暂无记完的日期":fmt(w.averageKcal)+" 千卡"],["完成组数",fmt(w.completedSets)+" ／ "+fmt(w.plannedSets)+" 组"],["训练天数",fmt(w.trainingDays)+" 天"],[w.unknownSets?"已知训练量":"累计训练量",(w.knownVolume==null?"—":fmt(w.knownVolume,2)+" 公斤")+(w.unknownSets?" · "+w.unknownSets+" 组未填负重":"")],["身体记录",fmt(w.metricDays)+" 天"]];
       m.body.innerHTML='<p class="fx-copy">'+esc(dateText(w.start))+' 至 '+esc(dateText(w.end))+'</p><div class="fx-facts">'+facts.map(([k,v])=>'<div><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join("")+'</div><p class="fx-note">'+esc(w.message)+'</p>';
     }catch(e){m.body.textContent="无法读取本周报告。";m.error(e.message)}
   }

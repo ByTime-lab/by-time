@@ -94,7 +94,7 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
   await click('[data-n-confirm=true]');await wait(()=>exists('[data-n-status=above]'),'重新确认后应按实际目标分类');
   await click('.nut-details [data-fx=meal]');assert.equal(await js('document.querySelector("dialog input[name=date]").value'),ageDate(1),'从历史日添加餐食默认选择该日');await close();
   await click('[data-n-shift="-1"]');await click('[data-n-today]');await wait(()=>js('document.querySelector("[data-n-day][aria-pressed=true]").dataset.nDay==='+JSON.stringify(date)),'回到今天');
-  await api('profile','PUT',{energyTarget:beforeTarget===2300?2400:2300});
+  await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,energyTarget:beforeTarget===2300?2400:2300});
   assert.equal((await api('energy?date='+ageDate(1)+'&days=1')).items[0].target,history.items[0].target,'新目标不追溯改写昨日历史');
   await view(320,720);await language('窄屏饮食日历');
   console.log('通过 双模式、首页快捷入口、七项目标排序、扩充动作库、练后复盘、服务设置、饮食日历、三色与未记完状态、历史目标');

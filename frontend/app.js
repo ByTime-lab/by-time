@@ -41,7 +41,7 @@
     if(currentView()===view){navigate('home');return}
     switching=true;
     const buttons=[...document.querySelectorAll('[data-view-mode]')];buttons.forEach(b=>b.disabled=true);
-    try{await api('profile',{method:'PUT',body:JSON.stringify({viewMode:view})});await refresh();navigate('home');window.scrollTo(0,0)}
+    try{await api('profile',{method:'PUT',body:JSON.stringify({viewMode:view,profileRevision:state.profileRevision})});await refresh();navigate('home');window.scrollTo(0,0)}
     catch(e){toast(e.message)}finally{switching=false;buttons.forEach(b=>b.disabled=false)}
   }
   let changingProfile=false,profileGeneration=0;

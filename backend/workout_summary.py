@@ -1,6 +1,7 @@
 """只读训练摘要。动作按编号归并，计量只取已完成部分，不推断目标或强度。"""
 from collections import defaultdict
 from itertools import groupby
+from math import fsum
 
 
 def performed(row):
@@ -9,13 +10,49 @@ def performed(row):
     return row.get("completedSets", row["sets"] if row.get("done") else 0)
 
 
+def load_totals(rows):
+    """A recorded zero is measurable. A missing load is neither zero nor a completed subtotal."""
+    measured = []
+    unknown = 0
+    for row in rows:
+        count = performed(row)
+        if not count or row.get("phase", "work") != "work" or row.get("measure", "reps") != "reps":
+            continue
+        if row.get("weightUnknown") or row.get("weight") is None or row.get("volume") is None:
+            unknown += count
+        else:
+            measured.append(row["volume"])
+    known = round(fsum(measured), 2) if measured else None
+    return dict(volume=None if unknown else known, knownVolume=known, unknownSets=unknown)
+
+
+def calendar_totals(state):
+    """One pass over the ledger. Calendar drill-down must agree with review and exports."""
+    from . import nutrition_totals
+    days, months, meals = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in state["workouts"]:
+        if performed(row):
+            days[row["date"]].append(row)
+            months[row["date"][:7]].append(row)
+    for row in state["meals"]:
+        meals[row["date"]].append(row)
+    intake = {}
+    for day, rows in meals.items():
+        data = nutrition_totals.summarize(rows)
+        intake[day] = dict(kcal=data["known"]["kcal"], complete=data["completeByNutrient"]["kcal"],
+                           estimated=data["estimated"], count=data["mealCount"])
+    return dict(days={day:load_totals(rows) for day, rows in days.items()},
+                months={month:load_totals(rows) for month, rows in months.items()}, intake=intake)
+
+
 def _phase(w):
     phase = w.get("phase", "work")
     return (w.get("setRole") or phase) if phase == "work" else phase
 
 
 def _dose(w):
-    return (_phase(w), w.get("measure", "reps"), w.get("weight") or 0, w.get("reps"),
+    weight = None if w.get("weightUnknown") else w.get("weight")
+    return (_phase(w), w.get("measure", "reps"), weight, w.get("reps"),
             w.get("durationSeconds"), w.get("distanceMeters"), bool(w.get("perSide")), w.get("minutes"))
 
 
@@ -40,9 +77,12 @@ def _runs(rows):
             detail += " × " + " · ".join(parts)
         if minutes and not seconds:
             detail += f" · {minutes * len(blocks):g} 分钟"
-        if weight:
+        if weight is None and measure == "reps":
+            detail = "负重未填 · " + detail
+        elif weight:
             detail = f"{weight:g} 公斤 · " + detail
-        yield dict(phase=phase, sets=count, weight=weight, detail=detail, reps=reps if measure == 'reps' else None,
+        yield dict(phase=phase, sets=count, weight=weight, weightUnknown=weight is None and measure == "reps",
+                   detail=detail, reps=reps if measure == 'reps' else None,
                    seconds=seconds or (round(minutes*60, 2) if minutes and count==len(blocks) else None),
                    meters=meters, perSide=side)
 
@@ -59,9 +99,15 @@ def _description(runs):
         if len(blocks) == 1:
             value = blocks[0]["detail"]
         else:
-            low, high = min(b["weight"] for b in blocks), max(b["weight"] for b in blocks)
-            load = f"{low:g}–{high:g}" if low != high else f"{high:g}"
-            value = f"{count} 组" + (f" · {load} 公斤" if high else "")
+            weights = [b["weight"] for b in blocks if b["weight"] is not None]
+            missing = sum(b["sets"] for b in blocks if b["weightUnknown"])
+            value = f"{count} 组"
+            if weights and (max(weights) or missing):
+                low, high = min(weights), max(weights)
+                load = f"{low:g}–{high:g}" if low != high else f"{high:g}"
+                value += f" · {load} 公斤"
+            if missing:
+                value += f" · {missing} 组负重未填"
         parts.append(prefix + value)
     return "　".join(parts)
 
@@ -78,9 +124,18 @@ def _metrics(rows):
     distance = sum((w.get("distanceMeters") or 0) * performed(w) * sides(w) for w in same)
     reps = sum(w["reps"] * performed(w) * sides(w) for w in same if w.get("measure", "reps") == "reps")
     efforts = [w.get("effortMax") or w["effort"] for w in same if w.get("effort") is not None]
-    return dict(phase=phase, peak=max(w.get("weight") or 0 for w in same),
+    load = load_totals(same)
+    known_peak = max((w["weight"] for w in same if not w.get("weightUnknown") and w.get("weight") is not None),
+                     default=None)
+    per_side = {bool(w.get("perSide")) for w in same}
+    measures = {w.get("measure", "reps") for w in same}
+    comparable = len(per_side) == len(measures) == 1
+    return dict(phase=phase, peak=known_peak if comparable and not load["unknownSets"] else None,
+                knownPeak=known_peak if comparable else None,
+                perSide=next(iter(per_side)) if len(per_side) == 1 else None,
+                measure=next(iter(measures)) if len(measures) == 1 else None,
                 effort=max(efforts, default=None), seconds=round(timed, 2), meters=round(distance, 2),
-                reps=reps, volume=round(sum(w.get("volume") or 0 for w in same) if phase == "work" else 0, 2))
+                reps=reps, **load)
 
 
 def movements(rows):
@@ -102,6 +157,10 @@ def movements(rows):
 
 def comparison(current, prior, prior_date):
     """Values from one comparable previous day. Missing or changed units get no delta."""
+    if current.get("unknownSets") or prior.get("unknownSets"):
+        return None
+    if any(current.get(key) is None or current[key] != prior.get(key) for key in ("perSide", "measure")):
+        return None
     for field, label, unit in (("volume", "负重训练量", "公斤"), ("meters", "距离", "米"),
                                ("seconds", "时长", "秒"), ("reps", "次数", "次"), ("sets", "组数", "组")):
         a, b = current[field], prior[field]

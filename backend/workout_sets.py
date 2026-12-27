@@ -316,7 +316,7 @@ def _resolve_weight(row, original, exercise):
 
 def save(store, db, uid, data):
     """Caller owns an immediate transaction and commits all changes at once."""
-    from .store import day, prepare_workout
+    from .store import can_move_workout, day, prepare_workout
 
     keys = {"date", "exerciseId", "editId", "kind", "revision", "rows", "requestId", "videoSource"}
     if not isinstance(data, dict) or set(data) - keys:
@@ -343,6 +343,10 @@ def save(store, db, uid, data):
     snapshot, editable = _snapshot(store, db, uid, selected, exercise_id, kind, edit_id)
     if revision != snapshot["revision"]:
         raise StaleWorkout("训练记录已经更新，请重新打开后再保存。")
+    # Removing the original sets and adding new ones is also a move. It
+    # produces no UPDATE on the old rows, so check the whole source group.
+    if any(not can_move_workout(db, uid, w["date"], selected, w["id"]) for w in editable):
+        raise StaleWorkout("训练已关联日记或正在同步，暂不能跨日移动。")
     rows = data.get("rows")
     catalog = store.exercise_map(db, uid)
     old_by_id = {w["id"]: w for w in editable}

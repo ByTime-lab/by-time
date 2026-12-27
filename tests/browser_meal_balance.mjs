@@ -29,7 +29,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
     await waitReady();
   };
   const rice=(grams,date=today)=>({date,name:'午餐',dishes:[{name:'米饭',portionGrams:grams,items:[{foodId:1,grams}],amountSource:'weighed'}]});
-  await call('profile','PUT',{energyTarget:2120,proteinTarget:115,carbsTarget:225,fatTarget:60});
+  await call('profile','PUT',{profileRevision:(await call('state')).profileRevision,energyTarget:2120,proteinTarget:115,carbsTarget:225,fatTarget:60});
   await call('meals','POST',rice(110));
   await call('meals','POST',{date:day(1),name:'加餐',dishes:[{name:'无糖饮料',items:[]}],
     labelSource:'标签',labelValues:{kcal:0,fat:0}});

@@ -165,6 +165,24 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await shown('.at-detail','74.7 公斤');assert.equal(await selected(),date(-1));
   await op('diary');await wait(()=>js("location.hash==='#training'"),'跳至训练日记');
   await see(`[data-bt-day="${date(-1)}"][aria-pressed=true]`);
+  // Calendar, daily review and the activity view share measured vs missing loads.
+  const loadBar=day=>`[data-bt-plot="volume"] [data-bt-chart-day="${day}"]`;
+  if(date(-1).slice(0,7)!==date(-3).slice(0,7))await click('[data-bt-month-shift="-1"]');
+  await see(loadBar(date(-3))+' .is-unknown');
+  await click(loadBar(date(-3)));
+  await shown('.bt-selected-day .bt-numbers','2 组未填负重');
+  assert.doesNotMatch(await inner('.bt-selected-day .bt-numbers'),/0\s*公斤/);
+  assert.equal(await js("document.activeElement?.classList.contains('bt-selected-day')"),true);
+  await click('.bt-selected-day [data-bt=review]');
+  await shown('dialog .bt-review-stats','2 组未填负重');
+  await js("document.querySelector('dialog[open]').close()");
+  if(date(-3).slice(0,7)!==date(-2).slice(0,7))await click('[data-bt-month-shift="1"]');
+  await see(loadBar(date(-2))+' .is-zero');
+  await click(loadBar(date(-2)));
+  assert.match(await inner('.bt-selected-day .bt-numbers'),/0\s*公斤/);
+  assert.doesNotMatch(await inner('.bt-selected-day .bt-numbers'),/未填负重/);
+  if(date(-2).slice(0,7)!==date(-1).slice(0,7))await click('[data-bt-month-shift="1"]');
+  await click('[data-bt-day="'+date(-1)+'"]');
   await js("location.hash='#insights'");await stable();
   assert.equal(await selected(),date(-1));
   // Another window modifies a measurement after the card was rendered.
