@@ -78,6 +78,22 @@ def _versioned_digest(db, uid, parts):
     return digest(parts)
 
 
+def day_revisions(db, uid, dates):
+    """Read one contiguous chart window with the same wire tokens as a single-day edit."""
+    if not dates:
+        return {}
+    bounds = (uid, min(dates), max(dates))
+    epochs = dict(db.execute("SELECT date,revision FROM meal_day_revisions WHERE user_id=? AND date BETWEEN ? AND ?",
+                             bounds))
+    rows = {}
+    for day, version in db.execute("""SELECT date,revision FROM meals JOIN meal_revisions ON meal_id=id
+            WHERE user_id=? AND date BETWEEN ? AND ? ORDER BY date,id""", bounds):
+        rows.setdefault(day, []).append(version)
+    stamp = diary_guard.stamp(db, uid)
+    return {day: digest([uid, day, epochs.get(day), rows.get(day, [])] + ([stamp] if stamp else []))
+            for day in dates}
+
+
 def day_revision(db, uid, day):
     epoch = db.execute("SELECT revision FROM meal_day_revisions WHERE user_id=? AND date=?", (uid, day)).fetchone()
     rows = db.execute("""SELECT revision FROM meals JOIN meal_revisions ON meal_id=id

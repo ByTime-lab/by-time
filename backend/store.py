@@ -558,6 +558,8 @@ class Store:
                 if r["dish_id"] is not None:
                     dish_items.setdefault(r["dish_id"],[]).append(item)
             dishes_by_meal={}
+            # Read-local only. Never retain food preferences or ingredients between profiles.
+            allergen_cache = {}
             for r in db.execute("SELECT d.* FROM meal_dishes d INNER JOIN (SELECT id FROM meals"+where+") m ON m.id=d.meal_id ORDER BY d.id",params):
                 dish=dish_items.get(r["id"],[])
                 portion = r["portion_grams"]
@@ -571,9 +573,18 @@ class Store:
                 ingredients = ingredient_weights(parts, portion) if parts is not None else None
                 reference = dish[0]["foodId"] if len(dish)==1 and dish[0]["foodId"] in DISH_REFERENCES else None
                 photos = r["amount_source"] == "photo"
-                allergy = DISH_REFERENCES[reference]["allergen_info"] if reference is not None else classify_allergens(
-                    r["name"], ingredients if ingredients is not None else dish, recipe_reference=photos,
-                )
+                if reference is not None:
+                    allergy = DISH_REFERENCES[reference]["allergen_info"]
+                elif ingredients is not None:
+                    allergy = classify_allergens(r["name"], ingredients, recipe_reference=photos)
+                else:
+                    key = (r["name"], tuple(item["name"] for item in dish), photos)
+                    allergy = allergen_cache.get(key)
+                    if allergy is None:
+                        allergy = classify_allergens(r["name"], dish, recipe_reference=photos)
+                        if len(allergen_cache) < 256:
+                            allergen_cache[key] = allergy
+                allergy = {**allergy, "contains": list(allergy["contains"]), "possible": list(allergy["possible"])}
                 dishes_by_meal.setdefault(r["meal_id"],[]).append(dict(
                     name=r["name"], portionGrams=portion, items=dish, ingredients=ingredients,
                     totalsKnown=known, totals=meal_totals(dish,FOOD_MAP) if dish else None, amountSource=r["amount_source"],
@@ -590,7 +601,8 @@ class Store:
                 names=[d["name"] for d in dishes]
                 if not dishes and r["name"] not in GENERIC_MEAL_NAMES:
                     names=[r["name"]]
-                totals=meal_totals(items,FOOD_MAP)
+                totals = (dict(dishes[0]["totals"]) if items and len(dishes) == 1 and dishes[0]["items"] == items
+                          else meal_totals(items, FOOD_MAP))
                 known=bool(items) and all(d["totalsKnown"] for d in dishes)
                 extra={}
                 if r["id"] in labels:

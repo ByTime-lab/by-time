@@ -20,21 +20,48 @@ def history(db,uid):
     return [dict(date=d,energyTarget=k,source=s) for d,k,s in db.execute("SELECT date,kcal,source FROM energy_targets WHERE user_id=? ORDER BY date",(uid,))]
 
 
+def target_changes(db, uid, start, end):
+    """Re-evaluate the canonical day rules only at effective-date boundaries.
+
+    A coverage row for each sync day does not imply a new target each day.
+    A legacy confirmation or edit affects only its matching full macro row.
+    """
+    if start == end:
+        return {start}
+    dates = db.execute("""
+        SELECT date FROM energy_targets WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT date FROM meal_macro_targets WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT date FROM diary_target_modes WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT date FROM diary_macro_changes WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT min(date) FROM diary_target_coverage WHERE user_id=:uid
+    """, dict(uid=uid, start=start, end=end))
+    return {start, *(day for day, in dates if day)}
+
+
 def energy_days(db,uid,meals,end,days):
     from . import next_meal, nutrition_totals, meal_changes
+    last = date.fromisoformat(end)
+    dates = [(last - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+    if not dates:
+        return []
     grouped = defaultdict(list)
     for meal in meals:
-        grouped[meal["date"]].append(meal)
-    complete = {r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=?", (uid,))}
-    last = date.fromisoformat(end)
+        if dates[0] <= meal["date"] <= dates[-1]:
+            grouped[meal["date"]].append(meal)
+    complete = {r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=? AND date BETWEEN ? AND ?",
+                                         (uid, dates[0], dates[-1]))}
+    changes = target_changes(db, uid, dates[0], dates[-1])
+    revisions = (meal_changes.day_revisions(db, uid, dates) if len(dates) > 1 else
+                 {dates[0]: meal_changes.day_revision(db, uid, dates[0])})
     result = []
-    for i in reversed(range(days)):
-        d = (last - timedelta(days=i)).isoformat()
+    for d in dates:
         data = nutrition_totals.summarize(grouped[d])
-        # An automatic recommendation is not a saved historical target.
-        mode = diary_targets.mode_on(db, uid, d)
-        targets = (dict.fromkeys(nutrition_totals.KEYS) if mode == "自动"
-                   else next_meal.dated_targets(db, uid, d))
+        if d in changes:
+            # An automatic recommendation is not a saved historical target.
+            mode = diary_targets.mode_on(db, uid, d)
+            current = (dict.fromkeys(nutrition_totals.KEYS) if mode == "自动"
+                       else next_meal.dated_targets(db, uid, d))
+        targets = current.copy()
         t = targets["kcal"]
         low, high = (round(t*.9), round(t*1.1)) if t is not None else (None, None)
         value = data["known"]["kcal"]
@@ -52,7 +79,7 @@ def energy_days(db,uid,meals,end,days):
         result.append(dict(date=d, kcal=round(value) if value is not None else None,
                            target=t, targets=targets, targetMode=mode, low=low, high=high,
                            remaining=remaining, knownRemaining=known_gap,
-                           status=status, completed=d in complete, revision=meal_changes.day_revision(db, uid, d),
+                           status=status, completed=d in complete, revision=revisions[d],
                            nutritionComplete=all(data["completeByNutrient"].values()), **data))
     return result
 
