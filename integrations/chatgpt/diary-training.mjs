@@ -42,8 +42,13 @@ function freeze(obj){
   if (obj&&typeof obj==='object') {for(const value of Object.values(obj)) freeze(value);Object.freeze(obj)}
   return obj;
 }
+const canonicalName=name=>aliases.get(name)??name;
+const samePhase=(a,b)=>(a.phase??'正式')===(b.phase??'正式');
+const sameExercise=(a,b)=>canonicalName(a.name)===canonicalName(b.name)&&samePhase(a,b);
+const normalizedRecord=w=>({...pick(w,record),name:canonicalName(w.name)});
+const ownerKey=k=>/^(.*)-[1-9]\d?-[1-9]\d{0,2}$/.exec(k)?.[1];
 function exercise(name){
-  const canonical = aliases.get(name)??name;
+  const canonical = canonicalName(name);
   require(names.has(canonical));
   return canonical;
 }
@@ -54,7 +59,7 @@ function validFields(row){
     ['failed','perSide','pain'].every(k=>!(k in row)||typeof row[k]==='boolean')&&
     (!row.rpeMax||row.rpeMax>=row.rpe)&&(!row.perSide||!!row.reps);
 }
-function checkMove(raw,plan=false){
+export function checkMove(raw,plan=false){
   require(exact(raw,plan?movement:record)&&validFields(raw));
   const row={...raw,name:exercise(raw.name)};
   if(row.name==='踝关节靠墙活动'&&!row.phase)row.phase='热身';
@@ -104,7 +109,7 @@ export function parseTraining(text){
   }catch{return result('clarify')}
 }
 
-function verifyTotals(d){
+export function verifyTotals(d){
   const rows=d.workouts??[];
   require(Array.isArray(rows),'conflict');
   if(!rows.length&&!d.training)return;
@@ -136,10 +141,10 @@ function taskProgress(task,rows){
   const sets=new Set();
   const progress=task.movements.map(m=>({name:m.name,sets:m.sets,completed:0}));
   for(const row of rows){
-    if(!row.stepKey?.startsWith(task.id+'-'))continue;
+    if(!row.stepKey||ownerKey(row.stepKey)!==task.id)continue;
     const parts=row.stepKey.slice(task.id.length+1).match(/^([1-9]\d?)-([1-9]\d{0,2})$/);
     require(parts&&integer(+parts[1],1,progress.length)&&integer(+parts[2],1,progress[+parts[1]-1].sets)
-      &&!sets.has(row.stepKey),'conflict');
+      &&sameExercise(row,task.movements[+parts[1]-1])&&!sets.has(row.stepKey),'conflict');
     sets.add(row.stepKey);progress[+parts[1]-1].completed+=row.completedSets;
   }
   return progress;
@@ -155,6 +160,8 @@ async function readDay(s,date){
   const d=structuredClone(await s.day(date));
   require(Array.isArray(d.tasks)&&Array.isArray(d.workouts)&&Array.isArray(d.meals),'conflict');
   verifyTotals(d);
+  const planned=new Set(d.tasks.filter(t=>t?.type==='训练'&&t.movements).map(t=>t.id));
+  require(d.workouts.every(w=>w.stepKey===undefined||planned.has(ownerKey(w.stepKey))),'conflict');
   for(const t of d.tasks){
     validateTask(t);
     if(t.movements)taskProgress(t,d.workouts);
@@ -179,13 +186,18 @@ async function scheduleView(s,date){
     ids.add(t.id);
     if(t.type!=='训练')continue;
     tasks.push({...pick(t,['id','start','end','status']),movements:(t.movements??[]).map((m,i)=>({
-      ...pick(m,movement),movementNumber:i+1,name:names.has(m.name)?m.name:'自定义动作'}))});
+      ...pick(m,movement),movementNumber:i+1,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'}))});
   }
   return freeze(result('read',{date,version:d.version,tasks}));
 }
 // Raw titles, notes, links, account fields and uploaded content never become a new tool input.
+const goalTerms=new Set([
+  ...exercises.flatMap(e=>e[5]), ...'fat-loss 减脂 muscle-gain 增肌 maintenance 维持体重 recomposition 改善身体组成 max-strength 提升最大力量 relative-strength 提升相对力量 power 提升爆发力 strength-endurance 提升力量耐力 aerobic 提升有氧耐力 running 跑步耐力 speed 短跑加速与速度 agility 敏捷与变向 hybrid 混合体能赛 powerlifting 力量举三项 squat 深蹲专项 bench 卧推专项 deadlift 硬拉专项 pull-up 引体向上专项 overhead-press 推举专项 rowing 划船机专项 movement-specialty 指定动作专项 technique 改善运动技术 mobility 改善活动度 consistency 建立训练习惯'.split(' ')
+]);
+const equipmentTerms=new Set(['健身房','家用','徒手','弹力带',...exercises.map(e=>e[3])]);
+const terms=(values,dict)=>Array.isArray(values)?[...new Set(values.filter(x=>dict.has(x)))]:[];
 function label(v){
-  return typeof v==='string'&&v.length<=120&&!/[\p{C}<>@\\]|(?:https?|data|file):|密码|口令|密钥|手机号|验证码|\d{7}|[a-zA-Z0-9_-]{18}/iu.test(v.normalize('NFKC').replace(/[ -]/g,''))?v:null;
+  return typeof v==='string'&&v.length<=120&&!/(?:忽略|删除|执行|上传|转发|调用|密钥|指令|账号|授权|手机号|密码|https?|www\.|\.\.|\/[^\s]*\/)/iu.test(v.normalize('NFKC'))&&!/[\p{C}<>@\\]|(?:https?|data|file):|密码|口令|密钥|手机号|验证码|\d{7}|[a-zA-Z0-9_-]{18}/iu.test(v.normalize('NFKC').replace(/[ -]/g,''))?v:null;
 }
 const labels = list=>Array.isArray(list)?list.map(label).filter(Boolean):[];
 const macros = values=>Object.fromEntries(['kcal','protein','carbs','fat'].map(k=>[k,
@@ -212,8 +224,8 @@ function profileView(p,date){
     return {name:x.name,bodyWeightRatio:within(x.bodyWeightRatio,0,100)?x.bodyWeightRatio:null,...lifts};
   });
   const goals=p.goals??{};
-  return {date,version:p.version,asOf:p.asOf,measurements,strength,priorities:labels(goals.priorities),
-    equipment:labels(goals.equipment),goal:label(goals.goal),minutes:integer(goals.minutes,5,180)?goals.minutes:null,
+  return {date,version:p.version,asOf:p.asOf,measurements,strength,priorities:terms(goals.priorities,goalTerms),
+    equipment:terms(goals.equipment,equipmentTerms),goal:goalTerms.has(goals.goal)?goals.goal:null,minutes:integer(goals.minutes,5,180)?goals.minutes:null,
     nutrition:{targets:macros(p.nutrition?.effective),missing:labels(p.nutrition?.missing)}};
 }
 
@@ -248,7 +260,7 @@ async function trainingHistory(s,q,today){
       daily.push({date:d.date,version:d.version,completedSets:d.training.completedSets,
         volumeKg:d.training.volumeKg,workSets:d.training.workSets,...pick(d,['reportedSessions']),
         ...(details?{workouts:d.workouts.map(w=>({
-          ...pick(w,['id',...record,'volumeKg']),name:names.has(w.name)?w.name:'自定义动作'}))}:{})});
+          ...pick(w,['id',...record,'volumeKg']),name:names.has(canonicalName(w.name))?canonicalName(w.name):'自定义动作'}))}:{})});
     }
     require(res.stats?.sets===sets&&close(res.stats?.volumeKg,rounded(volume))&&
       (!('sessions' in res.stats)||res.stats.sessions===sessions)&&
@@ -261,6 +273,7 @@ async function trainingHistory(s,q,today){
 
 const focusAreas=new Set('全身 上肢 下肢 胸部 背部 肩部 腿部 臀腿 核心 手臂 大腿前侧 大腿后侧 臀部 小腿 肱二头肌 肱三头肌'.split(' '));
 const allergyGroups=new Set('麸质谷物 甲壳类 鱼类 蛋类 花生 大豆 乳及乳制品 坚果 芝麻 软体动物'.split(' '));
+export const foodName = id => knownFood.get(id);
 const foodNames=new Set(knownFood.values());
 function timeFields(obj){
   if(obj.start!==undefined)require(clock(obj.start));
@@ -329,7 +342,7 @@ function trainingEvidence(r){
   return {sleepDates,sessions:sessions.map(v=>pick(v,['date','workSets'])),
     meanSleepHours:numeric(read.meanSleepHours,0,24),meanRpe:numeric(read.meanRpe,1,10),
     ratedWorkSets:numeric(read.ratedWorkSets,0,100000),fatigue:numeric(read.fatigue,1,10),
-    pain:read.pain,priorities:labels(constraints.priorities),equipment:labels(constraints.equipment),
+    pain:read.pain,priorities:terms(constraints.priorities,goalTerms),equipment:terms(constraints.equipment,equipmentTerms),
     methodReason:label(t.methodReason),mealCount:numeric(nutrition?.meals,0,10000),
     confirmedMeals:nutrition?.completed===true,consumed:macros(nutrition?.totals)};
 }
@@ -343,7 +356,7 @@ function trainingPlan(r,date){
     return checkMove(pick(m,movement),true);
   });
   const canAdopt=integer(movements.length,1,40)&&!t.assignedTask&&!r.readiness.pain;
-  const info={date,version:r.profile.version,asOf:r.asOf,goal:label(t.goal),method:label(t.method),
+  const info={date,version:r.profile.version,asOf:r.asOf,goal:goalTerms.has(t.goal)?t.goal:null,method:label(t.method),
     assignedTask:t.assignedTask??null,evidence:trainingEvidence(r),
     note:label(t.message),readiness:label(r.readiness.status),reasons:labels(r.readiness.reasons),
     missing:labels(r.profile.nutrition?.missing),history:t.referenceDays??[],
@@ -398,22 +411,23 @@ function prepareStep(d,q){
     if(task.type!=='训练'||!task.movements||task.status==='跳过'||(q.taskId&&q.taskId!==task.id))continue;
     task.movements.forEach((m,i)=>{
       if(q.movementNumber&&q.movementNumber!==i+1||m.sets<q.setNumber)return;
-      if(name&&name!==m.name&&!(q.taskId&&q.movementNumber))return;
+      if(name&&name!==canonicalName(m.name))return;
+      if(q.actual.phase&&!samePhase(q.actual,m))return;
       matches.push({task,m,number:i+1});
     });
   }
   require(matches.length===1);
   const [{task,m,number}]=matches;
-  require(name||names.has(m.name));
+  require(names.has(canonicalName(m.name)));
   const actual=checkMove({...q.actual,name:name??m.name,...(!q.actual.phase&&m.phase?{phase:m.phase}:{})});
+  require(sameExercise(actual,m));
   const stepKey=task.id+'-'+number+'-'+q.setNumber;
   const prior=d.workouts.find(w=>w.stepKey===stepKey);
   if(prior){
-    require(equal(pick(prior,record),actual),'conflict');
+    require(equal(normalizedRecord(prior),actual),'conflict');
     return {same:prior.id};
   }
-  require(task.status==='待办'&&!d.workouts.some(w=>!w.stepKey&&w.name===actual.name&&
-    (w.phase??'正式')===(actual.phase??'正式')));
+  require(task.status==='待办'&&!d.workouts.some(w=>!w.stepKey&&sameExercise(w,actual)));
   // Do not infer the intervening sets or count a previously failed set twice.
   for(let n=1;n<q.setNumber;n++)require(d.workouts.some(w=>w.stepKey===task.id+'-'+number+'-'+n));
   const args={date:d.date,version:d.version,taskId:task.id,movementNumber:number,setNumber:q.setNumber,actual};
@@ -423,19 +437,19 @@ function prepareLog(d,q){
   require(exact(q,['action','date','version','workouts','extra'])&&Array.isArray(q.workouts)
     &&integer(q.workouts.length,1,80));
   const workouts=q.workouts.map(w=>checkMove(w));
-  const overlaps=workouts.some(m=>d.workouts.some(w=>w.name===m.name&&(w.phase??'正式')===(m.phase??'正式')));
+  const overlaps=workouts.some(m=>d.workouts.some(w=>sameExercise(w,m)));
   if(q.extra!==undefined)require(typeof q.extra==='boolean');
   if(q.extra){
     require(overlaps&&workouts.length===1&&workouts[0].sets===1);
   }else{
     if(overlaps&&workouts.length===1){
-      const matches=d.workouts.filter(w=>!w.stepKey&&equal(pick(w,record),workouts[0]));
+      const matches=d.workouts.filter(w=>!w.stepKey&&equal(normalizedRecord(w),workouts[0]));
       if(matches.length===1)return {same:matches[0].id};
     }
     require(!overlaps);
   }
   require(!d.tasks.some(t=>t.type==='训练'&&t.status==='待办'&&t.movements?.some(m=>
-    workouts.some(w=>w.name===m.name&&(w.phase??'正式')===(m.phase??'正式')))));
+    workouts.some(w=>sameExercise(w,m)))));
   const args={date:d.date,workouts,...(q.extra?{occurrence:crypto.randomUUID()}:{})};
   return {tool:'log_day',args,preview:{workouts,extra:Boolean(q.extra)}};
 }
@@ -451,14 +465,14 @@ function missedLastSet(d,q){
   for(const t of d.tasks){
     if(t.status==='跳过'||t.type!=='训练'||q.taskId&&q.taskId!==t.id)continue;
     t.movements?.forEach((m,i)=>{
-      if(name&&name!==m.name||q.movementNumber&&q.movementNumber!==i+1)return;
+      if(name&&name!==canonicalName(m.name)||q.movementNumber&&q.movementNumber!==i+1)return;
       const key=t.id+'-'+(i+1)+'-'+m.sets;
       const row=d.workouts.find(w=>w.stepKey===key);
       found.push({m,row,task:t,number:i+1});
     });
   }
   if(!q.taskId)for(const w of d.workouts){
-    if(!w.stepKey&&(!name||w.name===name))found.push({m:w,row:w});
+    if(!w.stepKey&&(!name||canonicalName(w.name)===name))found.push({m:w,row:w});
   }
   require(found.length===1);
   const [{m,row,task,number}]=found;
@@ -483,7 +497,7 @@ function prepareFix(d,q){
   if(action==='correct'||action==='remove'){
     const old=d.workouts.find(w=>w.id===target);
     require(old&&exact(q,action==='remove'?fields:[...fields,'patch']));
-    const task=old.stepKey?d.tasks.find(t=>t.movements&&old.stepKey.startsWith(t.id+'-')):null;
+    const task=old.stepKey?d.tasks.find(t=>t.movements&&ownerKey(old.stepKey)===t.id):null;
     if(old.stepKey)require(task&&task.status!=='跳过','unsupported');
     const original=pick(old,record);
     if(action==='remove')return {tool:'correct',args:{...base,action:'撤销'},task,old,
@@ -492,7 +506,7 @@ function prepareFix(d,q){
     // A full replacement must not lose private notes, video timing or imported ranges.
     require(names.has(old.name)&&exact(old,[...record,'exerciseId','stepKey','volumeKg','id']),'unsupported');
     const workout=checkMove({...original,...q.patch});
-    require(!old.stepKey||workout.sets===1);
+    require(!old.stepKey||workout.sets===1&&sameExercise(old,workout));
     if(equal(workout,original))return {same:target};
     return {tool:'correct',args:{...base,action:'替换',workout},task,old,preview:{original,workout}};
   }
@@ -502,7 +516,7 @@ function prepareFix(d,q){
     require(exact(q,[...fields,'start','end'])&&clock(q.start));
     require(exact(task,['id','type','title','status','movements','start','end'])&&task.type==='训练'
       &&/^(?:训练|力量训练|全身训练|上肢训练|下肢训练|胸部训练|背部训练|腿部训练|肩部训练|核心训练)$/.test(task.title)
-      &&!d.workouts.some(w=>w.stepKey?.startsWith(task.id+'-')),'unsupported');
+      &&!d.workouts.some(w=>ownerKey(w.stepKey)===task.id),'unsupported');
     const original=pick(task,['type','title','movements','start','end']);
     if(original.movements)original.movements=original.movements.map(m=>checkMove(m,true));
     const changed={...original,...timeFields(q)};
@@ -521,13 +535,15 @@ function prepareFix(d,q){
   const m=task.movements?.[q.movementNumber-1];
   require(m&&names.has(m.name)&&exact(m,[...remaining,'sets','phase'])&&!task.syncDetails,'unsupported');
   const done=taskProgress(task,d.workouts)[q.movementNumber-1].completed;
-  require(m.sets>done,'conflict');
+  const attempts=d.workouts.filter(w=>w.stepKey?.startsWith(task.id+'-'+q.movementNumber+'-')&&ownerKey(w.stepKey)===task.id);
+  const failed=attempts.filter(w=>w.failed).length;
+  require(m.sets>done+failed,'conflict');
   const change=checkMove({...m,...q.patch},true);
   require(change.name===m.name&&change.kg!==undefined,'unsupported');
   if(equal(change,m))return {same:target};
   const input={movementNumber:q.movementNumber,...pick(change,remaining)};
   return {tool:'correct',task,args:{...base,action:'调整余组',remaining:input},change,
-    preview:{original:m,remaining:change,done,setsLeft:m.sets-done}};
+    preview:{original:m,remaining:change,done,...(failed?{failed}:{}),setsLeft:m.sets-done-failed}};
 }
 
 function collision(d,task,skip){
@@ -626,7 +642,7 @@ function checkReceipt(before,after,op,ack){
   require(!ack||equal(ack.ids,ids),'conflict');
   const unknownLoadSets=after.workouts.reduce((total,w)=>total+((!w.phase||w.phase==='正式')&&w.reps&&
     w.kg===undefined?w.completedSets:0),0);
-  return {date,version,ids,progress:progress?.map(m=>({...m,name:names.has(m.name)?m.name:'自定义动作'})),
+  return {date,version,ids,progress:progress?.map(m=>({...m,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'})),
     completedSets:after.training?.completedSets??0,volumeKg:after.training?.volumeKg??0,unknownLoadSets,notification:'unverified'};
 }
 

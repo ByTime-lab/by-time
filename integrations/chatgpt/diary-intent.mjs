@@ -4,6 +4,8 @@ import baseFoods from '../../data/foods.json' with {type:'json'};
 // Only a literal name in the local public catalogue can cross a tool boundary.
 // Additional dishes go through the host's interactive ingredient confirmation.
 const foodNames = new Set(baseFoods.map(row=>row[1]));
+const namesById = new Map(baseFoods.map(([id,name])=>[id,name]));
+export const sameFood = (id,name) => namesById.has(id)&&namesById.get(id)===name;
 export const localFood = name => typeof name==='string'&&foodNames.has(name);
 
 const remember = /^(?:请)?(?:帮我|给我)?(?:记一?下|记下|记录|记上|补记|记入|记)/;
