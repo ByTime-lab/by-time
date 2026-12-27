@@ -131,6 +131,14 @@
     const q=key=>m.body.querySelector('[data-br-'+key+']'), v=q('video'), progress=m.body.querySelector('progress');
     let abort, url, clipEnd, frame, loaded=false, editing=-1, rows=saved?.reps?.map(x=>({...x}))||[];
     let token=crypto.randomUUID(), sample=saved?.sampleSeconds??.04;
+    const updatePrompt=!imported&&ctx.mode==='personal'&&window.ByTimeReviewAssistant?.localPrompt(
+      m.body.querySelector('.br-right'),'动作视频',()=>({
+        date:q('day').value,
+        text:loaded&&rows.length?'平板卧推，片长 '+sec(v.duration)+' 秒，时间点间隔约 '+sample+' 秒。'+
+          rows.map((r,i)=>'第 '+(i+1)+' 次，下放 '+sec(r.start)+' 秒，最低点 '+sec(r.bottom)+' 秒'+
+            (r.rise!=null?'，推起 '+sec(r.rise)+' 秒':'')+'，结束 '+sec(r.end)+' 秒').join('。'):'尚无已核对时间点'
+      }));
+    if(updatePrompt)q('day').addEventListener('change',updatePrompt);
     const status=t=>q('status').textContent=t;
     const stop=()=>{clipEnd=null;cancelAnimationFrame(frame);v.pause()};
     function destroy(){
@@ -158,6 +166,7 @@
       q('half').textContent=on?'恢复原速':'半速播放';
     }
     function draw(){
+      if(updatePrompt)updatePrompt();
       q('count').textContent=rows.length+' 次';
       q('list').innerHTML=rows.map((r,i)=>'<div class="br-block">'+repCard(r,i)+
         (!imported?'<div class="br-edit-links"><button data-br-modify="'+i+'">调整标点</button><button data-br-drop="'+i+'">删除</button></div>':'')+'</div>').join('')+

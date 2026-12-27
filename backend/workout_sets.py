@@ -111,6 +111,8 @@ def _expanded(records, *, source, kind):
                 "done": not failed and kind == "record" and (source != "record" or index < workout["completedSets"]),
                 "failed": failed,
             }
+            if workout.get("weightUnknown"):
+                row["weightUnknown"]=True
             if is_history:
                 row["previousPhase"] = workout.get("phase", "work")
             if not is_history and index == 0:
@@ -212,7 +214,7 @@ def _snapshot(store, db, uid, selected, exercise_id, kind, edit_id):
         row.pop("previousPhase", None)
         row["phase"] = phase
     revision = _digest([uid, selected, exercise_id, kind, edit_id, same_day, editable, rows])
-    return dict(source=source, sourceDate=source_date, date=selected, exerciseId=exercise_id,
+    return dict(source=source, sourceDate=source_date, hasSameDay=bool(same_day), date=selected, exerciseId=exercise_id,
                 rows=rows, revision=revision), editable
 
 

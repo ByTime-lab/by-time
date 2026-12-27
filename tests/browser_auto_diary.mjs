@@ -19,13 +19,14 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
     window.pywebview={api:{auto_diary:async(action,data)=>{
       requests.push([action,data]);
       if(action==="mode"&&data.mode==="demo")return {code:"paused",enabled:false};
-      if(action==="enable"||action==="login"){
+      if(action==="enable"||action==="login"||action==="renew"){
         if(data.target==="embedded")info.code="grant";
         else Object.assign(info,{code:"browserGrant",claimed:false,browser:true,seconds:599,
           scopes:data.scopes||info.scopes,device:"12345678",first:data.first||info.first});
       }
       if(action==="copy"||data.target==="copy")return {...info,loginUrl:info.origin+"/sync/browser#8767."+"a".repeat(64)};
       if(action==="cancel")Object.assign(info,{code:info.enabled?"login":"off",browser:false});
+      if(action==="policy")Object.assign(info,{policy:{first:data.first,scopes:data.scopes},updating:true,code:'queued'});
       if(action==="resolve"){info.conflicts=[];info.count=0;info.generation++}
       if(action==="disable")Object.assign(info,{enabled:false,code:"off"});
       return structuredClone(info);
@@ -84,11 +85,37 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await has('查看登录窗口');
   assert.deepEqual(await js("requests.find(x=>x[0]==='enable')[1].scopes"),['meals','training']);
   await js(`Object.assign(info,{account:"12345678",device:"00889900",first:"2026-01-12",scopes:["meals","training"],
-    code:"on",browser:false,checked:"2026-01-12T10:30:00Z",enabled:true});true`);
+    code:"on",browser:false,editableRange:true,checked:"2026-01-12T10:30:00Z",enabled:true});true`);
   await simulate();await has('已开启自动同步');await fits();
   await has('复制登录链接，换浏览器连接');
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),"2026-01-12");
+  await click('#ad-policy [data-days="29"]');
+  assert.equal(await js("document.querySelector('#ad-policy button[type=submit]').disabled"),false);
+  await js("(()=>{const el=document.querySelector('#ad-policy [name=first]');el.value='2025-10-01';el.dispatchEvent(new Event('input',{bubbles:true}))})()");
+  await click('#ad-policy summary');await click('#ad-policy [value=reviews]');
+  await view(1280,850);await fits();await shot("diary-date-change");
+  await view(390,840);await fits();await shot("diary-date-mobile");
+  await js("info.code='login'");await simulate();await has("在已登录的浏览器中重连");
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),"2025-10-01");
+  await click('#ad-policy button[type=submit]');await has('新范围待同步');
+  assert.deepEqual(await js("requests.find(x=>x[0]==='policy')[1].previous"),{first:"2026-01-12",scopes:['meals','training']});
+  assert.deepEqual(await js("info.policy.scopes"),['meals','training','reviews']);
+  assert.equal(await js("requests.some(x=>x[0]==='disable')"),false);
+  await js("Object.assign(info,info.policy,{policy:null,updating:false,code:'on'});true");await simulate();
+  await wait(()=>js("document.querySelector('#ad-policy [name=first]')?.value==='2025-10-01'"),'设置未生效');
+  await view(1280,850);
   await js("info.code='queued'");await simulate();await has('本机有改动，等待同步');
   await js("info.code='on'");
+  await js("info.editableRange=false");await simulate();await has('复制新授权链接');
+  await click('#ad-policy [data-days="6"]');
+  await click('#ad-policy button[type=submit]');await has('请手动复制下方链接');
+  assert.ok(await js("document.querySelector('.ad-link').value===window.copied"));
+  assert.equal(await js("requests.filter(x=>x[0]==='renew').length"),1);
+  assert.equal(await js("requests.find(x=>x[0]==='renew')[1].previous.first"),"2025-10-01");
+  assert.equal(await js("requests.filter(x=>x[0]==='disable').length"),0);
+  await click('[data-ad="cancel"]');
+  await js("Object.assign(info,{code:'on',device:'00889900',first:'2025-10-01',browser:false,editableRange:true});true");
+  await simulate();await has('保存同步设置');
   const explain=async(kind,row)=>js(`ByTimeDiaryDescription({kind:${JSON.stringify(kind)}},${JSON.stringify(row)})`);
   const meal=await explain("meal",{slot:"午餐",dishes:[{name:"牛肉面",portionGrams:300,ingredients:[{name:"牛肉",ratio:25}]}]});
   assert.match(meal,/牛肉 25%/);

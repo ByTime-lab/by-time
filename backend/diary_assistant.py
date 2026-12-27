@@ -1,0 +1,238 @@
+"""Review a private-diary draft without writing a second local copy.
+
+A local preview issues a content-bound token. Only the user's explicit decision
+enters the durable queue. The private diary is the single writer of the original
+record IDs. Its standard three-way merge returns the confirmed rows to SQLite.
+"""
+from datetime import date
+import json
+
+from . import diary_auto as auto, diary_reviews as reviews, diary_sync as sync
+from .diary_records import fields, numeric, require, title, MEALS, checked_work
+from .formulas import divided_recipe, meal_totals, training_stats
+
+UID = auto.UID
+STALE = "分析或当天的记录已变化，请刷新后再核对。"
+MEAL = "餐食照片"
+WORK = "训练内容"
+ACCEPT = "确认记入"
+RELEASE = "同步已记餐食"
+KEEP = "仅留分析"
+
+
+def status(db, day):
+    cfg = auto.grant(db)
+    scopes = cfg["scopes"] if cfg and day >= cfg["first"] else []
+    pending = db.execute("SELECT review_id,state FROM diary_decision WHERE user_id=? AND day=?", (UID,day)).fetchone()
+    flags=auto.features(db)
+    return {"canConfirm":bool(flags.get("review")), "canRelease":bool(flags.get("perMeal")),
+            "auto": "reviews" in scopes, "scopes": scopes, "first": cfg and cfg["first"],
+            "changing": bool(auto.pending_policy(db)),
+            "decision": dict(pending) if pending else None}
+
+
+def snapshot(db, day, rid):
+    result = db.execute("""SELECT r.data,h.version,h.scope FROM diary_reviews r
+        LEFT JOIN diary_head h USING(user_id,day)
+        WHERE r.user_id=? AND day=? AND review_id=? AND source='diary'""", (UID,day,rid)).fetchone()
+    require(result and result["version"], STALE)
+    row = json.loads(result["data"])
+    reviews.validate([row])
+    require(row["id"]==rid and row["kind"] in (MEAL, WORK), "视频复盘不直接增加训练量。")
+    return row,result["version"],result["scope"]
+
+
+def precise(n, lo, hi):
+    require(numeric(n,lo,hi)==n, "请保留最多两位小数。")
+    return n
+
+
+def meal_preview(row, changes):
+    from .store import FOOD_MAP, DISH_REFERENCES
+    fields(changes,("kind","slot","description","grams","portionGrams","nutrients"),("kind","slot"))
+    require(changes["slot"] in MEALS)
+    if "description" in changes:
+        reviews._text(changes["description"],60)
+    require(bool(row["items"])==("grams" in changes) and
+            ("cookedGrams" in row)==("portionGrams" in changes), "请逐项核对食材和分餐重量。")
+    if row["items"]:
+        require("nutrients" not in changes, "食材和营养合计只能选一种，避免算两次。")
+        grams=changes["grams"]
+        require(isinstance(grams,list) and len(grams)==len(row["items"]), "食材数量不一致。")
+        weights=[]
+        for ingredient,g in zip(row["items"],grams):
+            fid=ingredient["foodId"]
+            require(fid in FOOD_MAP and (fid not in DISH_REFERENCES or "cookedGrams" not in row),
+                    "该食材在本机无法准确换算，请先到私有日记核对。")
+            weights.append((fid,precise(g,.1,10000)))
+        if "cookedGrams" in row:
+            portion=precise(changes["portionGrams"],.1,min(10000,row["cookedGrams"]))
+            weights=divided_recipe(weights,portion,row["cookedGrams"])
+        totals=meal_totals([dict(foodId=i,grams=g) for i,g in weights],FOOD_MAP)
+    else:
+        totals=changes.get("nutrients")
+        require(totals and (changes.get("description") or row.get("description")), "请填写菜品和热量，未知的营养素留空。")
+    limits={"kcal":30000,"protein":2000,"carbs":5000,"fat":2000,"fiber":1000}
+    for key,n in fields(totals,limits,("kcal",)).items():
+        precise(n,0,limits[key])
+    return {"totals":totals}
+
+
+def training_preview(row, changes, day):
+    from .store import prepare_workout, EX_MAP
+    fields(changes,("kind","moves"),("kind","moves"))
+    moves=changes["moves"]
+    require(isinstance(moves,list) and len(moves)==len(row["moves"]), "请逐个核对训练动作。")
+    reviews._training({"moves":moves,"status":"已训练"})
+    total=completed=warm=unweighted=0
+    for move in moves:
+        require("description" not in move and "phase" in move and "completedSets" in move)
+        name=title(move["name"])
+        n=move["completedSets"]
+        require((n==0)==bool(move.get("failed")), "未完成的尝试请单列，并将完成组数设为零。")
+        require(move.get("reps") or move.get("seconds") or move.get("distanceM") or
+                move.get("failed") or move["phase"]=="活动度","请填写实际次数、时间或距离。")
+        require(not move.get("perSide") or move.get("reps"), "按侧统计需要填写次数。")
+        for key,lo,hi in (("kg",0,1200),("rpe",1,10),("rpeMax",1,10),("seconds",.01,86400),("distanceM",.01,200000)):
+            if key in move:
+                precise(move[key],lo,hi)
+        measure="reps" if move.get("reps") else "seconds" if move.get("seconds") else "activity"
+        values=checked_work({**move,"measure":measure},day,False)
+        eid=next((i for i,e in EX_MAP.items() if e["name"]==name),4)
+        prepare_workout({**values,"exerciseId":eid})
+        working=move["phase"]=="正式" and bool(n) and measure=="reps"
+        completed+=n
+        if move["phase"]!="正式":
+            warm+=n
+        if working and "kg" not in move:
+            unweighted+=n
+        volume,_=training_stats(move.get("kg",0),n,move.get("reps",1),working)
+        total+=volume*(2 if move.get("perSide") else 1)
+    return {"completed":completed,"warm":warm,"volume":round(total,2),"unknownLoad":unweighted}
+
+
+def check_overlap(store, db, day, args):
+    if args["action"]==KEEP:
+        return
+    targets=reviews._targets(store,db,UID,day)
+    edits=args.get("edits",{})
+    if args["scope"]=="meals":
+        slot=edits.get("slot")
+        if not slot:
+            slot=snapshot(db,day,args["id"])[0]["slot"]
+        require(not any(m["name"]==slot or slot=="其他" and m["name"] not in MEALS for m in targets["meal"]),
+                "这天已记录同一餐次。请先核对原记录，或只保留分析。")
+    else:
+        names={reviews.exercise_key(m["name"]) for m in edits["moves"]}
+        require(not any(reviews.exercise_key(w["name"]) in names for w in targets["work"]),
+                "这天已有同一动作。请先核对原记录，或只保留分析。")
+
+
+def with_day(store, db, day, preview):
+    """Project the local total without counting other drafts or unknowns."""
+    if "totals" in preview:
+        meals=store.records(db,UID,"meals",day,day)
+        values=preview["totals"]
+        after={}
+        for key in ("kcal","protein","carbs","fat"):
+            parts=[m.get("labelValues",m["totals"]).get(key)
+                   if m["totalsKnown"] or "labelValues" in m else None for m in meals]
+            after[key]=round(sum(parts)+values[key],2) if key in values and None not in parts else None
+        return {**preview,"dayTotals":after}
+    if "volume" in preview:
+        volume=sum(w["volume"] for w in store.records(db,UID,"workouts",day,day))
+        return {**preview,"dayVolume":round(volume+preview["volume"],2)}
+    return preview
+
+
+def prepare(store, db, action, payload):
+    from .store import day as valid_day
+    fields(payload, ("date","id","decision","edits","token","confirm"), ("date","id","decision"))
+    day=valid_day(payload["date"])
+    require(day<=date.today().isoformat(), "不能把未来计划记为实绩。")
+    rid=reviews._key(payload["id"])
+    row,version,scope=snapshot(db,day,rid)
+    choice=payload["decision"]
+    topic="meals" if row["kind"]==MEAL else "training"
+    cfg=auto.grant(db)
+    require(cfg and day>=cfg["first"] and {"reviews",topic}<=set(cfg["scopes"]) and not auto.pending_policy(db),
+            "请先在自动同步中选择分析及相应类别，起始日须包含这一天。")
+    flags=auto.features(db)
+    require(scope==sync.sync_scope(auto.one(cfg,day),assistant=flags.get("assistant")),
+            "这天尚未按当前范围同步，请刷新后再核对。")
+    args=dict(operation="review",confirm=True,scope=topic,id=rid,date=day,version=version,action=choice)
+    preview={}
+    if choice==RELEASE:
+        require(row["kind"]==MEAL and row["state"]=="已记入" and row.get("totals") and len(row["recordIds"])==1, STALE)
+        require(not db.execute("SELECT 1 FROM diary_base WHERE user_id=? AND day=? AND kind='meal' AND remote_id=?",
+                               (UID,day,row["recordIds"][0])).fetchone(), "这餐已经同步，请直接核对原记录。")
+        preview={"totals":row["totals"]}
+    else:
+        require(row["state"]=="待确认" and choice in (KEEP,ACCEPT), STALE)
+    if choice==ACCEPT:
+        edits=payload.get("edits")
+        require(isinstance(edits,dict) and edits.get("kind")==row["kind"])
+        preview=meal_preview(row,edits) if topic=="meals" else training_preview(row,edits,day)
+        args["edits"]=edits
+    else:
+        require("edits" not in payload)
+    if topic=="meals" and choice!=KEEP:
+        args["syncMeal"]=True
+    check_overlap(store,db,day,args)
+    preview=with_day(store,db,day,preview)
+    token=sync.digest([cfg, row, args, preview])
+    if action=="review-preview":
+        require("confirm" not in payload and "token" not in payload)
+        return {**preview,"token":token}
+    require(flags.get("review") and (not args.get("syncMeal") or flags.get("perMeal")),
+            "当前站点仅允许查看分析，请在对话中核对后确认记入。")
+    require(payload.get("confirm") is True and token==payload.get("token"), STALE)
+    # Retain the original local authorization digest, never send it.
+    args={**args,"localToken":token}
+    prior=db.execute("SELECT payload,state FROM diary_decision WHERE user_id=?",(UID,)).fetchone()
+    if prior and prior["state"]=="queued":
+        require(json.loads(prior["payload"])==args, "上一条分析还在等待同步，请稍后再确认。")
+        return {"queued":True}
+    db.execute("INSERT OR REPLACE INTO diary_decision VALUES(?,?,?,?,?)",
+               (UID,day,rid,sync.encode(args),"queued"))
+    db.execute("UPDATE diary_auto SET revision=revision+1 WHERE user_id=?",(UID,))
+    return {"queued":True}
+
+
+def deliver(cycle):
+    """Use the same authenticated worker. A lost reply replays the exact same operation."""
+    with cycle.locked() as db:
+        pending=db.execute("SELECT * FROM diary_decision WHERE user_id=? AND state='queued'",(UID,)).fetchone()
+        if not pending:
+            return
+        day=pending["day"]
+        args=json.loads(pending["payload"])
+        try:
+            require(day==args["date"] and day>=cycle.cfg["first"] and args["scope"] in cycle.cfg["scopes"])
+            require(cycle.latest.get(day)==args.get("version"), STALE)
+            saved=args.pop("localToken",None)
+            # Re-run the complete allowlist and preview locally, even after restart.
+            data={"id":pending["review_id"],"date":day,"decision":args["action"]}
+            if "edits" in args:
+                data["edits"]=args["edits"]
+            result=prepare(cycle.store,db,"review-preview",data)
+            require(args["version"]==snapshot(db,day,data["id"])[1] and result["token"]==saved)
+            prepare(cycle.store,db,"review-confirm",{**data,"confirm":True,"token":saved})
+        except (ValueError,KeyError,TypeError):
+            db.execute("UPDATE diary_decision SET state='stale' WHERE user_id=?",(UID,))
+            db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?",(UID,))
+            return
+    reply=cycle.request("upload",args=args)
+    require(reply.get("operation")=="review" and reply.get("date")==day and reply.get("id")==args["id"]
+            and reply.get("status") in ("ok","stale"))
+    success=reply["status"]=="ok"
+    if success:
+        require(type(reply.get("version")) is int and reply["version"]>args["version"])
+        cycle.latest[day]=reply["version"]
+    with cycle.locked() as db:
+        if success:
+            db.execute("DELETE FROM diary_decision WHERE user_id=? AND payload=?",(UID,pending["payload"]))
+        else:
+            db.execute("UPDATE diary_decision SET state='stale' WHERE user_id=? AND payload=?",(UID,pending["payload"]))
+        db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)",(UID,day))
+        db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?",(UID,))

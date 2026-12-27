@@ -179,8 +179,14 @@ def show_window(paths, port):
             import webbrowser
             return webbrowser.open_new_tab(url+"diary.html")
 
+        def open_assistant():
+            # The user's browser handles sign-in. No clipboard, query, token,
+            # prompt or local file is passed in the URL.
+            import webbrowser
+            return webbrowser.open_new_tab("https://chatgpt.com/")
+
         window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile,
-                      open_private_diary, diary.auto_diary)
+                      open_private_diary, open_assistant, diary.auto_diary)
         window.events.before_show += lambda: attach_tray(window, companion, reminders)
         # The tray gets first refusal on the close button. Only a real exit
         # should dispose the authenticated WebView before the main form closes.

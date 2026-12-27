@@ -60,13 +60,13 @@ const shot=async (p,name)=>{
 };
 async function open(url){
   const p=await ctx.newPage();
-  p.on('pageerror',e=>errors.push(e.message.slice(0,90)));
+  p.on('pageerror',e=>errors.push('站点页面异常'));
   try{await p.goto(url)}catch{throw Error('隔离浏览器未能打开测试站点')}
   return p;
 }
 async function visible(p,text){
   try{await p.getByText(text).first().waitFor({timeout:11000})}
-  catch{throw Error('找不到 '+text+'，当前页面 '+(await p.locator('body').innerText()).slice(0,190))}
+  catch{throw Error('未出现预期的测试页面状态')}
 }
 try{
   const started=await pc();
@@ -88,14 +88,15 @@ try{
   await ctx.route('**/*',async route=>{
     const req=route.request();
     const u=new URL(req.url());
-    if(u.origin===new URL(local).origin&&u.pathname==='/api/desktop/diary-browser')return route.continue();
-    if(u.origin!==origin){outside.push(u.origin);return route.abort()}
+    if(u.origin===new URL(local).origin&&u.pathname==='/api/desktop/diary-browser'&&
+       !u.search&&['OPTIONS','POST'].includes(req.method()))return route.continue();
+    if(u.origin!==origin){outside.push('unexpected');return route.abort()}
     try{
       const body=req.postData();
       if(u.pathname==='/api/sync/auto')actions.push(JSON.parse(body).action);
       const r=await site({url:req.url(),method:req.method(),body,headers:await req.allHeaders()});
       await route.fulfill({status:r.status,contentType:r.type,body:Buffer.from(r.data,'base64')});
-    }catch(e){errors.push(String(e).slice(0,110));await route.abort().catch(()=>{})}
+    }catch(e){errors.push('隔离服务异常');await route.abort().catch(()=>{})}
   });
   const login=await pc('start');
   page=await open(login);
@@ -147,6 +148,110 @@ try{
   await waitFor(x=>x.code==='on');
   assert.equal(actions.filter(x=>x==='enroll').length,1);
   assert.equal((await history()).workouts.length,2);
+  // The local UI talks to the same live DesktopDiary as the signed-in tab.
+  // Only this test page can call the temporary fixture. Browser and Worker
+  // exchange actual requests. Never attach the native bridge to the Site.
+  const desk=await browser.newContext({locale:'zh-CN',serviceWorkers:'block'});
+  await desk.route('**/*',route=>{
+    if(new URL(route.request().url()).origin===new URL(local).origin)return route.continue();
+    outside.push('unexpected');return route.abort();
+  });
+  const app=await desk.newPage();
+  app.on('pageerror',()=>errors.push('本地界面异常'));
+  await app.exposeBinding('driveTestDiary',({frame},action,data)=>{
+    assert.equal(frame,app.mainFrame());
+    assert.equal(new URL(frame.url()).origin,new URL(local).origin);
+    return pc({action,data});
+  });
+  await app.addInitScript(localOrigin=>{
+    if(location.origin!==localOrigin)return;
+    localStorage.setItem('bytime-mode','personal');
+    localStorage.setItem('bytime-training-intro-v1',JSON.stringify({experience:'experienced',seen:true}));
+    window.pywebview={api:{auto_diary:window.driveTestDiary}};
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>window.testText=text}});
+  },new URL(local).origin);
+  await app.setViewportSize({width:1280,height:900});
+  await app.goto(local+'#nutrition');
+  await app.locator('[data-diary-status]').click();
+  const firstInput=app.locator('#ad-policy [name=first]');
+  await firstInput.waitFor();
+  assert.equal(await firstInput.inputValue(),date);
+  await app.locator('#ad-policy [data-days="29"]').click();
+  const firstDay=await firstInput.inputValue();
+  assert.ok(firstDay<date);
+  await cloud('log_day',{date:firstDay,meals:[{slot:'加餐',items:[{name:'米饭',grams:80}]}]});
+  await app.locator('#ad-policy button[type=submit]').click();
+  await waitFor(x=>x.first===firstDay&&x.code==='on'&&x.checked);
+  assert.equal((await pc('inspect')).meals,2);
+  assert.equal((await pc('tick')).device,first.device);
+  await app.locator('dialog [data-close]').click();
+  await cloud('save_analysis',{date,summary:'午后加餐',limits:'按一份估算',analysis:{kind:'餐食照片',
+    dish:{slot:'加餐',description:'香蕉牛奶',nutrients:{kcal:210,protein:9,carbs:30,fat:6}},basis:['一杯牛奶和半根香蕉']}});
+  await cloud('save_analysis',{date,summary:'拉力训练',limits:'强度来自自述',analysis:{kind:'训练内容',status:'已训练',
+    moves:[{name:'坐姿划船',sets:3,reps:10,kg:42.5,rpe:7,description:'肘部贴近躯干，拉向腹部。',note:'私有备注不能传入桌面'}]}});
+  const sync=async()=>{const g=(await pc('tick')).generation;await pc({action:'sync',data:{}});
+    await waitFor(x=>x.generation>g&&x.code==='on')};
+  await sync();
+  await app.goto(local+'#home');
+  await app.locator('[data-ra-today] button').first().waitFor();
+  assert.equal(await app.locator('[data-ra-today] button').count(),2);
+  const read=()=>app.evaluate(async()=>(await fetch('/api/state?mode=personal')).json());
+  const before=await read();
+  assert.equal(before.meals.length,2);
+  await app.goto(local+'#nutrition');
+  await app.locator('.ra-card').first().click();
+  await app.locator('[data-ra-kind="餐食照片"]').click();
+  const prompt=await app.evaluate(()=>window.testText);
+  assert.ok(prompt.includes(date)&&prompt.includes('bytime_save_analysis'));
+  assert.ok(!prompt.includes('chatgpt.site')&&!prompt.includes('香蕉'));
+  await app.locator('[data-ra-decision="确认记入"]').first().click();
+  const editor=app.locator('.ra-editor');
+  await editor.locator('[name=protein]').fill('10.5');
+  await editor.locator('[name=kcal]').fill('226');
+  await editor.locator('button[type=submit]:enabled').waitFor();
+  assert.ok((await editor.locator('[data-ra-output]').innerText()).includes('226'));
+  assert.ok((await editor.locator('.ra-after').innerText()).includes(String(Math.round((before.summary.kcal+226)*100)/100)));
+  await shot(app,'review-meal');
+  await app.setViewportSize({width:374,height:840});
+  await shot(app,'review-meal-mobile');
+  assert.equal((await read()).meals.length,2);
+  await editor.locator('button[type=submit]').click();
+  await waitFor(async x=>x.code==='on'&&(await pc('inspect')).meals===3);
+  await visible(app,'已关联');
+  await app.locator('dialog [data-close]').click();
+  await app.setViewportSize({width:1240,height:880});
+  const saved=await read();
+  const snack=saved.meals.find(m=>m.date===date&&m.name==='加餐');
+  assert.equal(snack.totals.kcal,226);
+  assert.equal(snack.totals.protein,10.5);
+  assert.equal((await history()).meals.length,2);
+  await app.goto(local+'#training');
+  await app.locator('.ra-card').first().click();
+  await visible(app,'肘部贴近躯干');
+  assert.ok(!(await app.locator('.rv-day').innerText()).includes('私有备注不能传入桌面'));
+  await app.locator('[data-ra-decision="确认记入"]').first().click();
+  await editor.locator('[name=kg]').fill('45');
+  await editor.locator('[name=completedSets]').fill('2');
+  await editor.locator('button[type=submit]:enabled').waitFor();
+  assert.ok((await editor.locator('[data-ra-output]').innerText()).includes('900'));
+  assert.ok((await editor.locator('.ra-after').innerText()).includes('2000'));
+  await shot(app,'review-strength');
+  await editor.locator('button[type=submit]').click();
+  await waitFor(async x=>x.code==='on'&&(await pc('inspect')).training===3);
+  await app.locator('dialog [data-close]').click();
+  const latest=await history();
+  assert.equal(latest.workouts.length,3);
+  assert.equal(latest.training.volumeKg,2000);
+  const result=await read();
+  assert.equal(result.workouts.reduce((n,w)=>n+w.volume,0),2000);
+  await app.locator('[data-rv-row] [data-ra-cue]').filter({hasText:'肘部贴近躯干'}).first().waitFor({timeout:11000});
+  await app.goto(local+'#home');
+  await app.locator('.energy-card').waitFor();
+  await app.waitForTimeout(3200);
+  assert.equal(await app.locator('[data-ra-today] button').count(),0);
+  assert.equal((await history()).meals.length,2);
+  assert.equal(actions.filter(x=>x==='enroll').length,1);
+  await app.close();
   await pc('disable');
   await visible(page,'已停用这台电脑');
   assert.equal(actions.at(-1),'forget');
@@ -158,4 +263,4 @@ try{
   await browser?.close();
   await Promise.all([pc.end(),site.end()]);
 }
-console.log('通过 已登录浏览器、一次性链接、刷新、双向增量、分析去重、重启续接、重连、撤销和正常退出。');
+console.log('通过 已登录浏览器、一次性链接、刷新、改日期补查、餐食与力量草稿核对、增量去重、重启续接、重连、撤销和正常退出。');

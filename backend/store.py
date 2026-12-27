@@ -17,7 +17,7 @@ from . import journal
 from . import mealmedia
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
-from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto
+from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews
 
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
@@ -205,6 +205,11 @@ def prepare_workout(data, old=None, *, catalog=None):
             result[k] = None
         else:
             result[k] = number(val,*args)
+    unknown=data.get("weightUnknown",old.get("weightUnknown",False) and "weight" not in data and old.get("exerciseId")==eid)
+    if type(unknown) is not bool or unknown and (result["weight"]!=0 or w.get("measure","reps")!="reps"):
+        raise ValueError("请核对负重，未记录与明确为零需分开填写。")
+    if unknown:
+        result["weightUnknown"]=True
     if result["effortMax"] is not None and (result["effort"] is None or result["effortMax"]<result["effort"]):
         raise ValueError("主观强度区间需要同时填写下限，上限不能低于下限。")
     for key, allowed in (("phase", ("work","warmup","mobility")), ("measure", ("reps","seconds","activity"))):
@@ -570,7 +575,7 @@ class Store:
                     v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],working)
                     if v.get("perSide"):
                         v["volume"] *= 2
-                    if catalog[v["exerciseId"]]["kind"] != "力量":
+                    if v.get("weightUnknown") or catalog[v["exerciseId"]]["kind"] != "力量":
                         v["e1rm"] = None
                 out.append(v)
         return out
@@ -602,6 +607,7 @@ class Store:
                        weightChange=round(weights[-1]-weights[0],2) if len(weights)>1 else None)
         daily_targets,mode,reason=next_meal.planning_targets(db,uid,selected)
         return dict(dailyTargets=daily_targets,nutritionMode=mode,nutritionReason=reason,mode="demo" if uid==1 else "personal",today=date.today().isoformat(),selectedDate=selected,
+                    pendingReviews=diary_reviews.pending_counts(db,uid,selected) if uid!=1 else None,
                     profile=profile,mealPatterns=[{"id":v["id"],"title":v["title"]} for v in diet_patterns.library()["patterns"]
                                                   if v["recommendation_mode"]=="meal_filter"],foods=FOODS,dishReferences=list(DISH_REFERENCES.values()),exercises=self.exercises(db,uid),meals=meals,workouts=workouts,metrics=metrics,
                     goalOptions=GOALS,targetHistory=journal.history(db,uid),energyDay=journal.energy_days(db,uid,meals,selected,1)[0],

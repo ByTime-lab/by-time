@@ -175,7 +175,7 @@
     return [w.phase?window.ByTimeTrainingImport.phaseLabel(w):'',
       activity&&!w.distanceMeters&&!w.durationSeconds?'动作记录':fmt(completed(w))+'／'+fmt(w.sets)+' 组',
       w.measure==='seconds'?'每组 '+fmt(w.durationSeconds,2)+' 秒'+suffix:activity?'':'每组 '+fmt(w.reps)+' 次'+suffix,
-      !activity||w.weight>0?fmt(w.weight)+' 公斤':'',w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
+      w.weightUnknown?'负重未记录':!activity||w.weight>0?fmt(w.weight)+' 公斤':'',w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
       w.rest!=null?'组间休息 '+fmt(w.rest)+' 秒':'',w.targets?'原定 '+window.ByTimeTrainingImport.targetLabel(w):''].filter(Boolean).join(' · ');
   }
@@ -201,7 +201,7 @@
     const planned=!recorded(w),suffix=w.perSide?'／侧':'';
     const value=key=>planned&&w.targets?.[key]?w.targets[key].map(v=>fmt(v,2)).join('–'):fmt(w[key],2);
     const amount=w.measure==='seconds'?value('durationSeconds')+' 秒'+suffix:w.measure==='activity'?'':value('reps')+' 次'+suffix;
-    const weight=w.weight>0||w.targets?.weight?value('weight')+' 公斤':'';
+    const weight=w.weightUnknown?'负重未记录':w.weight>0||w.targets?.weight?value('weight')+' 公斤':'';
     return [[weight,amount].filter(Boolean).join(' × '),w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
       !w.durationSeconds&&w.minutes?fmt(w.minutes,2)+' 分钟':''].filter(Boolean).join(' · ')||'仅记动作';
@@ -239,9 +239,9 @@
     const warmups=rows.filter(w=>w.phase==='warmup').length,work=rows.filter(w=>(w.phase||'work')==='work');
     const focus=work.length?work:rows;
     const uniform=focus.every(w=>setDose(w)===setDose(focus[0]));
-    const weights=focus.flatMap(w=>!recorded(w)&&w.targets?.weight?w.targets.weight:[w.weight||0]);
+    const weights=focus.filter(w=>!w.weightUnknown).flatMap(w=>!recorded(w)&&w.targets?.weight?w.targets.weight:[w.weight||0]);
     const max=Math.max(...weights),min=Math.min(...weights);
-    const load=max?(min===max?'':fmt(min,2)+'–')+fmt(max,2)+' 公斤':'';
+    const load=weights.length&&max?(min===max?'':fmt(min,2)+'–')+fmt(max,2)+' 公斤':'';
     const line=[showDate?short(first.date):'',fmt(count)+'／'+fmt(rows.length)+' 组',
       warmups?'热身 '+fmt(warmups)+' 组':first.phase==='mobility'?'活动度':'',
       uniform?setDose(focus[0]):load,failed?fmt(failed)+' 组未完成':''].filter(Boolean).join(' · ');

@@ -95,12 +95,12 @@
     const toggle=rows.find(w=>!w.done&&!w.failed)||rows.findLast(w=>w.done&&!w.failed)||workout;
     const id=Number(toggle.id);
     const timed=workout.measure==='seconds', activity=workout.measure==='activity';
-    let weight=activity?(workout.distanceMeters?n(workout.distanceMeters,2)+' 米':workout.phase==='mobility'?'活动度':'活动'):workout.weight==null?'未记录重量':
+    let weight=activity?(workout.distanceMeters?n(workout.distanceMeters,2)+' 米':workout.phase==='mobility'?'活动度':'活动'):workout.weightUnknown||workout.weight==null?'未记录重量':
       workout.weight===0&&workout.notes?.startsWith('空杆')?'空杆，重量待补':n(workout.weight,2)+' 公斤';
     const amount=timed?n(workout.durationSeconds,2)+' 秒':n(workout.reps)+' 次';
     let sets=activity?(workout.distanceMeters?n(workout.sets)+' 组':'仅记动作'):(workout.completedSets?workout.completedSets+' / ':'')+n(workout.sets)+' 组 × '+amount+(workout.perSide?'／侧':'');
     if(grouped){
-      const logged=rows.filter(w=>!w.failed&&w.measure!=='activity'&&w.weight!=null);
+      const logged=rows.filter(w=>!w.failed&&w.measure!=='activity'&&!w.weightUnknown&&w.weight!=null);
       const working=logged.filter(w=>w.phase==='work');
       const weights=(working.length?working:logged).flatMap(w=>!w.done&&w.targets?.weight?[w.weight,...w.targets.weight]:[w.weight]);
       if(weights.length){
@@ -189,6 +189,7 @@
       return intro(s,'目标规划','')+'<section class="goal-direction"><h2>'+esc(s.profile.goals?.join(' · ')||'待设置目标')+'</h2><button class="fx-btn fx-secondary" data-action="goal-settings">管理目标</button></section>'+coachLoop()+markup;
     }
     return '<div class="daily-head">'+intro(s,'今日总览','')+'</div>'+window.ByTimeDaily.render(context())+
+      (window.ByTimeReviewAssistant?.home(s)||'')+
       '<div class="daily-focus">'+energy(s)+training(s)+'</div>'+
       '<div class="daily-stats">'+trend(s)+'<div class="daily-vitals">'+auxiliary(s)+vitalSigns(s)+'</div></div>'+
       '<div class="daily-tools">'+window.ByTimeCompanion.card(s)+'<div><div class="quick-grid">'+quick('photo','拍照记饮食','','camera')+quick('recipe','识别菜谱','','nutrition')+
@@ -256,7 +257,7 @@
     }
     if(action==='bench-video'){window.ByTimeBench.open(ctx,b.dataset.rvDate);return}
     if(action==='motion'&&b.dataset.rvDate){window.ByTimeSquat.open({...ctx,entryDate:b.dataset.rvDate});return}
-    if(action==='day-reviews'){window.ByTimeReviews.open(ctx,b.dataset.rvDate,b.dataset.rvKind||b.dataset.rvSection,b.dataset.rvInline);return}
+    if(action==='day-reviews'){window.ByTimeReviews.open(ctx,b.dataset.rvDate,b.dataset.rvKind||b.dataset.rvSection,b.dataset.rvInline,b.dataset.raId);return}
     if(action==='photo-review'){window.ByTimeFeatures.open('photo',{...ctx,entryDate:b.dataset.rvDate});return}
     if(action==='companion'){window.ByTimeCompanion.open(ctx);return}
     if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}

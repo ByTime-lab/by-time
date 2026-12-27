@@ -106,8 +106,10 @@ def _training(data):
               "reps": (1, 500, True), "seconds": (.000001, 86400), "distanceM": (.000001, 200000),
               "rpe": (1, 10), "rpeMax": (1, 10), "rir": (0, 10, True), "restSeconds": (0, 3600, True)}
     for move in _array(data["moves"], 1, 30):
-        fields(move, (*limits, "name", "phase", "failed", "perSide"), ("name", "sets"))
+        fields(move, (*limits, "name", "phase", "failed", "perSide", "description"), ("name", "sets"))
         _text(move["name"], 80)
+        if "description" in move:
+            _text(move["description"])
         for k in limits.keys() & move.keys():
             numeric(move[k], *limits[k])
         require(move.get("phase", "正式") in ("热身", "活动度", "正式"))
@@ -141,6 +143,16 @@ def incoming(db, uid, day, rows):
         "SELECT review_id,data FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'", (uid, day))}
     updated = {v["id"]: v for v in validate(rows)}
     return None if current == updated else rows
+
+
+def pending_counts(db, uid, day):
+    """Send counts with the dashboard state, never the analysis text or media."""
+    counts = {"meal": 0, "work": 0}
+    for raw, in db.execute("SELECT data FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'", (uid, day)):
+        row = json.loads(raw)
+        if row["state"] == "待确认":
+            counts["meal" if row["kind"] == "餐食照片" else "work"] += 1
+    return counts
 
 
 def save(db, uid, day, rows):
@@ -265,6 +277,6 @@ def dispatch(store, db, uid, action, payload):
                 db.execute("INSERT OR REPLACE INTO diary_review_links VALUES(?,?,?,?,?,?)", (*where, kind, row))
             else:
                 db.execute("DELETE FROM diary_review_links" + clause, where)
-    auto = db.execute("SELECT scopes,first FROM diary_auto WHERE user_id=?", (uid,)).fetchone()
+    from . import diary_assistant
     return {"date": day, "targets": targets, "items": _links(db, uid, day, targets),
-            "auto": bool(auto and "reviews" in json.loads(auto[0]) and day >= auto[1])}
+            **diary_assistant.status(db, day)}

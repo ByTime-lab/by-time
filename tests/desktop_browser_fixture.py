@@ -32,6 +32,11 @@ def run(tmp):
 
     def act(name):
         nonlocal pc
+        if name.startswith("{"):
+            payload=json.loads(name)
+            command=payload["action"]
+            assert command in ("mode","status","open","policy","editing","sync")
+            return pc.command(command,payload["data"])
         if name=="start":
             return pc.command("enable",dict(origin=ORIGIN,target="copy",confirm=True,
                 scopes=["training","meals","reviews"],first=DAY))["loginUrl"]
@@ -103,7 +108,8 @@ if __name__=="__main__":
             try:
                 folder.cleanup()
                 break
-            except PermissionError:
-                if retry==19:
+            except OSError as error:
+                # Edge may also create a final session file (directory not empty).
+                if retry==19 or getattr(error,'winerror',None) not in (5,32,145):
                     raise
                 sleep(.25)

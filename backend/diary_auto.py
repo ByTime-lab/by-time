@@ -23,6 +23,22 @@ CREATE TABLE IF NOT EXISTS diary_auto(
  device TEXT NOT NULL, first TEXT NOT NULL, scopes TEXT NOT NULL, checked TEXT, generation INTEGER NOT NULL DEFAULT 0,
  revision INTEGER NOT NULL DEFAULT 0
 );
+-- Capabilities belong to a live grant. A missing flag means unsupported.
+CREATE TABLE IF NOT EXISTS diary_features(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ features TEXT NOT NULL
+);
+-- Only the requested scope is queued. No cookies or browser tickets. Do
+-- not exchange journal rows until this computer has a matching receipt.
+CREATE TABLE IF NOT EXISTS diary_policy(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ first TEXT NOT NULL, scopes TEXT NOT NULL
+);
+-- One reviewed correction at a time. Deleting the device cancels it too.
+CREATE TABLE IF NOT EXISTS diary_decision(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, review_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
@@ -126,6 +142,107 @@ def bind(db, proposed, approved):
     db.execute("INSERT INTO diary_dirty SELECT user_id,day FROM diary_head WHERE user_id=? AND day>=?",
                (UID,proposed["first"]))
     return grant(db)
+
+
+def scope_of(cfg):
+    return {k:cfg[k] for k in ("first","scopes")}
+
+
+def pending_policy(db):
+    row = db.execute("SELECT first,scopes FROM diary_policy WHERE user_id=?", (UID,)).fetchone()
+    if row:
+        return dict(first=row[0],scopes=json.loads(row[1]))
+
+
+def features(db):
+    row=db.execute("SELECT features FROM diary_features WHERE user_id=?", (UID,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def advertised(reply):
+    flags=reply.get("features")
+    if not isinstance(flags,dict):
+        return {}
+    return dict(editableRange=flags.get("editableSyncRange") is True,
+                assistant=flags.get("movementDescriptions") is True,
+                review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
+                perMeal=flags.get("reviewMealRelease")=="per-meal")
+
+
+def changed_policy(db, cfg, request):
+    """Pin the editor to its original grant, even on a legacy re-enrollment."""
+    require_current(db, cfg)
+    require(request.get("confirm") is True and request.get("previous")==scope_of(cfg)
+            and request.get("device")==cfg["device"][:8].upper(),
+            "同步范围已经变化，请重新打开设置核对。")
+    require(not pending_policy(db), "正在等待上次修改的回执，请连接私有日记。")
+    first,scopes = request.get("first"),request.get("scopes")
+    validate_policy(cfg["origin"], first, scopes)
+    scopes = sorted(scopes)
+    require((first,scopes)!=(cfg["first"],cfg["scopes"]), "请先修改起始日期或同步内容。")
+    return dict(first=first,scopes=scopes)
+
+
+def queue_policy(db, cfg, request):
+    pending=changed_policy(db,cfg,request)
+    require(features(db).get("editableRange"), "当前站点需要重新授权，请在登录页核对新范围。")
+    db.execute("INSERT INTO diary_policy VALUES(?,?,?)", (UID,pending["first"],encode(pending["scopes"])))
+
+
+def apply_policy(store, cfg, pending, transfer, active=lambda:True):
+    """Only change local filters on an exact acknowledgement from the same device."""
+    validate_policy(cfg["origin"], pending["first"], pending["scopes"])
+    target = {**cfg,**pending}
+    if not active():
+        raise LinkError("cancel")
+    with closing(store.connect()) as db:
+        require_current(db,cfg)
+        if pending_policy(db)!=pending:
+            raise LinkError("editing")
+    # Probe before sending even a changed scope. A lost receipt may mean
+    # that this device already has the new range on the other side.
+    probe=transfer(dict(action="index",device=cfg["device"],account=cfg["account"]))
+    validate_access(cfg,probe,identity=True)
+    if not all(probe.get(k)==target[k] for k in ("device","first","scopes")):
+        validate_access(cfg,probe)
+        if not advertised(probe).get("editableRange"):
+            # Do not resume with the old, possibly broader permissions.
+            with transaction(store) as db:
+                require_current(db,cfg)
+                if active() and pending_policy(db)==pending:
+                    db.execute("DELETE FROM diary_features WHERE user_id=?",(UID,))
+            raise LinkError("renew")
+        with closing(store.connect()) as db:
+            require_current(db,cfg)
+            if not active() or pending_policy(db)!=pending:
+                raise LinkError("editing")
+        reply = transfer(dict(action="upload",device=cfg["device"],account=cfg["account"],
+                              args=dict(operation="policy",confirm=True,previous=scope_of(cfg),**pending)))
+        validate_access(target,reply)
+        if reply.get("operation")!="policy":
+            raise LinkError("invalid")
+    with transaction(store) as db:
+        require_current(db,cfg)
+        if not active() or pending_policy(db)!=pending:
+            raise LinkError("editing")
+        first = target["first"]
+        changed = target["scopes"]!=cfg["scopes"]
+        # Invalidate only automatic batches that the new scope no longer
+        # covers. Retain stable row IDs and three-way merge baselines.
+        for row in db.execute("SELECT day FROM diary_outbox WHERE user_id=? AND json_extract(state,'$.auto')=? "
+                              "AND (day<? OR ?)",(UID,cfg["device"],first,changed)).fetchall():
+            abort_outbox(db,row[0])
+        db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
+        db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
+                   "WHERE user_id=? AND day>=? AND (day<? OR ?)", (UID,first,cfg["first"],changed))
+        if changed:
+            db.execute("DELETE FROM diary_decision WHERE user_id=?",(UID,))
+        else:
+            db.execute("DELETE FROM diary_decision WHERE user_id=? AND day<?",(UID,first))
+        db.execute("UPDATE diary_auto SET first=?,scopes=?,checked=NULL,revision=revision+1 WHERE user_id=?",
+                   (first,encode(target["scopes"]),UID))
+        db.execute("DELETE FROM diary_policy WHERE user_id=?", (UID,))
+    return dict(again=True,conflicts=[],incoming=0,outgoing=0)
 
 
 def disable(db):
@@ -239,6 +356,7 @@ class Cycle:
         self.incoming = self.outgoing = 0
         self.again = False
         self.latest = {}
+        self.flags = {}
 
     def guard(self):
         if not self.active():
@@ -249,6 +367,8 @@ class Cycle:
         self.guard()
         with transaction(self.store) as db:
             require_current(db, self.cfg)
+            if pending_policy(db):
+                raise LinkError("editing")
             yield db
             self.guard()
 
@@ -257,6 +377,8 @@ class Cycle:
         self.guard()
         with closing(self.store.connect()) as db:
             require_current(db, self.cfg)
+            if pending_policy(db):
+                raise LinkError("editing")
         r = self.transport(dict(action=action, device=self.cfg["device"], account=self.cfg["account"], **params))
         self.guard()
         validate_access(self.cfg, r)
@@ -267,6 +389,8 @@ class Cycle:
         versions, cursor = {}, ""
         while True:
             body = self.request("index", **({"after":cursor} if cursor else {}))
+            if not cursor:
+                self.flags = advertised(body)
             rows, more = body.get("versions"), body.get("more")
             require(isinstance(rows,list) and len(rows)<=512 and type(more) is bool and (not more or len(rows)==512))
             for item in rows:
@@ -285,7 +409,7 @@ class Cycle:
             dirty = {r[0] for r in db.execute("SELECT day FROM diary_dirty WHERE user_id=?", (UID,))}
             existing = {r["day"]:r for r in db.execute(
                 "SELECT * FROM diary_head WHERE user_id=? AND day>=?", (UID,first))}
-            profile = digest([self.cfg["scopes"],False])
+            profile = sync.sync_scope(one(self.cfg,first),assistant=self.flags.get("assistant"))
             subset = {k for s in self.cfg["scopes"] for k in records.SCOPES[s]}
             dates = set(versions) | dates_with_records(db,self.cfg) | dirty
             dates.update(day for day,kind in db.execute(
@@ -319,12 +443,35 @@ class Cycle:
                 self.holds.append(day)
                 return True
             rows,hidden = sync.local(self.store,db,UID,state["config"])
-            changed = sync.local_digest(rows.get(day,{}),hidden,day)!=state["localHash"]
-            if changed and self.latest.get(day,0)==state["version"]:
-                # A stale packet must not be sent after an offline edit.
+            changed = (sync.local_digest(rows.get(day,{}),hidden,day)!=state["localHash"]
+                       or self.latest.get(day,0)!=state["version"])
+            if not changed:
+                packet = sync.outgoing(self.store,db,UID,pending["batch"],True)
+        if changed:
+            # Never resend an obsolete payload to recover its receipt.
+            # If all pushed IDs and values are present in the read-back,
+            # only those exact values become the prior shared baseline.
+            remote=None
+            if state["pushes"] and self.latest.get(day,0)>state["version"]:
+                remote=self.download(day)
+            with self.locked() as db:
+                row=db.execute("SELECT batch FROM diary_outbox WHERE user_id=? AND day=?",(UID,day)).fetchone()
+                if not row or row[0]!=pending["batch"]:
+                    self.again=True
+                    return True
+                if remote is not None:
+                    cfg=one(self.cfg,day)
+                    sync.compare(self.store,db,UID,{**cfg,"bundle":remote})
+                    cloud,=remote["days"]
+                    values={(x["kind"],x["id"]):x["value"] for x in cloud["records"]}
+                    hidden={(x["kind"],x["id"]) for x in cloud.get("hidden",[])}
+                    if (cloud["version"]>state["version"] and not cloud.get("warnings") and
+                            all((p["kind"],p["id"]) not in hidden and
+                                digest(values.get((p["kind"],p["id"])))==digest(p["value"])
+                                for p in state["pushes"])):
+                        remember_pushes(db,day,state)
                 abort_outbox(db,day)
-                return False
-            packet = sync.outgoing(self.store,db,UID,pending["batch"],True,check_fresh=False)
+            return False
         self.send(day, packet)
         # Force another comparison in case previous replies were lost during resolution.
         return False
@@ -359,12 +506,17 @@ class Cycle:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             mark_ready(db,day)
 
+    def download(self, day):
+        cfg=one(self.cfg,day)
+        args={**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
+        extra={"assistant":1} if self.flags.get("assistant") and "reviews" in cfg["scopes"] else {}
+        return self.request("download",args=args,**extra).get("result")
+
     def process(self, day):
         cfg = one(self.cfg,day)
         if self.resume(day):
             return
-        args = {**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
-        data = self.request("download",args=args).get("result")
+        data = self.download(day)
         with self.locked() as db:
             if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID,day)).fetchone():
                 self.holds.append(day)
@@ -382,11 +534,18 @@ class Cycle:
             if (issues or "check-meals" in plan["warnings"]) and "reviews" not in plan and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID,day))
                 return
-            packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"])
+            packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"],assistant=self.flags.get("assistant",False))
         self.send(day,packet)
 
     def run(self):
+        # Only a fresh owner/device/scope-checked read may unlock writes.
         self.latest = self.index()
+        with self.locked() as db:
+            if features(db)!=self.flags:
+                db.execute("INSERT OR REPLACE INTO diary_features VALUES(?,?)",(UID,encode(self.flags)))
+        if "reviews" in self.cfg["scopes"]:
+            from . import diary_assistant
+            diary_assistant.deliver(self)
         for day in self.candidates(self.latest):
             self.guard()
             try:

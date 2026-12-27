@@ -575,8 +575,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionResetError,BrokenPipeError):
             pass
         except Exception:
-            import traceback
-            traceback.print_exc(file=sys.stderr)
+            # A traceback can include diary text, local paths or a rejected secret.
+            print("本机服务请求异常，已隐藏请求内容。",file=sys.stderr)
             self.json_out(500,{"error":"本地服务暂时无法完成此操作。"})
 
     do_GET=do_POST=do_PUT=do_DELETE=do_HEAD=run

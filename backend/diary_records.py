@@ -3,6 +3,7 @@ from datetime import date
 import json
 import math
 import re
+from unicodedata import category, normalize
 from uuid import uuid4
 
 from . import meal_plans, diary_targets, daily_tasks, exercise_catalog, journal, next_meal, performance, planning, training_planner
@@ -68,11 +69,48 @@ def numeric(value, lo, hi, integer=False):
     return number(value, "同步数值", lo, hi, integer)
 
 
+_TEXT_ERROR = "含有不适合同步的文字，请检查名称、链接或私人信息。"
+# Check the projection, not the private source record. These are safeguards
+# against accidental pastes into an otherwise permitted field. They cannot
+# determine from free text whether an ordinary name identifies a person.
+_PRIVATE_TEXT = re.compile(
+    r"[<>\\]|://|//|(?:data|file|blob|mailto|javascript):|base64\s*,"
+    r"|[a-z]:/|(?:^|[\s(])(?:/|[.~]{1,2}/)[^/\s]|/(?:users|private|tmp|home|appdata)/"
+    r"|\.(?:jpe?g|png|gif|webp|heic|bmp|tiff?|mp4|webm|mkv|avi|mov|m4v|sqlite3?|db|pem|pfx)(?![a-z0-9])"
+    r"|@(?!r(?:pe|ir)(?:\d|\b))[a-z_][a-z0-9_-]{2,}|(?:[a-z0-9_-]+\.)+[a-z]{2,}(?![a-z0-9])"
+    r"|localhost(?::[0-9]+|/)"
+    r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3}"
+    r"|(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|\d{11,}"
+    r"|\+(?:[ ().-]{0,3}\d){10,15}|(?<!\d)0\d{2,3}[ -]\d{3,4}[ -]?\d{4}(?!\d)"
+    r"|bearer\b|private[ _-]?key|(?:api[ _-]?key|(?:access[ _-]?|refresh[ _-]?)?token|authorization|cookie|"
+    r"password|secret|密钥|秘钥|口令|密码|验证码|身份证号?)(?:\s*[:=]|\s+[a-z0-9_-]{6,})"
+    r"|(?:sk[-_](?:[a-z]+-)?|gh[opsur]_|github_pat_|xox[baprs]-|(?-i:AIza|AKIA|ASIA))[a-z0-9_-]{8,}"
+    r"|-----BEGIN|[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{6,}|[a-z0-9_+/=-]{32,}",
+    re.I | re.ASCII,
+)
+_ROW_ID = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def ensure_safe_text(value):
+    """Check nested diary projections, including a previously queued batch."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            # IDs are opaque fields, never a reason to trust a label with the same contents.
+            if key == "id" and isinstance(child, str) and _ROW_ID.fullmatch(child):
+                continue
+            ensure_safe_text(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            ensure_safe_text(child)
+    elif isinstance(value, str):
+        require(len(value) <= 1024 and not any(category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in value),
+                _TEXT_ERROR)
+        require(not _PRIVATE_TEXT.search(normalize("NFKC", value)), _TEXT_ERROR)
+
+
 def title(raw, limit=60):
-    # No arbitrary URLs, paths, inline media, multi-line notes or bearer credentials.
-    require(isinstance(raw, str) and 1 <= len(raw.strip()) <= limit
-            and not re.search(r"[\x00-\x1f<>\\]|://|data:|base64,|bearer\s|(?:sk|gh[opsu])[-_][\w-]{10,}", raw, re.I),
-            "名称含有不适合同步的内容，请修改或取消该类别。")
+    require(isinstance(raw, str) and 1 <= len(raw.strip()) <= limit, _TEXT_ERROR)
+    ensure_safe_text(raw)
     return raw.strip()
 
 
@@ -125,6 +163,8 @@ def work_wire(row, analysis):
     if value["measure"] == "reps":
         value["reps"] = row["reps"]
     for native, key in WORK.items():
+        if native=="weight" and row.get("weightUnknown"):
+            continue
         if row.get(native) is not None:
             value[key] = row[native]
     for key in ("failed","perSide"):
@@ -181,6 +221,9 @@ def collect(store, db, uid, first, last, scopes, analysis):
     from .store import METRIC_NUMS
     output, hidden = {}, set()
     def add(day, kind, key, value):
+        # Some projected fields, for example a specialty or preset name, do
+        # not pass through the meal/workout label helpers.
+        ensure_safe_text(value)
         output.setdefault(day,{})[(kind,key)] = value
     if "meals" in scopes:
         for day,key,plan in meal_plans.entries(db,uid,first,last):
@@ -295,6 +338,8 @@ def checked_work(v, day, analysis):
           "sets":v["sets"],"reps":v.get("reps",1),"completedSets":v["completedSets"],
           "perSide":v.get("perSide",False),"failed":v.get("failed",False),
           **{name:v.get(k,0 if name=="weight" else None) for name,k in WORK.items()}}
+    if "kg" not in v and v["measure"]=="reps":
+        data["weightUnknown"]=True
     data["targets"]=data["targets"] or {}
     for field in (*TRAIN_NUMS,"completedSets","distanceMeters","durationSeconds"):
         if data.get(field) is not None:

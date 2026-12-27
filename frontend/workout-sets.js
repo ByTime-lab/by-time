@@ -159,10 +159,22 @@
         if (!ui.dialog.isConnected || version !== queryVersion) return;
         if (!preserve) {
           expanded.clear();
-          rows = data.rows.map(row => ({...row, measure: row.measure || 'reps', phaseOverride: row.phaseOverride ?? null}));
+          rows = data.rows.map(row => ({...row, weight:row.weightUnknown?'':row.weight, measure: row.measure || 'reps', phaseOverride: row.phaseOverride ?? null}));
         }
         revision = data.revision;
         sourceText.textContent = {plan: '当天计划', history: `上次记录${data.sourceDate ? ' · ' + shortDate(data.sourceDate) : ''}`, record: '已有记录'}[data.source] || '';
+        if (Number.isInteger(ctx.observedReps) && !plan && !old && dateInput.value === date &&
+            ctx.observedReps > 0 && ctx.observedReps <= 40 && !preserve) {
+          if (data.hasSameDay || data.source === 'plan' || data.source === 'record') {
+            // A plan could have appeared since opening the video. Never check it off.
+            sourceText.textContent = '视频可见 ' + ctx.observedReps + ' 次';
+            ui.error('当天已有同一动作，请返回训练页核对对应组。');
+            return;
+          } else {
+            rows=[{weight:'',reps:ctx.observedReps,measure:'reps',phase:'work',phaseOverride:'work',done:true,failed:false}];
+            sourceText.textContent='视频可见次数 · 请填写负重，徒手填零';
+          }
+        }
         sheet.hidden = add.hidden = false;
         render();
         if (preserve) classify();

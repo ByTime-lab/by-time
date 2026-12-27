@@ -55,6 +55,15 @@ def digest(x):
     return sha256(encode(canonical(x)).encode()).hexdigest() if x is not None else EMPTY
 
 
+def sync_scope(config, assistant=False):
+    # A snapshot from a pre-assistant client omits move descriptions even
+    # when the source day version is current. Re-read those dates just once.
+    profile = [config["scopes"],config["analysis"]]
+    if assistant and "reviews" in config["scopes"]:
+        profile.append("review-assistant/1")
+    return digest(profile)
+
+
 def local_digest(rows,hidden,day):
     return digest([sorted((k,i,v) for (k,i),v in rows.items()),
                    sorted((k,i) for d,k,i in hidden if d==day)])
@@ -119,7 +128,7 @@ def local(store,db,uid,config):
 
 def changes_request(store,db,uid,config):
     rows,hidden=local(store,db,uid,config)
-    profile=digest([config["scopes"],config["analysis"]])
+    profile=sync_scope(config)
     known={}
     for r in db.execute("SELECT * FROM diary_head WHERE user_id=? AND day BETWEEN ? AND ?",
                         (uid,config["first"],config["last"])):
@@ -181,7 +190,8 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
     for sig, items in buckets.items():
         if not any(p["local"] for p in items) or not any(p["cloud"] for p in items):
             continue
-        if not any(records.has_analysis("meal", p["local"] or p["cloud"]) if sig[0] == "meal"
+        if not any((records.has_analysis("meal", p["local"] or p["cloud"]) or
+                    p["cloud"] and p["remoteId"] in by_slot) if sig[0] == "meal"
                    else p["cloud"] and p["remoteId"] in reviewed for p in items):
             continue
         for p in items:
@@ -447,7 +457,7 @@ def prepare(store,db,uid,data):
     return stage(store,db,uid,config,plans,choices)
 
 
-def stage(store,db,uid,config,plans,choices,*,device=None):
+def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False):
     """Persist the exact approved delta before crossing the process boundary."""
     batch=uuid4().hex
     for plan in plans:
@@ -462,6 +472,7 @@ def stage(store,db,uid,config,plans,choices,*,device=None):
             state["reviews"]=plan["reviews"]
         if device:
             state["auto"]=device
+            state["assistant"]=assistant and "reviews" in config["scopes"]
         state["partial"]=plan.get("partial",False) or "check-meals" in plan["warnings"]
         require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
         db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
@@ -478,6 +489,19 @@ def outgoing(store,db,uid,batch,confirmed,*,check_fresh=True):
             rows,hidden=local(store,db,uid,{**state["config"],"first":day,"last":day})
             require(local_digest(rows.get(day,{}),hidden,day)==state["localHash"],
                     "待发送的记录已经变化。请放弃旧批次，重新比对后再发送。")
+        cfg=parse_config(state["config"])
+        require(state["config"]==cfg and cfg["first"]<=day<=cfg["last"])
+        allowed={kind for scope in cfg["scopes"] for kind in SCOPES[scope]}
+        require(type(state["version"]) is int and 0<=state["version"]<2**53)
+        if state.get("profileHash"):
+            require("setting" in allowed and isinstance(state["profileHash"],str) and DIGEST.fullmatch(state["profileHash"]))
+        for change in state["pushes"]:
+            fields(change,("kind","id","value"),("kind","id","value"))
+            require(isinstance(change["kind"],str) and change["kind"] in allowed and
+                    isinstance(change["id"],str) and KEY_RE.fullmatch(change["id"]))
+            if change["value"] is not None:
+                records.check_value(change["kind"],change["id"],change["value"],day,state["config"]["analysis"])
+        records.ensure_safe_text(state["pushes"])
         packet["days"].append({"date":day,"version":state["version"],"changes":state["pushes"]})
         if state.get("profileHash"):
             packet["days"][-1]["profileHash"]=state["profileHash"]
@@ -534,7 +558,7 @@ def acknowledge(store,db,uid,obj):
                     db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
                                (uid,storage_day,kind,lid,rid,digest(shaped[kind,lid]),signature,protected))
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
-                       (uid,day,digest([cfg["scopes"],cfg["analysis"]]),receipt["version"],
+                       (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],
                         EMPTY if state.get("partial") else local_digest(shaped,blocked,day),stamp()))
             done.append(day)
         db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=? AND day=?",(uid,batch,day))
@@ -544,6 +568,9 @@ def acknowledge(store,db,uid,obj):
 def dispatch(store,db,uid,action,payload):
     require(uid==2,"只有个人档案可以连接私有日记。")
     require(isinstance(payload,dict))
+    if action in ("review-preview","review-confirm"):
+        from . import diary_assistant
+        return diary_assistant.prepare(store,db,action,payload)
     if action in ("reviews","review-link","review-video","review-delete"):
         return diary_reviews.dispatch(store,db,uid,action,payload)
     if action=="status":
