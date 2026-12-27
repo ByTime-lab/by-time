@@ -1,7 +1,10 @@
-"""Synthetic blobs only. Never stage files, touch a repository, or print samples."""
+"""Synthetic blobs and disposable bare Git repositories. Never print sample values."""
 import contextlib
 import io
+import os
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +14,9 @@ from scripts import check_privacy as guard
 OLD = b"1" * 40
 NEW = b"2" * 40
 TIP = b"3" * 40
+PUBLIC = "42+sample@" + "users.noreply.github.com"
+COMMIT = (f"tree {OLD.decode()}\nauthor Test <{PUBLIC}> 1 +0000\n"
+          f"committer Test <{PUBLIC}> 2 +0000\n\nsafe message").encode()
 
 
 def raw(path, mode=b"100644", status=b"M", oid=NEW):
@@ -107,7 +113,8 @@ class PrivacyGuard(unittest.TestCase):
     def test_already_deleted_secret_still_blocks_range(self):
         first, last = raw("README.md", oid=NEW), raw("README.md", status=b"D")
         blob = b"gh" + b"p_" + b"xyz" * 12
-        replies = [OLD, TIP, NEW + b"\n" + TIP, first, str(len(blob)), blob, last]
+        replies = [OLD, TIP, NEW + b"\n" + TIP, first, len(COMMIT), COMMIT, str(len(blob)), blob,
+                   last, len(COMMIT), COMMIT]
         out = io.StringIO()
         with patch.object(guard, "git", side_effect=replies) as git, contextlib.redirect_stdout(out):
             self.assertEqual(guard.check("origin/main..HEAD"), 1)
@@ -115,6 +122,69 @@ class PrivacyGuard(unittest.TestCase):
         self.assertIn("rev-list", git.call_args_list[2].args)
         self.assertIn(NEW.decode()[:10], out.getvalue())
         self.assertNotIn(blob.decode(), out.getvalue())
+
+    def test_identity_must_be_public_noreply_in_both_roles(self):
+        for email in (PUBLIC, "noreply@" + "github.com", "build-bot[bot]@" + "users.noreply.github.com"):
+            self.assertIsNone(guard.inspect_commit(COMMIT.replace(PUBLIC.encode(), email.encode())))
+        for email in ("sam@"+"example.org", "noreply@"+"external.invalid", PUBLIC+".invalid",
+                      PUBLIC+"@invalid", PUBLIC.replace("users.", "host.users."), PUBLIC.upper()+"."):
+            for raw_commit in (COMMIT.replace(PUBLIC.encode(), email.encode(), 1),
+                               COMMIT.replace(PUBLIC.encode(), email.encode()).replace(email.encode(), PUBLIC.encode(), 1)):
+                self.assertEqual(guard.inspect_commit(raw_commit), "提交身份未脱敏")
+        for invalid in (b"broken", COMMIT+b"\xff", COMMIT+b"\x00", COMMIT.replace(b"author ",b"committer "),
+                        COMMIT.replace(b"author ", b"omitted "), COMMIT.replace(b"Test", b"1"+b"39"+b"0"*8)):
+            self.assertTrue(guard.inspect_commit(invalid))
+
+    def test_messages_trailers_and_nonprinting_bytes(self):
+        self.assertIsNone(guard.inspect_commit(COMMIT+b"\n\nCo-authored-by: Example <"+PUBLIC.encode()+b">"))
+        cases = ("sk"+"-proj-"+"x"*35, "更新\n\n回电 139"+"0000"+"0000",
+                 "Co-authored-by: Test <a@"+"internal.test>", "Signed-off-by: Test <demo@"+"example.org>",
+                 "https://example.org/permission?ticket="+"q"*20, "https://example.org/approval#abc",
+                 "https://example.org/access?code=123", "https://synthetic."+"example.chatgpt.site",
+                 "ｓｋ－ｐｒｏｊ－"+"d"*32)
+        for message in cases:
+            self.assertEqual(guard.inspect_commit(COMMIT + b"\n" + message.encode()),
+                             "提交说明或身份含敏感内容")
+        output = io.StringIO()
+        responses = [OLD, TIP, TIP, b"", guard.MAX_COMMIT_BYTES+1]
+        with patch.object(guard, "git", side_effect=responses), contextlib.redirect_stdout(output):
+            self.assertEqual(guard.check("main..new"), 1)
+        self.assertNotIn(TIP.decode()[:10], output.getvalue())
+
+    def test_real_range_in_disposable_repo_no_branch_or_worktree_changes(self):
+        # Use only a temporary object store under the project cache. No inherited
+        # repository, signing, configuration, hook, remote or credential helper.
+        base = guard.ROOT / ".cache" / "test-tmp"
+        self.assertEqual(base.resolve(), base)
+        base.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=base) as folder:
+            env = {k:os.environ[k] for k in ("PATH","SYSTEMROOT","COMSPEC","PATHEXT") if k in os.environ}
+            env.update(TEMP=folder, TMPDIR=folder, TMP=folder, HOME=folder)
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+                       GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_AUTHOR_NAME="Synthetic",
+                       GIT_COMMITTER_NAME="Example", GIT_AUTHOR_EMAIL=PUBLIC, GIT_COMMITTER_EMAIL=PUBLIC)
+            def local(*args, message="", **override):
+                return subprocess.check_output(["git", *args], input=message.encode(), cwd=folder,
+                                               env={**env, **override}, stderr=subprocess.DEVNULL).decode().strip()
+            local("init", "--bare", "--quiet", "--template=")
+            tree = local("mktree")
+            root = local("commit-tree", tree, message="起点")
+            first = local("commit-tree", tree, "-p", root, message="合成测试")
+            marker = "gh" + "p_" + "abc"*10
+            contact = "example-test@" + "users.invalid"
+            second = local("commit-tree", tree, "-p", first, message="合成提交\n\n"+marker)
+            third = local("commit-tree", tree, "-p", second, message="合成作者", GIT_AUTHOR_EMAIL=contact)
+            fourth = local("commit-tree", tree, "-p", third, message="合成提交者", GIT_COMMITTER_EMAIL=contact)
+            tip = local("commit-tree", tree, "-p", fourth, message="最终正常")
+            output = io.StringIO()
+            with patch.object(guard, "ROOT", Path(folder)), patch.dict(os.environ,env,clear=True), \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(guard.check(root+".."+first), 0)
+                self.assertEqual(guard.check(root+".."+tip), 1)
+            report = output.getvalue()
+            self.assertIn("检查 5 个提交、0 个文件版本，拦截 3 项", report)
+            for hidden in (marker, contact, PUBLIC, "合成作者", "合成提交", "Synthetic", second[:10]):
+                self.assertNotIn(hidden, report)
 
     def test_oversize_unmerged_invalid_id_and_range_rejected(self):
         with patch.object(guard, "git", side_effect=[raw("tests/file.py"), guard.MAX_BYTES + 1]), \

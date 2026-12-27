@@ -3,7 +3,7 @@
     python -B scripts/check_privacy.py
     python -B scripts/check_privacy.py --range origin/main..HEAD
 
-Only staged blobs or new file versions from the explicit range are considered.
+Check staged blobs, or commit metadata and new file versions in the explicit range.
 No checkout, hooks, filters, external diff, network, or reading local data files.
 This guard supplements manual review. It cannot identify every personal fact.
 """
@@ -17,9 +17,16 @@ import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BYTES = 8 * 1024 * 1024
+MAX_COMMIT_BYTES = 1024 * 1024
 DIFF = ("--raw", "-z", "--no-abbrev", "--no-renames", "--no-relative",
         "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
 OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+IDENTITY = re.compile(r"(author|committer) ([^<>]+) <([^<>]+)> -?\d+ [+-]\d{4}")
+NOREPLY = re.compile(
+    r"(?ai)(?<![\w.+\[\]-])(?:noreply@github\.com|"
+    r"(?:\d+\+)?[a-z0-9][a-z0-9-]{0,38}(?:\[bot\])?@users\.noreply\.github\.com)(?![\w.+-])")
+PARAMETER_LINK = re.compile(r"(?i)https?://[^\s?#<>]{1,2048}[?#][^\s<>]")
+EMAIL = re.compile(r"(?i)[\w.+-]@[\w.-]+\.[a-z]{2,}\b")
 ROOT_FILES = frozenset("""
     .gitattributes .gitignore agents.md changelog.md readme.md server.py desktop.py
     desktop_browser.py desktop_diary.py desktop_companion.py desktop_reminders.py
@@ -113,7 +120,7 @@ def versions(spec):
         if not OID.fullmatch(raw):
             raise ValueError
         commit = raw.decode("ascii")
-        yield commit[:10], git("diff-tree", "--root", "--no-commit-id", "-r",
+        yield commit, git("diff-tree", "--root", "--no-commit-id", "-r",
                                "--diff-merges=first-parent", *DIFF, commit, "--")
 
 
@@ -165,12 +172,49 @@ def inspect_blob(path, blob):
     return None
 
 
+def inspect_commit(raw):
+    """Check raw Git bytes, without mailmap rewriting or printing identities."""
+    headers, boundary, message = raw.partition(b"\n\n")
+    if not boundary or b"\0" in raw:
+        return "提交格式异常"
+    try:
+        lines = headers.decode("utf-8").split("\n")
+        body = message.decode("utf-8")
+    except UnicodeDecodeError:
+        return "提交编码异常"
+    seen = set()
+    for line in lines:
+        if not line.startswith(("author ", "committer ")):
+            continue
+        match = IDENTITY.fullmatch(line)
+        if not match or match[1] in seen or not NOREPLY.fullmatch(match[3]):
+            return "提交身份未脱敏"
+        seen.add(match[1])
+        body += "\n" + match[2] + "\n" + match[3].split("@")[0].split("+")[-1]
+    if seen != {"author", "committer"}:
+        return "缺少提交身份"
+    # Accept public noreply trailers. Check even message-only and merge commits.
+    body = NOREPLY.sub(lambda m: m[0].split("@")[0].split("+")[-1], unicodedata.normalize("NFKC", body))
+    if EMAIL.search(body) or PARAMETER_LINK.search(body) or inspect_blob("", body.encode()):
+        return "提交说明或身份含敏感内容"
+    return None
+
+
 def check(spec=None):
-    blocked = count = 0
+    blocked = count = commits = 0
     for version, raw in versions(spec):
+        if spec is not None:
+            commits += 1
+            if int(git("cat-file", "-s", version)) > MAX_COMMIT_BYTES:
+                problem = "提交说明超出检查上限"
+            else:
+                problem = inspect_commit(git("cat-file", "commit", version))
+            if problem:
+                print(f"提交 #{commits} 已拦截，{problem}")
+                blocked += 1
         for mode, oid, path in entries(raw):
             count += 1
-            label = f"{version} 文件 #{count}"
+            label = f"{version[:10]} 文件 #{count}"
             if mode not in (b"100644", b"100755") or not allowed(path) or inspect_blob("", path.encode()):
                 print(f"{label} 已拦截，路径、文件类型或链接需核对")
                 blocked += 1
@@ -185,7 +229,8 @@ def check(spec=None):
                 where = f"第 {line} 行" if line else ""
                 print(f"{label} {where}已拦截，{reason}")
                 blocked += 1
-    print(f"检查 {count} 个文件版本，拦截 {blocked} 个。请另行人工核对差异和数据来源。")
+    scope = f"{commits} 个提交、" if spec is not None else ""
+    print(f"检查 {scope}{count} 个文件版本，拦截 {blocked} 项。请另行人工核对差异和数据来源。")
     return int(bool(blocked))
 
 
