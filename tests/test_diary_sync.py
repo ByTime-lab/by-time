@@ -16,7 +16,7 @@ from server import Handler, LocalHTTPServer
 
 TODAY = date.today().isoformat()
 YESTERDAY = (date.today()-timedelta(days=1)).isoformat()
-INFO = {"origin": "https://synthetic.example.chatgpt.site", "protocol": "bytime/1", "account": "1"*64}
+INFO = {"origin": "https://synthetic.example.chatgpt.site", "protocol": diary_sync.PROTOCOL, "account": "1"*64}
 CONFIG = {"first": TODAY, "last": TODAY, "scopes": ["training", "meals", "recovery"], "analysis": False}
 
 
@@ -255,6 +255,14 @@ class Sync(unittest.TestCase):
                 self.assertIsNone(r.getheader("Access-Control-Allow-Origin"))
                 return obj
 
+        from urllib.parse import quote
+        marker="测试隐私查询字段"
+        for path in ("energy?days=", "body-heatmap?days=", "body-heatmap?exercise="):
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=4)) as c:
+                c.request("GET","/api/"+path+quote(marker))
+                res=c.getresponse()
+                self.assertEqual(res.status,400)
+                self.assertNotIn(marker,json.loads(res.read())["error"])
         self.assertEqual(request(200)["suggestedOrigin"], INFO["origin"])
         request(403, mode="demo")
         request(403, method="GET")

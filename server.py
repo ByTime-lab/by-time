@@ -38,6 +38,13 @@ class Problem(Exception):
         self.status,self.message=status,message
 
 
+def query_integer(value, label):
+    # int() includes invalid input in its exception, sometimes including pasted personal data.
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,15}",value):
+        raise Problem(400,label+"格式有误。")
+    return int(value)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version="ByTime/1.0"
     sys_version=""
@@ -373,10 +380,10 @@ class Handler(BaseHTTPRequestHandler):
                     preview=training_plan_model.preview(db,uid,selected,plan,state,engine=q.get("engine"))
                     self.json_out(200,{key:value for key,value in preview.items() if not key.startswith("_")});return
                 if route=="body-heatmap" and method=="GET":
-                    span=int(q.get("days","7"))
+                    span=query_integer(q.get("days","7"),"天数")
                     end=min(selected,date.today().isoformat())
                     start=body_heatmap.period_start(end,span)
-                    exercise=int(q["exercise"]) if "exercise" in q else None
+                    exercise=query_integer(q["exercise"],"动作编号") if "exercise" in q else None
                     if exercise is not None and exercise not in {e["id"] for e in self.store.exercises(db,uid)}:
                         raise Problem(400,"请选择当前档案中的动作。")
                     rows=self.store.records(db,uid,"workouts",first=start,last=end)
@@ -414,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
                     if route=="model":
                         self.json_out(200,modelservice.settings(db,uid));return
                     if route=="energy":
-                        span=int(q.get("days","7"))
+                        span=query_integer(q.get("days","7"),"天数")
                         if not 1<=span<=90:raise Problem(400,"趋势范围应为一至九十天。")
                         rows=self.store.records(db,uid,"meals",last=selected)
                         self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span)});return
@@ -583,7 +590,12 @@ class Handler(BaseHTTPRequestHandler):
             self.json_out(409,{"error":str(exc)})
         except (ValueError,OverflowError) as exc:
             msg=str(exc)
-            self.json_out(400,{"error":msg if any("\u4e00"<=c<="\u9fff" for c in msg) else "提交内容无效。"})
+            # Platform exceptions may contain the field itself. Keep only short
+            # application messages and never reflect filenames, URLs or quotes.
+            safe=(type(exc) is ValueError and len(msg)<=160
+                  and re.match(r"^[\u4e00-\u9fff]",msg)
+                  and not re.search(r"[\x00-\x1f'\"「」/\\@]",msg))
+            self.json_out(400,{"error":msg if safe else "提交内容无效，请核对填写的数值和单位。"})
         except (ConnectionResetError,BrokenPipeError):
             pass
         except Exception:
