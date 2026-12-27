@@ -196,6 +196,24 @@ class ReviewFlow(TestCase):
             self.assertEqual([r["action"] for r in requests],["index"])
             self.assertNotIn("args",requests[0])
 
+    def test_obsolete_payload_is_scrubbed_before_confirmed_or_deleted_refresh(self):
+        from backend import diary_reviews, meal_changes
+        self.queue(self.draft)
+        self.server.records()["version"]+=1
+        self.sync()
+        self.assertEqual(self.current()["decision"]["state"],"stale")
+        self.assertEqual(self.db.execute("SELECT payload FROM diary_decision").fetchone()[0],"{}")
+        self.assertFalse(meal_changes._pending(self.db,2,TODAY))
+        with self.db:
+            diary_reviews.save(self.db,2,TODAY,[self.meal,self.work])
+            self.assertEqual(self.current()["decision"]["state"],"stale")
+            diary_reviews.save(self.db,2,TODAY,[dict(self.meal,state="已记入",recordIds=["food3"]),self.work])
+        self.assertIsNone(self.current()["decision"])
+        with self.db:
+            self.db.execute("INSERT INTO diary_decision VALUES(2,?,?,?,?)", (TODAY,"bar","{}","stale"))
+            diary_reviews.save(self.db,2,TODAY,[])
+        self.assertIsNone(self.current()["decision"])
+
     def test_never_reconfirm_a_new_day_total_while_offline(self):
         self.queue(self.draft)
         with self.db:

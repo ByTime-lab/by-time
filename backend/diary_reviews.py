@@ -158,6 +158,12 @@ def pending_counts(db, uid, day):
 def save(db, uid, day, rows):
     # Keep manual links across edits. Delete only confirmed, missing snapshots.
     ids = {r["id"] for r in rows}
+    # A timed-out confirmation may have completed remotely. Obsolete edits
+    # must not block other actions or persist once the refreshed review is final.
+    stale = db.execute("SELECT review_id FROM diary_decision "
+                       "WHERE user_id=? AND day=? AND state='stale'", (uid, day)).fetchone()
+    if stale and not any(r["id"] == stale[0] and r["state"] == "待确认" for r in rows):
+        db.execute("DELETE FROM diary_decision WHERE user_id=? AND day=? AND state='stale'", (uid, day))
     for rid, in db.execute("SELECT review_id FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'",
                            (uid, day)).fetchall():
         if rid not in ids:

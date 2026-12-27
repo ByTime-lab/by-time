@@ -295,7 +295,7 @@ def deliver(cycle):
             require(args["version"]==snapshot(db,day,data["id"])[1] and result["token"]==saved)
             prepare(cycle.store,db,"review-confirm",{**data,"confirm":True,"token":saved})
         except (ValueError,KeyError,TypeError):
-            db.execute("UPDATE diary_decision SET state='stale' WHERE user_id=?",(UID,))
+            db.execute("UPDATE diary_decision SET state='stale', payload='{}' WHERE user_id=?",(UID,))
             db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?",(UID,))
             return
     reply=cycle.request("upload",args=args)
@@ -309,6 +309,6 @@ def deliver(cycle):
         if success:
             db.execute("DELETE FROM diary_decision WHERE user_id=? AND payload=?",(UID,pending["payload"]))
         else:
-            db.execute("UPDATE diary_decision SET state='stale' WHERE user_id=? AND payload=?",(UID,pending["payload"]))
+            db.execute("UPDATE diary_decision SET state='stale', payload='{}' WHERE user_id=? AND payload=?",(UID,pending["payload"]))
         db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)",(UID,day))
         db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?",(UID,))

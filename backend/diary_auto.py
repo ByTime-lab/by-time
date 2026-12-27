@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS diary_decision(
  user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, review_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL
 );
+UPDATE diary_decision SET payload='{}' WHERE state='stale' AND payload<>'{}';
 CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
