@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+-- Optional local browser transport. Never store a Site cookie, login URL or
+-- the browser's random tab key. Removing the grant also invalidates the tab.
+CREATE TABLE IF NOT EXISTS diary_browser(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ device TEXT NOT NULL, tab_digest TEXT NOT NULL, desktop_id TEXT NOT NULL
+);
 """
 # Both the old and new date matter when moving an entry. Track commits made
 # from any writer, including plan acceptance, imports and the local web UI.
@@ -126,6 +132,21 @@ def disable(db):
     # Manual file transfers have separate consent. Do not remove their receipts.
     db.execute("DELETE FROM diary_outbox WHERE user_id=? AND json_extract(state,'$.auto') IS NOT NULL", (UID,))
     db.execute("DELETE FROM diary_auto WHERE user_id=?", (UID,))
+
+
+def browser_binding(db, config):
+    if config:
+        row = db.execute("SELECT tab_digest,desktop_id FROM diary_browser WHERE user_id=? AND device=?",
+                         (UID, config["device"])).fetchone()
+        if row:
+            return tuple(row)
+
+
+def bind_browser(db, config, binding):
+    require_current(db, config)
+    db.execute("DELETE FROM diary_browser WHERE user_id=?", (UID,))
+    if binding:
+        db.execute("INSERT INTO diary_browser VALUES(?,?,?,?)", (UID, config["device"], *binding))
 
 
 def dates_with_records(db, cfg):

@@ -8,15 +8,20 @@
   const bridge=()=>window.pywebview?.api?.auto_diary;
   let current,mode=null,dialog=null,state=null,pending=false,seen=null,updates=false,refreshing=false,request=0;
   let busy=false,choices={},names,signature='',notified='';
+  // Keep unconfirmed form choices only for this personal session. Never cache
+  // a login URL, device number, or the contents of the clipboard here.
+  let selection=null;
   const personal=()=>current?.mode==='personal';
   function updateButton(s){
     const holder=$('[data-auto-row]'),badge=$('.local-status'),status=document.querySelector('[data-diary-status]');
     if(holder)holder.hidden=!bridge()||!personal();
     const alert=s&&(s.count||['invalid','holds','legacy','checkMeals'].some(k=>s[k]?.length||s[k]>0)||s.status&&(s.enabled||s.code!=='cancel'));
-    const active=!!(s&&(s.enabled||alert||s.code==='grant')&&personal());
+    const granting=s&&['grant','browserGrant'].includes(s.code);
+    const active=!!(s&&personal()&&bridge()&&(s.canBrowser||s.enabled||alert||granting));
+    const setup=active&&!s.enabled&&!granting;
     if(holder&&s){
       holder.querySelector('[data-auto-note]').textContent=s.count?'有 '+s.count+' 处改动需要你选择。':
-        s.status|| (s.code==='queued'?'本机有改动，等待同步。':s.enabled?'上次核对 · '+time(s.checked):'登录一次，启动和保存时自动更新。');
+        s.status|| (granting?'等待你在登录页核对授权。':s.code==='queued'?'本机有改动，等待同步。':s.enabled?'上次核对 · '+time(s.checked):'连接已登录的浏览器，自动更新日记。');
       holder.querySelector('button').textContent=s.count?'处理冲突':'自动同步';
     }
     if(!badge)return;
@@ -25,10 +30,14 @@
     const b=status||document.createElement('button');
     if(!status){b.type='button';b.dataset.action='auto-diary';b.dataset.diaryStatus='';badge.after(b)}
     b.dataset.alert=String(!!alert);
-    b.dataset.phase=s.code;
-    b.textContent=s.count?s.count+' 项冲突':s.code==='grant'?'等待授权':s.code==='syncing'?'同步中':
+    b.dataset.phase=setup?'setup':s.code;
+    const title=setup?'开启自动同步':granting?'等待授权':s.code==='browser'?'连接浏览器':s.count?s.count+' 项冲突':s.code==='syncing'?'同步中':
       s.code==='offline'?'离线待同步':s.code==='login'?'重新登录':alert?'同步待核对':s.code==='queued'?'待同步':s.checked?'已同步':'准备同步';
-    b.title=s.status||('上次核对 · '+time(s.checked));
+    if(b.textContent!==title){
+      b.textContent=title;
+      if(setup)b.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18l-5-5M21 16H3l5 5"/></svg>');
+    }
+    b.title=s.status||(setup?'当前仅在本机保存。点此选择同步范围和登录方式。':granting?'查看并确认授权范围。':'上次核对 · '+time(s.checked));
     if(s.count&&notified!==String(s.count)&&!document.querySelector('dialog[open]')){
       current.toast('日记有 '+s.count+' 项冲突，其他记录照常同步。');
       notified=String(s.count);
@@ -66,7 +75,7 @@
     if(!personal()||busy||pending||document.hidden)return;
     setEditor();
     const detail=!!dialog?.dialog.open;
-    if(!detail&&!state?.enabled&&!state?.status&&state?.code!=='grant')return;
+    if(!detail&&!state?.enabled&&!state?.status&&!['grant','browserGrant'].includes(state?.code))return;
     pending=true;
     const turn=request;
     try{
@@ -88,7 +97,7 @@
   }
   function bind(ctx){
     if(current&&ctx.mode!==current.mode){
-      request++;state=seen=null;updates=false;names=null;dialog?.finish();
+      request++;state=seen=selection=null;updates=false;names=null;dialog?.finish();
     }
     current=ctx;updateButton(state);
     void syncMode();
@@ -110,13 +119,41 @@
     return '<div class="ad-box"><div class="ad-state" role="status"></div><div class="ad-body"></div><div class="ad-errors"></div></div>';
   }
   function configure(s){
-    return '<form id="ad-form"><label class="ad-field">私有日记地址<input name="origin" required autocomplete="off" spellcheck="false" type="url" placeholder="粘贴私有日记首页地址" value="'+esc(s.origin)+'" '+(s.account?'readonly':'')+'></label>'+
+    const draft=selection&&(!s.account||s.origin===selection.origin)?selection:null;
+    const scopes=draft?.scopes||['meals','training'];
+    return '<form id="ad-form"><label class="ad-field">私有日记地址<input name="origin" required autocomplete="off" spellcheck="false" type="url" placeholder="粘贴私有日记首页地址" value="'+esc(draft?.origin||s.origin)+'" '+(s.account?'readonly':'')+'></label>'+
       '<fieldset class="ad-scopes"><legend>自动更新的内容</legend>'+
-      Object.entries(labels).map(([k,v])=>'<label><input name="scope" type="checkbox" value="'+k+'" '+(['meals','training'].includes(k)?'checked':'')+'>'+v+'</label>').join('')+'</fieldset>'+
-      '<label class="ad-date">同步起始日<input type="date" required name="first" value="'+dateAgo(6)+'" min="1900-01-01" max="'+dateAgo(0)+'"></label>'+
-      '<p>启动、记录和托盘运行时自动同步。分析仅下载讲解、食材和时间点，不重复记账。单边删除会同步，双方改动冲突时由你选择。</p>'+
-      '<details><summary>隐私与登录</summary><p>交换范围限于所选日记。原始图片、视频、私人备注、密钥和数据库留在本机。照片估算和深蹲节奏仍需手动确认。登录状态保存在这台电脑，可随时停用。</p></details>'+
-      '<div class="ad-actions"><button type="submit" class="fx-btn fx-primary">登录并核对授权</button></div></form>';
+      Object.entries(labels).map(([k,v])=>'<label><input name="scope" type="checkbox" value="'+k+'" '+(scopes.includes(k)?'checked':'')+'>'+v+'</label>').join('')+'</fieldset>'+
+      '<label class="ad-date">同步起始日<input type="date" required name="first" value="'+esc(draft?.first||dateAgo(6))+'" min="1900-01-01" max="'+dateAgo(0)+'"></label>'+
+      '<p>单边删除会同步，改动冲突时由你选择。分析仅下载，不会重复记账。</p>'+
+      '<details><summary>隐私与登录</summary><p>仅交换所选日记。原始图片、视频、私人备注、密钥和数据库留在本机。照片估算和深蹲节奏仍需手动确认。打开步时、保存记录和托盘运行时都会自动同步。可随时停用。</p></details>'+
+      (s.canBrowser?'<div class="ad-connect"><p>在这台电脑已登录的浏览器里打开链接，同步时请保留该标签页。</p>'+
+        '<div class="ad-actions"><button type="submit" class="fx-btn fx-primary" value="copy">复制登录链接</button>'+
+        '<button type="submit" class="fx-btn fx-secondary" value="browser">用默认浏览器打开</button></div>'+
+        '<button class="ad-text" type="submit" value="embedded">用内置窗口登录</button></div>':
+        '<div class="ad-actions"><button type="submit" class="fx-btn fx-primary">登录并核对授权</button></div>')+'</form>';
+  }
+  function browserPrompt(s){
+    return '<div class="ad-summary"><strong>电脑 '+esc(s.device)+(s.claimed&&s.account?'　账号 '+esc(s.account):'')+'</strong><span>'+esc(s.origin)+'</span>'+
+      '<div class="ad-tags">'+s.scopes.map(k=>'<span>'+labels[k]+'</span>').join('')+'</div><span>'+esc(s.first)+' 起</span></div>'+
+      (s.claimed?'<p>请在浏览器核对电脑编号和账号，再允许连接。同步期间请保留该标签页。</p>':
+        '<p>粘贴到本机浏览器，核对网页上的电脑编号。若浏览器询问，仅允许自己的步时站点连接本机。请勿转发链接。</p>'+
+        '<div class="ad-actions">'+btn('copy','复制登录链接',true)+btn('launch','用默认浏览器打开')+'</div>')+
+      '<div class="ad-date"><span class="ad-remaining"></span>'+btn('cancel','取消连接')+'</div>';
+  }
+  async function copyLink(url){
+    try{
+      await navigator.clipboard.writeText(url);
+      return true;
+    }catch{
+      if(!dialog?.dialog.open)return false;
+      const input=document.createElement('input');
+      input.value=url;input.readOnly=true;input.className='ad-link';
+      input.setAttribute('aria-label','登录链接，请复制后在本机浏览器打开');
+      dialog.body.querySelector('.ad-body').append(input);input.select();
+      try{if(document.execCommand('copy')){input.remove();return true}}catch{}
+      return false;
+    }
   }
   function compare(p,side){
     const v=p[side];
@@ -132,29 +169,38 @@
         ({local:'本机',cloud:'私有日记',both:'两份都保留'})[k]+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
   }
   function render(s){
+    if(s.enabled)selection=null;
     const body=dialog.body.querySelector('.ad-body');
     const prompt=dialog.body.querySelector('.ad-state');
     const error=dialog.body.querySelector('.ad-errors');
-    const login=['login','account','scope','cancel'].includes(s.code);
-    const title=s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.code==='queued'?'本机有改动，等待同步':s.enabled?'已开启自动同步':'仅连接自己的电脑');
+    const login=['login','account','scope','cancel','browser','expired'].includes(s.code);
+    const title=s.code==='browserGrant'?(s.claimed?'请在网页确认':'等待浏览器连接'):s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.code==='queued'?'本机有改动，等待同步':s.enabled?'已开启自动同步':'仅连接自己的电脑');
     prompt.textContent=title;
     prompt.dataset.warn=String(!!(s.status||s.count));
     const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执'],['checkMeals','可能与未授权餐食重复，请在「同步日记」中核对照片估算餐食']].flatMap(([k,t])=>s[k]?.length?[t+'　'+s[k].join('、')]:[]);
     error.textContent=issues.join('\n');
-    const stamp=s.enabled?JSON.stringify([s.device,s.account,s.first,s.scopes,s.conflicts?.map(x=>x.token),s.checkMeals,login]):
+    const stamp=s.code==='browserGrant'?'browser'+s.claimed+s.device:s.enabled?JSON.stringify([s.device,s.account,s.first,s.scopes,s.conflicts?.map(x=>x.token),s.checkMeals,login,s.browser]):
       s.code==='grant'?'grant':'new';
     if(stamp!==signature){
       signature=stamp;
       const keys=new Set(s.conflicts?.map(p=>p.token));
       choices=Object.fromEntries(Object.entries(choices).filter(([k])=>keys.has(k)));
-      if(s.code==='grant')body.innerHTML='<p>请核对站点和授权范围。关闭登录窗口可取消。</p><div class="ad-actions">'+btn('cancel','取消连接')+btn('show','查看登录窗口',true)+'</div>';
+      if(s.code==='browserGrant')body.innerHTML=browserPrompt(s);
+      else if(s.code==='grant')body.innerHTML='<p>请核对站点和授权范围。关闭登录窗口可取消。</p><div class="ad-actions">'+btn('cancel','取消连接')+btn('show','查看登录窗口',true)+'</div>'+
+        (s.canBrowser?'<div class="ad-connect"><p>内置窗口验证失败？切换到已登录的浏览器。</p>'+btn('switch-browser','复制登录链接')+'</div>':'');
       else if(!s.enabled)body.innerHTML=configure(s);
       else body.innerHTML='<article class="ad-summary"><strong>'+esc(s.origin)+'</strong><span>账号 '+esc(s.account)+'　电脑 '+esc(s.device)+'</span>'+
         '<div class="ad-tags">'+s.scopes.map(k=>'<span>'+labels[k]+'</span>').join('')+'</div><span>'+esc(s.first)+' 起 · <span class="ad-last"></span></span></article>'+
+        (s.canBrowser?'<div class="ad-connect">'+(login?
+          '<p>在已登录的浏览器中重连，保留原有范围。</p><div class="ad-actions">'+btn('login-copy','复制登录链接',true)+btn('login-browser','用默认浏览器打开')+'</div>':
+          '<p>'+(s.browser?'同步期间请保留浏览器标签页。':'当前使用内置窗口。')+'</p>'+
+          '<button type="button" class="ad-text" data-ad="login-copy">复制登录链接，换浏览器连接</button>')+'</div>':'')+
         (s.count?'<div class="ad-picks"><p>只需处理有差异的记录。选中的内容将更新到两边。</p>'+s.conflicts.map(conflict).join('')+'</div>':'')+
         '<div class="ad-actions">'+(s.checkMeals?.length?'<button type="button" class="fx-btn" data-action="private-diary">核对餐食</button>':'')+btn('disable','停用自动同步')+
-        (login?btn('login','重新登录',true):s.count?btn('resolve','应用所选版本',true):btn('sync','立即同步',true))+'</div>';
+        (login?btn('login',s.canBrowser?'用内置窗口登录':'重新登录',!s.canBrowser):s.count?btn('resolve','应用所选版本',true):btn('sync','立即同步',true))+'</div>';
     }
+    const remaining=body.querySelector('.ad-remaining');
+    if(remaining)remaining.textContent=(s.claimed?'确认剩余 ':'链接有效期 ')+Math.floor(s.seconds/60)+' 分 '+s.seconds%60+' 秒';
     const summary=body.querySelector('.ad-last');
     if(summary)summary.textContent=(s.checked?'上次核对 ':'')+time(s.checked);
     const resolve=body.querySelector('[data-ad="resolve"]');
@@ -167,13 +213,26 @@
     busy=true;request++;
     dialog.error('');
     try{
-      const r=await ask(action,{...data,detail:true});
+      const {loginUrl,launchError,...r}=await ask(action,{...data,detail:true});
       if(action==='disable')current.toast('本机已停用。两端的记录都会保留。');
       if(action==='resolve'){choices={};signature='';current.toast('已提交选择，将核对最新版本。')}
       if(r.enabled&&!r.conflicts)return;
       if(r.enabled&&seen!=null&&seen!==r.generation)updates=true;
       state=r;updateButton(r);
-      if(dialog.dialog.open)render(r);
+      if(dialog.dialog.open){
+        render(r);
+        if(launchError)dialog.error(launchError);
+        if(loginUrl){
+          dialog.body.querySelector('.ad-link')?.remove();
+          const copied=await copyLink(loginUrl);
+          const note=dialog.body.querySelector('.ad-state');
+          if(note)note.textContent=copied?'已复制，请在本机浏览器粘贴':'请手动复制下方链接';
+          if(copied){
+            const button=dialog.body.querySelector('[data-ad="copy"]');
+            if(button)button.textContent='再次复制登录链接';
+          }
+        }
+      }
     }catch(e){noteError(e)}
     finally{busy=false}
   }
@@ -195,11 +254,13 @@
       if(!/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.chatgpt\.site$/.test(origin))return dialog.error('请填写完整的私有日记地址。');
       const scopes=data.getAll('scope');
       if(!scopes.length)return dialog.error('请至少选一项记录。');
-      void perform('enable',{origin,scopes,first:data.get('first'),confirm:true});
+      selection={origin,scopes,first:data.get('first')};
+      void perform('enable',{...selection,confirm:true,target:e.submitter?.value||(state?.canBrowser?'copy':'embedded')});
     });
     dialog.body.addEventListener('click',e=>{
       const key=e.target.closest('[data-ad]')?.dataset.ad;
       if(!key)return;
+      if(key==='login-copy'||key==='login-browser')return void perform('login',{target:key.slice(6)});
       if(key==='disable'&&!confirm('停止本机自动同步？未传出的改动会留在本机，两端已有记录都会保留。'))return;
       void perform(key,key==='resolve'?{choices}:key==='disable'?{confirm:true}:{});
     });

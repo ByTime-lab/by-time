@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from backend import diary_auto as auto, diary_sync as sync
+from desktop_browser import BrowserTab
 
 PAGE = "/sync/desktop"
 POLL = 90
@@ -22,6 +23,8 @@ ERRORS = {
     "unavailable":"暂时无法连接私有日记，将自动重试。",
     "cancel":"已取消连接。",
     "manual":"请先处理手动同步的待确认批次。",
+    "browser":"等待浏览器连接，改动已留在本机。",
+    "expired":"登录链接已过期，请重新生成。",
 }
 
 
@@ -240,7 +243,8 @@ class AccountWindow:
 
 
 class DesktopDiary:
-    def __init__(self, store, cache, url, factory=AccountWindow):
+    def __init__(self, store, cache, url, factory=AccountWindow, *, relay=None):
+        self.relay=relay
         self.store, self.cache, self.url, self.factory=store,cache,url,factory
         self.host=self.timer=self.link=self.proposal=None
         self.pending_changes=False
@@ -281,6 +285,7 @@ class DesktopDiary:
         with closing(self.store.connect()) as db:
             db.execute("PRAGMA busy_timeout=75")
             self.grant=auto.grant(db)
+            self.browser_binding=auto.browser_binding(db,self.grant)
             self.pending_changes=bool(self.grant and db.execute(
                 "SELECT 1 FROM diary_dirty WHERE user_id=2 LIMIT 1").fetchone())
             row=db.execute("SELECT checked,generation FROM diary_auto WHERE user_id=2").fetchone()
@@ -295,6 +300,8 @@ class DesktopDiary:
         self.proposal=None
         self.choices={}
         if self.link:
+            if self.relay:
+                self.relay.current=None
             old,self.link=self.link,None
             old.close()
 
@@ -353,14 +360,20 @@ class DesktopDiary:
 
     def snapshot(self,detail=False):
         enabled=bool(self.grant)
+        tab=self.link if isinstance(self.link,BrowserTab) else None
+        pairing=bool(tab and tab.pairing)
         if not self.personal:
             code="paused"
+        elif pairing:
+            code="browserGrant"
         elif self.proposal:
             code="grant"
         elif self.error:
             code=self.error
         elif not enabled:
             code="off"
+        elif self.browser_binding and (not self.link or tab and not tab.ready):
+            code="browser"
         elif self.busy or self.link and not self.link.ready:
             code="syncing"
         elif self.pending_changes or self.choices:
@@ -372,17 +385,24 @@ class DesktopDiary:
         if not detail:
             changes={k:len(v) for k,v in changes.items()}
         info=dict(enabled=enabled,code=code,status=ERRORS.get(code,""),checked=self.checked,
+                  browser=bool(tab or self.browser_binding),canBrowser=self.relay is not None,
                   generation=self.seen,count=len(conflicts),incoming=self.report.get("incoming",0),
                   outgoing=self.report.get("outgoing",0),**changes)
         if detail:
             fields=self.proposal or self.grant or {}
+            if pairing:
+                info.update(claimed=tab.awaiting,seconds=max(0,int(tab.until-monotonic())))
             info.update(origin=fields.get("origin") or (self.bound["origin"] if self.bound else sync.site_hint(self.cache)),
-                        account=(fields.get("account") or (self.bound["account"] if self.bound else ""))[:8].upper(),
+                        account=(fields.get("account") or (tab and tab.last_identity) or
+                                 (self.bound["account"] if self.bound else ""))[:8].upper(),
                         device=fields.get("device","")[:8].upper(),scopes=fields.get("scopes",[]),
                         first=fields.get("first"),conflicts=conflicts)
         return info
 
     def command(self,action,data):
+        target=data.get("target","embedded")
+        if action in ("login","enable") and target not in ("copy","browser","embedded"):
+            raise ValueError("请选择登录方式。")
         if action=="mode":
             selected=data.get("mode")=="personal"
             if self.personal!=selected:
@@ -426,7 +446,7 @@ class DesktopDiary:
             self.attempt=0
             self.proposal=proposal
             self.report={}
-            self.open_window(proposal["origin"],True)
+            return self.start_login(proposal["origin"],target)
         elif action=="disable" and data.get("confirm") is True:
             previous=self.grant
             link=self.link
@@ -450,13 +470,21 @@ class DesktopDiary:
                 self.reload_grant()
                 self.report={}
                 self.error=""
-        elif action=="cancel" and self.proposal:
+        elif action=="cancel" and (self.proposal or isinstance(self.link,BrowserTab) and self.link.pairing):
             self.terminate()
-        elif action=="show" and self.proposal and self.link:
+            self.next=0
+        elif action in ("copy","launch") and isinstance(self.link,BrowserTab) and self.link.pairing:
+            return self.invitation(action)
+        elif action=="show" and self.proposal and self.link and not isinstance(self.link,BrowserTab):
             self.link.show()
+        elif action=="switch-browser" and self.proposal and self.relay and not isinstance(self.link,BrowserTab):
+            proposal=self.proposal
+            self.terminate()
+            self.proposal=proposal
+            return self.start_login(proposal["origin"],"copy")
         elif action=="login" and self.grant:
             self.terminate()
-            self.open_window(self.grant["origin"],True)
+            return self.start_login(self.grant["origin"],target)
         elif action=="sync" and self.grant:
             self.error=""
             self.next=0
@@ -475,6 +503,31 @@ class DesktopDiary:
         elif action!="status":
             return self.snapshot()
         return self.snapshot(action=="open" or data.get("detail") is True)
+
+    def invitation(self, action):
+        info=self.snapshot(True)
+        if action=="copy":
+            # Only returned to the foreground local UI on a user's request.
+            info["loginUrl"]=self.link.url
+        else:
+            try:
+                self.link.show()
+            except ValueError as error:
+                info["launchError"]=str(error)
+        return info
+
+    def start_login(self,origin,target):
+        if target=="embedded" or not self.relay:
+            self.open_window(origin,True)
+            return self.snapshot(True)
+        self.open_browser(origin,invite=True)
+        return self.invitation("copy" if target=="copy" else "launch")
+
+    def open_browser(self,origin,*,invite):
+        self.error=""
+        self.link=BrowserTab(self,origin,invite=invite)
+        self.relay.current=self.link
+        self.deadline=self.link.until
 
     def dispatch(self,func):
         if not self.closed and not self.host.IsDisposed:
@@ -517,6 +570,10 @@ class DesktopDiary:
             self.link.post("propose",{k:self.proposal[k] for k in ("device","account","scopes","first")})
             self.deadline=monotonic()+600
         else:
+            if self.browser_binding and not isinstance(self.link,BrowserTab):
+                with auto.transaction(self.store) as db:
+                    auto.bind_browser(db,self.grant,None)
+                self.browser_binding=None
             self.link.hide()
             self.deadline=0
             self.next=0
@@ -525,7 +582,9 @@ class DesktopDiary:
         if not self.proposal or not self.personal:
             raise auto.LinkError("cancel")
         with auto.transaction(self.store) as db:
-            auto.bind(db,self.proposal,result)
+            config=auto.bind(db,self.proposal,result)
+            if isinstance(self.link,BrowserTab):
+                auto.bind_browser(db,config,self.link.binding)
         self.proposal=None
         self.reload_grant()
         self.link.hide()
@@ -542,6 +601,14 @@ class DesktopDiary:
             return
         now=monotonic()
         try:
+            if isinstance(self.link,BrowserTab):
+                if self.link.pairing:
+                    if now>=self.link.until:
+                        self.fail("expired")
+                    return
+                if self.link.ready and now-self.link.last_seen>50 and self.grant:
+                    self.fail("browser")
+                    self.next=0
             if self.deadline and now>=self.deadline:
                 if not self.grant and not self.proposal:
                     self.terminate()
@@ -572,7 +639,10 @@ class DesktopDiary:
             if not self.local():
                 return
             if not self.link:
-                self.open_window(self.grant["origin"], False)
+                if self.browser_binding and self.relay:
+                    self.open_browser(self.grant["origin"],invite=False)
+                else:
+                    self.open_window(self.grant["origin"], False)
             elif self.link.ready and not self.link.pending:
                 self.run()
         except Exception:

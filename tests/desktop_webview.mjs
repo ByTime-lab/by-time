@@ -378,6 +378,22 @@ try {
       state.workouts.some(w=>w.setRole==='top' && w.targets.weight[1]===60);
   })()`);
   assert.equal(persisted, true, '重新启动后没有读回餐食。');
+  // Verify the shipped bridge on an isolated profile without touching the system clipboard.
+  await evaluate(`localStorage.setItem('bytime-mode','personal');location.replace('/?check=browser#profile')`);
+  await waitFor(()=>evaluate(`!!document.querySelector('[data-auto-row]:not([hidden]) button')`),'桌面版未显示自动同步。');
+  await waitFor(()=>evaluate(`document.querySelector('[data-diary-status]')?.textContent==='开启自动同步'`),'缺少顶部同步入口。');
+  await evaluate(`document.querySelector('[data-diary-status]').click()`);
+  await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未找到复制登录链接。');
+  await evaluate(`(()=>{
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.testInvitation=text}}});
+    document.querySelector('#ad-form [name=origin]').value='https://synthetic.example.chatgpt.site';
+    document.querySelector('#ad-form [value=copy]').click();
+  })()`);
+  await waitFor(()=>evaluate(`!!window.testInvitation`),'授权链接没有返回桌面窗口。');
+  assert.equal(await evaluate(`window.testInvitation.startsWith('https://synthetic.example.chatgpt.site/sync/browser#${port}.')`),true);
+  assert.equal(await evaluate(`document.body.innerText.includes(window.testInvitation)`),false);
+  await evaluate(`document.querySelector('[data-ad=cancel]').click()`);
+  await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未能取消待确认的浏览器授权。');
   await quitWindow();
   console.log('桌面图标、独立透明桌宠、托盘及后台提醒、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
 } catch (error) {

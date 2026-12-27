@@ -18,6 +18,7 @@ from desktop_companion import Companion
 from desktop_tray import attach_tray
 from desktop_reminders import DesktopReminders
 from desktop_diary import DesktopDiary
+from desktop_browser import BrowserRelay, ROUTE
 from server import Handler, WEB
 
 
@@ -92,6 +93,18 @@ class DesktopHandler(Handler):
     def log_message(self, format, *args):
         pass
 
+    def do_POST(self):
+        if self.path == ROUTE:
+            self.server.diary_relay.serve(self)
+        else:
+            super().do_POST()
+
+    def do_OPTIONS(self):
+        if self.path == ROUTE:
+            self.server.diary_relay.serve(self)
+        else:
+            self.json_out(403, {"error":"不接受跨站请求。"})
+
 
 class DesktopHTTPServer(ThreadingHTTPServer):
     request_queue_size = 64
@@ -105,12 +118,13 @@ class DesktopHTTPServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def desktop_service(paths, port, store=None):
+def desktop_service(paths, port, store=None, relay=None):
     try:
         server = DesktopHTTPServer(("127.0.0.1", port), DesktopHandler)
     except OSError as error:
         raise StartupError(f"步时无法启动本机端口 {port}。若步时已在后台运行，可在系统托盘打开或退出。") from error
     with server:
+        server.diary_relay = relay or BrowserRelay()
         server.RequestHandlerClass = partial(DesktopHandler, store=store or Store(paths.database), cache_dir=paths.cache)
         service = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, name="ByTimeDesktopHTTP")
         service.start()
@@ -153,12 +167,13 @@ def show_window(paths, port):
     webview.settings["ALLOW_FILE_URLS"] = False
     icon = WEB / "brand.ico"
     store = Store(paths.database)
-    with desktop_service(paths, port, store) as url:
+    relay = BrowserRelay()
+    with desktop_service(paths, port, store, relay) as url:
         window = webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
                                       background_color="#111312", text_select=True)
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
         reminders = DesktopReminders(store, companion)
-        diary = DesktopDiary(store, paths.cache, url)
+        diary = DesktopDiary(store, paths.cache, url, relay=relay)
         def open_private_diary():
             # Only the existing loopback UI, never an address from script arguments.
             import webbrowser

@@ -1,0 +1,161 @@
+// Run against a separate, locally built private Site. No account or external requests.
+import {existsSync} from 'node:fs';
+import {mkdir} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
+import {resolve,join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import assert from 'node:assert/strict';
+
+const checkout=resolve(process.argv[2]);
+const {chromium}=await import(pathToFileURL(resolve(process.argv[3])));
+const executablePath=[process.env.BYTIME_BROWSER,'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);
+assert.ok(executablePath&&existsSync(join(checkout,'dist/server/index.js')));
+const origin='https://synthetic.example.chatgpt.site';
+const pause=ms=>new Promise(ok=>setTimeout(ok,ms));
+const outside=[],errors=[],actions=[];
+const out=resolve('test-results');
+await mkdir(out,{recursive:true});
+function pipe(command,argv,cwd){
+  const child=spawn(command,argv,{cwd,windowsHide:true,stdio:['pipe','pipe','inherit']});
+  const exited=new Promise(resolveExit=>child.once('close',resolveExit));
+  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  let tail=Promise.resolve();
+  const send=msg=>{
+    const run=tail.then(async()=>{
+      if(msg!==undefined)child.stdin.write((typeof msg==='string'?msg:JSON.stringify(msg))+'\n');
+      const {value,done}=await lines.next();
+      if(done)throw Error('测试服务已关闭');
+      const r=JSON.parse(value);
+      assert.ok(!r?.error,r?.error);
+      return r;
+    });
+    tail=run.catch(()=>{});
+    return run;
+  };
+  return Object.assign(send,{end:async()=>{
+    child.stdin.end();
+    assert.equal(await exited,0,command+' 测试进程未正常退出');
+  }});
+}
+const pc=pipe('python',['-B','tests/desktop_browser_fixture.py'],process.cwd());
+const site=pipe(process.execPath,['--no-warnings',resolve('tests/desktop_site_worker.mjs')],checkout);
+const cloud=(name,args)=>site({name,args});
+let browser,ctx,page,local;
+async function waitFor(check,seconds=20){
+  const until=Date.now()+seconds*1000;
+  let last;
+  while(Date.now()<until){
+    last=await pc('tick');
+    if(await check(last))return last;
+    await pause(140);
+  }
+  throw Error('超时，电脑状态 '+last?.code+'，已请求 '+actions.join(','));
+}
+const shot=async (p,name)=>{
+  await p.waitForTimeout(160);
+  await p.screenshot({path:join(out,'diary-browser-'+name+'.png'),fullPage:true,animations:'disabled'});
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+};
+async function open(url){
+  const p=await ctx.newPage();
+  p.on('pageerror',e=>errors.push(e.message.slice(0,90)));
+  try{await p.goto(url)}catch{throw Error('隔离浏览器未能打开测试站点')}
+  return p;
+}
+async function visible(p,text){
+  try{await p.getByText(text).first().waitFor({timeout:11000})}
+  catch{throw Error('找不到 '+text+'，当前页面 '+(await p.locator('body').innerText()).slice(0,190))}
+}
+try{
+  const started=await pc();
+  local=started.local;
+  const date=started.day;
+  await cloud('log_day',{date,meals:[{slot:'午餐',items:[{name:'米饭',grams:160}]}]});
+  await cloud('save_analysis',{date,summary:'卧推逐次复盘',limits:'仅测试',analysis:{kind:'动作视频',name:'卧推',view:'侧面',
+    duration:6,sampleSeconds:.1,reps:[{start:1,bottom:2,rise:2.5,end:3.5}],marks:[{at:2,label:'最低点',observation:'观察'}]}});
+  browser=await chromium.launch({executablePath,headless:true,args:['--disable-background-networking','--no-first-run']});
+  ctx=await browser.newContext({locale:'zh-CN',serviceWorkers:'block',viewport:{width:960,height:760}});
+  // Normal browser permission, confined to the synthetic test origin.
+  const session=await browser.newBrowserCDPSession();
+  const {browserContextIds}=await session.send('Target.getBrowserContexts');
+  assert.equal(browserContextIds.length,1);
+  const permission=setting=>session.send('Browser.setPermission',{permission:{name:'loopback-network'},setting,
+    origin,browserContextId:browserContextIds[0]});
+  let granular=true;
+  try{await permission('denied')}catch{granular=false;await ctx.grantPermissions(['local-network-access'],{origin})}
+  await ctx.route('**/*',async route=>{
+    const req=route.request();
+    const u=new URL(req.url());
+    if(u.origin===new URL(local).origin&&u.pathname==='/api/desktop/diary-browser')return route.continue();
+    if(u.origin!==origin){outside.push(u.origin);return route.abort()}
+    try{
+      const body=req.postData();
+      if(u.pathname==='/api/sync/auto')actions.push(JSON.parse(body).action);
+      const r=await site({url:req.url(),method:req.method(),body,headers:await req.allHeaders()});
+      await route.fulfill({status:r.status,contentType:r.type,body:Buffer.from(r.data,'base64')});
+    }catch(e){errors.push(String(e).slice(0,110));await route.abort().catch(()=>{})}
+  });
+  const login=await pc('start');
+  page=await open(login);
+  if(granular){
+    await visible(page,'暂时无法连接');
+    assert.equal((await pc('tick')).claimed,false);
+    await permission('granted');
+    await page.getByRole('button',{name:'重试连接'}).click();
+  }
+  await visible(page,'允许自动同步');
+  assert.equal(new URL(page.url()).hash,'');
+  assert.equal((await pc('tick')).enabled,false);
+  assert.ok(!actions.includes('enroll'));
+  assert.equal(await page.evaluate(()=>JSON.stringify(sessionStorage).includes('ticket')),false);
+  await shot(page,'authorize');
+  await page.setViewportSize({width:345,height:795});
+  await shot(page,'narrow');
+  const duplicate=await open(login);
+  await visible(duplicate,'这条链接已使用');
+  await duplicate.close();
+  await page.reload();
+  await visible(page,'允许自动同步');
+  await page.getByRole('button',{name:'允许自动同步'}).click();
+  await visible(page,'已连接步时');
+  const first=await waitFor(x=>x.checked&&x.enabled&&x.code==='on');
+  assert.deepEqual(await pc('inspect'),{meals:1,training:0,reviews:1});
+  await shot(page,'linked');
+  await pc('write');
+  await waitFor(x=>x.outgoing===1&&x.code==='on');
+  const history=async()=>(await cloud('history',{end:date,days:1,details:true})).daily[0];
+  let records=await history();
+  assert.equal(records.workouts.length,1);
+  assert.equal(records.training.volumeKg,700);
+  assert.ok(!JSON.stringify(records).includes('不要上传这条备注'));
+  await cloud('log_day',{date,workouts:[{name:'深蹲',sets:2,kg:40,reps:5}]});
+  await pc('restart');
+  const second=await waitFor(x=>x.incoming===1&&x.code==='on',32);
+  assert.equal(first.device,second.device);
+  assert.deepEqual(await pc('inspect'),{meals:1,training:2,reviews:1});
+  await page.close();
+  const other=await pc('reconnect');
+  page=await open(origin+'/sync/browser');
+  await visible(page,'如果登录时丢失了链接');
+  await page.locator('form input').fill(other);
+  await page.getByRole('button',{name:'连接本机'}).click();
+  await visible(page,'重新连接这台电脑');
+  await page.getByRole('button',{name:'重新连接'}).click();
+  await visible(page,'已连接步时');
+  await waitFor(x=>x.code==='on');
+  assert.equal(actions.filter(x=>x==='enroll').length,1);
+  assert.equal((await history()).workouts.length,2);
+  await pc('disable');
+  await visible(page,'已停用这台电脑');
+  assert.equal(actions.at(-1),'forget');
+  assert.equal((await pc('tick')).enabled,false);
+  assert.deepEqual(outside,[]);
+  assert.deepEqual(errors,[]);
+}finally{
+  if(errors.length)console.error(errors.slice(-2));
+  await browser?.close();
+  await Promise.all([pc.end(),site.end()]);
+}
+console.log('通过 已登录浏览器、一次性链接、刷新、双向增量、分析去重、重启续接、重连、撤销和正常退出。');
