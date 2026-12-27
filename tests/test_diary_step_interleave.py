@@ -396,6 +396,71 @@ class StepInterleave(TestCase):
             self.pc.cfg = auto.bind(self.pc.db, new, self.pc.journal.policy)
         self.assert_settled([40, 42, 42], 1)
 
+    def test_multiple_changed_sets_keep_the_remote_order_and_identity_after_reenrollment(self):
+        self.start(4)
+        self.peer.complete(40, 42, 44)
+        self.assert_clean(self.peer.sync())
+        self.assert_clean(self.pc.sync())
+        previous = dict(self.pc.journal.records()["records"])
+        with self.pc.db:
+            sync.dispatch(self.pc.store, self.pc.db, 2, "revoke", {"confirm": True})
+            for row in self.pc.rows():
+                if row["weight"] in (40, 44):
+                    self.pc.store.write(self.pc.db, 2, "workouts", "PUT", row["id"], {"weight": row["weight"]+5})
+            new = auto.new_grant(ORIGIN, TODAY, ["training"])
+            self.pc.journal.policy.update(new)
+            self.pc.cfg = auto.bind(self.pc.db, new, self.pc.journal.policy)
+        result = self.pc.sync()
+        issue, = result["conflicts"]
+        self.assertEqual(result["incoming"] + result["outgoing"], 0)
+        self.assert_clean(self.pc.sync(choices={issue["token"]:"local"}))
+        updated = self.pc.journal.records()["records"]
+        self.assertEqual(set(previous), set(updated))
+        self.assertEqual([updated[k]["kg"] for k in previous if previous[k]["completedSets"]], [45,42,49])
+        self.assert_settled([45, 42, 49], 1)
+
+    def rebind_with_one_changed_set(self):
+        self.start(4)
+        self.peer.complete(40, 42, 42)
+        self.assert_clean(self.peer.sync())
+        self.assert_clean(self.pc.sync())
+        with self.pc.db:
+            sync.dispatch(self.pc.store, self.pc.db, 2, "revoke", {"confirm": True})
+            selected = next(r for r in self.pc.rows() if r["weight"] == 42)
+            self.pc.store.write(self.pc.db, 2, "workouts", "PUT", selected["id"], {"weight": 47})
+            new = auto.new_grant(ORIGIN, TODAY, ["training"])
+            self.pc.journal.policy.update(new)
+            self.pc.cfg = auto.bind(self.pc.db, new, self.pc.journal.policy)
+        result = self.pc.sync()
+        self.assertEqual((result["incoming"], result["outgoing"]), (0, 0))
+        issue, = result["conflicts"]
+        self.assertEqual((issue["kind"],issue["action"]), ("work","overlap"))
+        self.assert_local(self.pc, [40, 42, 47], 1)
+        self.assertEqual([r["kg"] for r in issue["cloud"]], [42])
+        self.assertEqual([r["kg"] for r in issue["local"]], [47])
+        return issue["token"]
+
+    def test_changed_dose_after_reenrollment_reuses_original_row_on_decision(self):
+        token = self.rebind_with_one_changed_set()
+        self.assert_clean(self.pc.sync(choices={token:"local"}))
+        self.assert_settled([40, 42, 47], 1)
+
+    def test_distinct_sets_after_reenrollment_only_accumulate_by_choice(self):
+        token = self.rebind_with_one_changed_set()
+        self.assert_clean(self.pc.sync(choices={token:"both"}))
+        self.assert_settled([40, 42, 42, 47], 1)
+
+    def test_differs_from_planned_dose_and_unrelated_new_actual_no_false_match(self):
+        self.start()
+        self.peer.complete(43)
+        self.assert_clean(self.peer.sync())
+        before = self.pc.rows()
+        with self.pc.db:
+            self.pc.store.write(self.pc.db, 2, "workouts", "POST", None,
+                dict(date=TODAY, exerciseId=before[0]["exerciseId"], sets=1, reps=4, weight=56, done=True))
+        self.assert_clean(self.pc.sync())
+        self.assertEqual(sum(w["completedSets"] for w in self.pc.rows()), 2)
+
     def manual(self):
         cfg = auto.one(self.pc.cfg, TODAY)
         request = sync.dispatch(self.pc.store, self.pc.db, 2, "query", cfg)

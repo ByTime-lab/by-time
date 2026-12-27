@@ -237,6 +237,31 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
     return held
 
 
+def check_unmatched_sets(day, fresh, reserved):
+    """After an identity reset a changed load can be the same set.
+
+    Exact occurrences have already been matched once. Do not collapse
+    unrelated warmups into working sets, or plans into performed work.
+    Only compare unmatched rows outside an active continuation.
+    """
+    groups = {}
+    for p in fresh:
+        if p["kind"] != "work" or "group" in p or p["remoteId"] in reserved:
+            continue
+        value = p["cloud"] or p["local"]
+        kind = "failed" if value.get("failed") else "actual" if value["completedSets"] else "plan"
+        sig = (diary_reviews.exercise_key(value["name"]),value["measure"],value["phase"],kind)
+        groups.setdefault(sig, []).append(p)
+    for sig, items in groups.items():
+        if not any(p["local"] for p in items) or not any(p["cloud"] for p in items):
+            continue
+        # Replacing multiple individual steps can detach an existing
+        # scheduled movement. Preserve identifiers for one-to-one changes.
+        key = day + "/dose/" + digest([sig, sorted((p["id"], p["remoteId"]) for p in items)])
+        for p in items:
+            p["group"] = key
+
+
 def _step_partition(day, baseline, local_rows, remote_rows, links, blocked, protected, analysis):
     """Never expose part of a private exercise or absorb an unrelated, identical set.
 
@@ -417,6 +442,7 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
             for p in items:
                 p["group"]=day+"/group/"+sig
     held=check_review_collisions(db,uid,day,fresh,remote.get("reviews",[]),unmatched_local,unmatched_cloud)
+    check_unmatched_sets(day, fresh, suffixes | local_steps)
     records.meal_plans.flag_overlaps(day,fresh)
     if held:
         result=[p for p in result if not p.get("held") and p["kind"]!="complete"]
@@ -513,6 +539,15 @@ def select_ops(plan, choices):
     for p in plan["pairs"]:
         if "group" in p and choices.get(p["group"])!="both":
             groups.setdefault(p["group"],[]).append(p)
+    replacements = {}
+    for key, entries in groups.items():
+        left = [p for p in entries if p["local"] is not None]
+        right = [p for p in entries if p["cloud"] is not None]
+        # The user chose one side. Apply equal-length dose corrections in
+        # the same order as the preview. Never replace scheduled step IDs
+        # with delete-and-insert pairs for the same set.
+        if len(left) == len(right) and (len(left) == 1 or "/dose/" in key):
+            replacements[key] = {a["id"]:b for a,b in zip(left,right)}
     for p in plan["pairs"]:
         kind,lid,rid=p["kind"],p["id"],p["remoteId"]
         action=p["action"]
@@ -520,11 +555,10 @@ def select_ops(plan, choices):
             choice=choices.get(p["group"])
             require(choice in ("local","cloud","both"),"请核对可能重复的记录，选择保留的内容。")
             if choice!="both":
-                entries=groups[p["group"]]
-                if len(entries)==2:
+                if p["group"] in replacements:
                     if p["local"] is None:
                         continue
-                    other=next(x for x in entries if x["cloud"] is not None)
+                    other=replacements[p["group"]][lid]
                     rid=other["remoteId"]
                     p={**p,"cloud":other["cloud"]}
                 action="push" if choice=="local" else "pull"
