@@ -343,6 +343,8 @@ def clean_meal(data):
             if portion is not None:
                 portion=number(portion,"菜品分量",0.1,10000)
             raw_ingredients = dish.get("ingredients")
+            if raw_ingredients is not None and dish.get("items", []) != []:
+                raise ValueError("请选择按克数或按比例填写食材。")
             reference = dish.get("referenceDishId")
             batch = None
             cooked = dish.get("yieldGrams")
@@ -673,6 +675,9 @@ class Store:
             d,name,dishes=clean_meal(data)
             if d>date.today().isoformat():
                 raise ValueError("实际用餐不能选未来日期，可先加入用餐计划。")
+            if (("labelSource" in data) != ("labelValues" in data)
+                    or "labelValues" in data and not isinstance(data["labelValues"],dict)):
+                raise ValueError("请同时填写营养数值和来源。")
             label_values=data.get("labelValues")
             if old and not _restore_meal:
                 meal_changes.protect_source(db,rec,dishes,data.get("labelSource") if label_values is not None else None)

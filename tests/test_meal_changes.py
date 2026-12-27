@@ -278,6 +278,17 @@ class MealChanges(unittest.TestCase):
         self.assertTrue(self.remove(self.rows()[0])["undoUnavailable"])
         self.assertEqual(meal_plans.display(self.db, 2)[0]["date"], future)
 
+    def test_malformed_label_and_ambiguous_dish_are_rejected_by_both_entry_points(self):
+        for bad in (dict(labelSource="照片估算",labelValues=None),
+                    dict(labelSource="照片估算"),
+                    dict(dishes=[dict(RICE["dishes"][0],ingredients=[])])):
+            with self.subTest(keys=list(bad)):
+                with self.assertRaises(ValueError):
+                    self.add(**bad)
+                with self.assertRaises(ValueError),self.db:
+                    self.store.write(self.db,2,"meals","POST",None,{**RICE,**bad})
+                self.assertFalse(self.rows())
+
     def test_malformed_and_media_fields_do_not_persist(self):
         for fields in (dict(requestId=" "), dict(requestId=None), dict(revision="stale"),
                        dict(image="synthetic"), dict(dishes=[dict(name="合成", video="synthetic")]),

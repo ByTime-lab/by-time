@@ -73,6 +73,20 @@ class MealPlanSafety(unittest.TestCase):
         self.assertTrue(self.change("eat",**data)["replayed"])
         self.assertEqual(len(self.meals()),len(before)+1)
 
+    def test_previous_completion_returns_changed_after_portion_edit(self):
+        self.change("add",items=RICE)
+        eating=dict(token=self.plan()["token"],items=[{"foodId":1,"grams":116}])
+        result=self.change("eat",**eating)
+        self.assertFalse(self.change("eat",**eating).get("changed"))
+        self.write(result["id"],dishes=[{"name":"米饭","items":[{"foodId":1,"grams":91}]}])
+        replay=self.change("eat",**eating)
+        self.assertTrue(replay["replayed"])
+        self.assertTrue(replay["changed"])
+        self.assertNotIn("id",replay)
+        meal,=self.meals()
+        self.assertEqual(meal["items"][0]["grams"],91)
+        self.assertFalse(meal_plans.display(self.db,2))
+
     def test_add_retry_across_restart_and_recycled_plan(self):
         request = str(uuid4())
         self.change("add",items=RICE,requestId=request)

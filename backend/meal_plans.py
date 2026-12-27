@@ -127,7 +127,17 @@ def restore_anchor(db, uid, anchor, meal_id):
     _complete(db,uid,day,key,meal_id,None)
 
 
+def _meal_revision(db,uid,meal_id):
+    row=db.execute("""SELECT revision FROM meal_revisions JOIN meals ON meal_id=id
+                      WHERE user_id=? AND meal_id=?""",(uid,meal_id)).fetchone()
+    if not row:
+        raise ValueError(_STALE)
+    return row[0]
+
+
 def _complete(db,uid,day,key,meal_id,receipt):
+    if receipt:
+        receipt+=":"+_meal_revision(db,uid,meal_id)
     db.execute("""UPDATE planned_meals SET data=json_set(data,'$.status','done')
                   WHERE user_id=? AND date=? AND slot=?""", (uid,day,key))
     db.execute("""UPDATE meal_plan_links SET meal_id=?,receipt=?
@@ -327,7 +337,12 @@ def change(store,db,uid,data):
         if [v["foodId"] for v in items]!=[v["foodId"] for v in plan["items"]]:
             raise ValueError("菜品发生变化，请重新核对。")
     receipt=digest([uid,selected,key,action,token,items,data.get("mealId"),data.get("extra",False)])
-    if previous[3]==receipt and previous[2] is not None and plan["status"]=="done":
+    recorded,_,revision=(previous[3] or "").partition(":")
+    if recorded==receipt and previous[2] is not None and plan["status"]=="done":
+        # Older receipts carry no meal version. Never imply the original
+        # portion is still current once an edit may have taken place.
+        if not revision or revision!=_meal_revision(db,uid,previous[2]):
+            return {"ok":True,"replayed":True,"changed":True}
         return {"ok":True,"id":previous[2],"linked":action=="link","replayed":True}
     if plan["status"]!="planned" or token!=_token(db,uid,selected,key,previous[1]):
         raise ValueError(_STALE)

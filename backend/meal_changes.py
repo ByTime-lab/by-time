@@ -209,7 +209,8 @@ def _check_payload(body, method):
             raise ValueError("请只提交菜品和食材明细。")
     if (body.keys() - {"date", "name", "dishes", "items", "labelSource", "labelValues"}
             or (method == "DELETE" and body) or ("items" in body and "dishes" in body)
-            or ("labelSource" in body) != ("labelValues" in body)):
+            or ("labelSource" in body) != ("labelValues" in body)
+            or "labelValues" in body and not isinstance(body["labelValues"],dict)):
         raise ValueError("请只提交餐食明细。")
     items = {"foodId", "grams"}
     check_rows(body.get("items", []), items)
