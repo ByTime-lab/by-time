@@ -25,3 +25,7 @@
 .squat-edit-segments legend{padding:0 4px;color:var(--muted);font-size:12px}
 .squat-segment-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .squat-segment-grid .fx-field,.squat-segment-grid input{min-width:0}
+.squat-check:not([hidden]){display:grid;gap:6px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--inset)}
+.squat-check strong{font-size:14px;color:var(--lime)}
+.squat-check span{font-size:13px;color:var(--muted);line-height:1.55}
+.squat-check button{justify-self:start}
