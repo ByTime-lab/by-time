@@ -254,7 +254,7 @@
       const list=groups.get(date)||[];
       const known=list.filter(m=>m.totals&&(m.totalsKnown!==false||m.items?.length||m.labelValues));
       const unknownMeals=list.filter(m=>m.totalsKnown===false).length;
-      const kcal=d?.kcal??(known.length?known.reduce((t,m)=>t+m.totals.kcal,0):null);
+      const kcal=d?.known?.kcal??d?.kcal??(known.length?known.reduce((t,m)=>t+m.totals.kcal,0):null);
       return {date,target:null,low:null,high:null,completed:false,mealCount:list.length,known:{kcal},...d,kcal,unknownMeals,
         status:d?.status??(list.length?'partial':'empty')};
     }

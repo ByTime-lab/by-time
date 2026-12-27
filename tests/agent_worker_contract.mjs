@@ -53,11 +53,11 @@ function worker(cwd){
   const responses=createInterface({input:child.stdout})[Symbol.asyncIterator]();
   child.stdin.on('error',()=>child.kill());
   let pending=false;
-  async function send(name,args){
+  async function request(message){
     assert.equal(pending,false);
     pending=true;
     try{
-      child.stdin.write(JSON.stringify({name,args})+'\n');
+      child.stdin.write(JSON.stringify(message)+'\n');
       const line=await responses.next();
       assert.equal(line.done,false);
       const answer=JSON.parse(line.value);
@@ -65,7 +65,15 @@ function worker(cwd){
       return answer;
     }finally{pending=false}
   }
-  return {send,async close(){child.stdin.end();assert.equal(await exit,0)}};
+  const send=(name,args)=>request({name,args});
+  const automatic=async data=>{
+    const origin='https://synthetic.example.chatgpt.site';
+    const response=await request({url:origin+'/api/sync/auto',method:'POST',
+      headers:{origin,'content-type':'application/json','x-bytime':'automatic'},body:JSON.stringify(data)});
+    assert.equal(response.status,200);
+    return JSON.parse(Buffer.from(response.data,'base64').toString());
+  };
+  return {send,automatic,async close(){child.stdin.end();assert.equal(await exit,0)}};
 }
 
 const readable=['connect','history','nutrition','estimate_meal','analyses','next_plan'];
@@ -243,16 +251,178 @@ async function run({send}){
   return count;
 }
 
+// This companion can talk only to the isolated worker transport above. It
+// exercises the shipping SQLite merge, day and recovery charts and reminders.
+function desktop(automatic){
+  const fixture=fileURLToPath(new URL('./agent_day_fixture.py',import.meta.url));
+  const env=Object.fromEntries(Object.entries(process.env)
+    .filter(([name])=>/^(SystemRoot|WINDIR|Path|TMP|TEMP|TMPDIR)$/i.test(name)));
+  const launcher=process.platform==='win32'&&process.env.BYTIME_TEST_PY_LAUNCHER==='1';
+  const child=spawn(launcher?'py':'python',[...(launcher?['-3']:[]),'-I','-B','-X','utf8',fixture],{
+    timeout:65000,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  const exited=new Promise(done=>{child.once('error',()=>done(-1));child.once('close',done)});
+  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  child.stdin.on('error',()=>child.kill());
+  const put=value=>child.stdin.write(JSON.stringify(value)+'\n');
+  return {async open(operation){
+    put(operation);
+    for(;;){
+      const line=await lines.next();
+      assert.equal(line.done,false);
+      const message=JSON.parse(line.value);
+      if(message.failure){
+        const safe=['invalid','legacy','holds','conflicts','checkMeals','loop','AssertionError','ValueError','KeyError','TypeError'];
+        if(safe.includes(message.failure)&&Number.isInteger(message.line))stage+='（'+message.failure+' 第 '+message.line+' 行）';
+        throw Error('本机校验失败');
+      }
+      if(message.request)put(await automatic(message.request));
+      else return message;
+    }
+  },async close(){child.stdin.end();assert.equal(await exited,0)}};
+}
+
+async function integrated({send,automatic}){
+  stage='合成日启动';
+  const {host,loseReply}=adapter(send);
+  const daySession=diarySession(host);
+  const day=await daySession.connect(), read=()=>daySession.day(day);
+  const diary=createDiary(host),training=createTraining(host),analysis=createAnalysis(host);
+  const pc=desktop(automatic);
+  const reader=adapter(send,true);
+  let clock='12:10',version=0;
+  const now=()=>Date.parse(day+'T'+clock+':00+08:00');
+  const checker=createDiaryCheck({...reader.host,getWatermark:()=>({date:day,version,
+    checkedAt:now(),primary:'dot',pending:false,muted:false,notified:false})},{now});
+  const expected={meals:1,kcal:208.8,remaining:1931.2,workouts:0,sets:0,completed:0,
+    volume:null,reviews:0,start:null,status:null,reminder:null};
+  let prior=0;
+  async function verify(label,op='sync',mutated=true){
+    stage=label+' · 同步';
+    const {view}=await pc.open({op,clock});
+    stage=label+' · 日记回读';
+    const cloud=await read();
+    version=cloud.version;
+    const approved=mutated?prior+1:prior;
+    const safe=v=>typeof v==='number'||v==null||/^\d{2}:\d{2}$/.test(v)||['done','active','planned','skipped'].includes(v)?v:'未知';
+    const check=(key,value,goal)=>{
+      stage=label+' · '+key;
+      if(value!==goal)console.error('期望与实际',safe(goal),safe(value));
+      assert.equal(value,goal);
+    };
+    check('日记版本',version,approved);
+    check('本机版本',view.version,version);
+    check('餐数',cloud.meals.length,expected.meals);
+    check('热量',cloud.nutrition.totals.kcal,expected.kcal);
+    for(const name of ['protein','carbs','fat'])
+      check('已知营养 '+name,cloud.nutrition.totals[name],view.known[name]);
+    check('日记实绩行数',cloud.workouts.length,expected.completed);
+    stage=label+' · 实绩详情';
+    if(expected.completed)assert.ok(cloud.training);
+    check('日记实绩',cloud.training?.completedSets??0,expected.completed);
+    check('训练量',cloud.training?.volumeKg??0,expected.volume??0);
+    check('待办总数',cloud.tasks.length,expected.start?1:0);
+    if(expected.start)check('训练时间',cloud.tasks[0].start,expected.start);
+    for(const [key,val] of Object.entries(expected))check(key,view[key],val);
+    stage=label+' · 只读任务';
+    const probe=status(await checker.probe(yes),'read');
+    check('只读数量',probe.scheduled,expected.start?1:0);
+    check('只读完成',probe.completed,expected.status==='done'?1:0);
+    assert.equal(probe.dot,'unverified');
+    assert.equal(reader.writes.length,0);
+    prior=version;
+    // This is the fixed synthetic acceptance ledger, never returned identifiers.
+    console.log([label,approved,view.version,view.meals,view.kcal,view.remaining,view.workouts,
+      view.completed+'/'+view.sets,view.volume??'—',view.reviews,view.start??'—',view.reminder??'—',
+      probe.completed+'/'+probe.scheduled].join(' | '));
+  }
+  try{
+    assert.deepEqual(await pc.open({day}),{ready:true});
+    assert.equal((await read()).version,0);
+    console.log('步骤 | 预期版 | 实际版 | 餐 | 千卡 | 余量 | 训练行 | 完成/总组 | 公斤 | 分析 | 训练 | 下次提醒 | 任务完成/总数');
+    stage='午餐';
+    const lunch=status(await diary.said('帮我记午饭米饭180克'),'saved');
+    await verify('午餐');
+    stage='更正原餐';
+    loseReply('update_meals');
+    const correction=status(await diary.said('午餐米饭其实是135克'),'recovered');
+    assert.equal(correction.id,lunch.id);
+    expected.kcal=156.6;expected.remaining=1983.4;
+    await verify('改米饭');
+    status(await diary.said('午餐米饭其实是135克'),'same');
+    await verify('重复与余量','sync',false);
+    stage='训练预览';
+    const plan=status(await training.nextPlan({minutes:30,focus:'胸部',fatigue:4}),'preview');
+    assert.equal(plan.evidence.consumed.kcal,expected.kcal);
+    const adopt=status(await training.prepare({action:'adopt',plan,start:'16:10',end:'16:40'}),'preview');
+    await verify('半小时预览','sync',false);
+    stage='采纳计划';
+    const accepted=status(await training.confirm(adopt,yes),'saved');
+    const {tasks:[task]}=status(await training.schedule(),'read');
+    assert.equal(accepted.ids[0],task.id);
+    const moves=task.movements;
+    Object.assign(expected,{start:'16:10',status:'planned',reminder:'15:55',workouts:moves.length,
+      sets:moves.reduce((n,m)=>n+m.sets,0)});
+    await verify('采纳');
+    clock='15:55';expected.reminder='16:05';
+    await verify('仅延提醒','snooze',false);
+    const apply=async q=>status(await training.confirm(status(await training.prepare(q),'preview'),yes),'saved');
+    clock='15:58';
+    await apply({action:'reschedule',version,id:task.id,start:'17:20',end:'17:50'});
+    expected.start='17:20';expected.reminder='17:05';
+    await verify('改期');
+    clock='16:05';
+    await verify('关闭旧提醒','dismiss-old',false);
+    await verify('桌面重启','restart',false);
+    status(checker.enable({...yes,window:{start:'08:30',end:'21:00'},quiet:null}),'enabled');
+    clock='16:11';status(await checker.check(),'settled');
+    clock='17:05';expected.reminder=null;
+    await verify('新提醒受理','claim',false);
+    clock='17:22';status(await checker.check(),'candidate');
+    for(const [i,m] of moves.entries()){
+      for(let n=1;n<=m.sets;n++){
+        stage='执行单组';
+        const step={action:'step',taskId:task.id,movementNumber:i+1,setNumber:n,
+          actual:{name:m.name,sets:1,reps:6,kg:9,rpe:6}};
+        const actual=await apply(step);
+        expected.completed++;
+        expected.workouts+=n===m.sets?0:1;
+        if(!m.phase||m.phase==='正式')expected.volume=(expected.volume??0)+54;
+        const done=expected.completed===expected.sets;
+        expected.status=done?'done':'active';
+        assert.equal(actual.completedSets,expected.completed);
+        status(await training.prepare(step),'same');
+        await verify('实做第'+expected.completed+'组');
+        status(await checker.check(),done?'settled':'progress');
+      }
+    }
+    stage='只导入视频标点';
+    const clip={date:day,observed:true,analysis:{kind:'动作视频',name:'平板卧推',duration:9,view:'侧面',sampleSeconds:.1,
+      reps:[{start:1,bottom:2,rise:2.3,end:3.4},{start:5,bottom:6.1,end:7}],
+      marks:[{at:2,label:'最低点',observation:'到达最低点'}]}};
+    const review=status(await analysis.confirm(status(await analysis.prepare(clip),'preview'),yes),'saved');
+    assert.equal(review.item.visibleReps,2);
+    assert.equal(review.item.canRecord,false);
+    expected.reviews=1;
+    await verify('视频仅分析');
+    await verify('完成后重启','restart',false);
+    await verify('空闲回读','silent',false);
+    status(await checker.check(),'settled');
+    return expected.completed;
+  }finally{await pc.close()}
+}
+
 const root=process.argv[2]??process.env.BYTIME_WORKER_BUILD;
-if(!root||process.argv.length>3){
+const fullDay=process.argv[3]==="--day";
+if(!root||process.argv.length>(fullDay?4:3)){
   console.error('缺少本机构建。请使用 Node 24，传入授权构建根目录或设置 BYTIME_WORKER_BUILD。');
   process.exitCode=2;
 }else{
   try{
     const connection=worker(buildRoot(root));
     let count;
-    try{count=await run(connection)}finally{await connection.close()}
-    console.log('离线契约通过。已核对一餐、两条分析、'+count+' 组训练及改期前后的只读提醒候选。未验证真实推送。');
+    try{count=fullDay?await integrated(connection):await run(connection)}finally{await connection.close()}
+    if(fullDay)console.log('合成日通过。已核对 '+count+' 组实绩、两次重启及空闲回读。未发送通知。');
+    else console.log('离线契约通过。已核对一餐、两条分析、'+count+' 组训练及改期前后的只读提醒候选。未验证真实推送。');
   }catch{
     // The worker, assertion details and process errors may contain paths or
     // payloads. Emit only predefined labels, with a non-zero exit status.

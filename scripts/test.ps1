@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch] $Browser)
+param([switch] $Browser, [string] $WorkerBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $root '.cache'
@@ -26,6 +26,18 @@ try {
         & py -3 -m unittest discover -s tests -p 'test_*.py' -v
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($WorkerBuild) {
+        $previousLauncher = $env:BYTIME_TEST_PY_LAUNCHER
+        try {
+            $env:BYTIME_TEST_PY_LAUNCHER = if (Get-Command python -ErrorAction SilentlyContinue) { '0' } else { '1' }
+            & node tests/agent_worker_contract.mjs $WorkerBuild
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node tests/agent_worker_contract.mjs $WorkerBuild --day
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+            [Environment]::SetEnvironmentVariable('BYTIME_TEST_PY_LAUNCHER', $previousLauncher, 'Process')
+        }
+    }
     if ($Browser) {
         & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs tests/food_privacy.test.mjs tests/diary_agent.test.mjs tests/diary_training_agent.test.mjs tests/agent_safety_review.test.mjs tests/diary_scope.test.mjs tests/diary_slots.test.mjs tests/diary_check.test.mjs tests/diary_check_security.test.mjs tests/diary_analysis_agent.test.mjs tests/diary_analysis_security.test.mjs tests/agent_owner_security.test.mjs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
