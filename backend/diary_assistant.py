@@ -22,16 +22,27 @@ KEEP = "仅留分析"
 
 def status(db, day):
     cfg = auto.grant(db)
-    scopes = cfg["scopes"] if cfg and day >= cfg["first"] else []
-    pending = db.execute("SELECT review_id,state FROM diary_decision WHERE user_id=? AND day=?", (UID,day)).fetchone()
-    flags=auto.features(db)
-    return {"canConfirm":bool(flags.get("review")), "canRelease":bool(flags.get("perMeal")),
-            "auto": "reviews" in scopes, "scopes": scopes, "first": cfg and cfg["first"],
-            "changing": bool(auto.pending_policy(db)),
-            "decision": dict(pending) if pending else None}
+    policy = auto.pending_policy(db)
+    first = cfg and cfg["first"]
+    scopes = cfg["scopes"] if cfg else []
+    if first and policy:
+        first = max(first, policy["first"])
+        scopes = [key for key in scopes if key in policy["scopes"]]
+    if not first or day < first:
+        scopes = []
+    enabled = "reviews" in scopes
+    pending = None
+    if enabled and not policy:
+        pending = db.execute("SELECT review_id,state FROM diary_decision WHERE user_id=? AND day=?", (UID,day)).fetchone()
+    flags = auto.features(db) if enabled and not policy else {}
+    return {"canConfirm":bool(flags.get("review")), "canRelease":bool(flags.get("perMeal") and "meals" in scopes),
+            "auto": enabled, "scopes": scopes, "first": first,
+            "changing": bool(policy), "decision": dict(pending) if pending else None}
 
 
 def snapshot(db, day, rid):
+    allowed = reviews._access(db, UID, day)
+    require(allowed is None or rid in allowed, STALE)
     result = db.execute("""SELECT r.data,h.version,h.scope FROM diary_reviews r
         LEFT JOIN diary_head h USING(user_id,day)
         WHERE r.user_id=? AND day=? AND review_id=? AND source='diary'""", (UID,day,rid)).fetchone()

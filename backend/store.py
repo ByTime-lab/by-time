@@ -13,7 +13,7 @@ from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingred
                        number, training_stats)
 from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
-from . import journal, metric_changes
+from . import journal, metric_changes, diary_guard, bench_feedback
 from . import mealmedia, meal_changes, nutrition_totals
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
@@ -205,7 +205,13 @@ def prepare_workout(data, old=None, *, catalog=None):
             result[k] = None
         else:
             result[k] = number(val,*args)
-    unknown=data.get("weightUnknown",old.get("weightUnknown",False) and "weight" not in data and old.get("exerciseId")==eid)
+    same_lift = old.get("exerciseId")==eid and old.get("measure","reps")==w.get("measure","reps")
+    if "weight" not in data and not same_lift:
+        result["weight"]=0
+    implied = old.get("weightUnknown",False) if same_lift else workout_sets._needs_weight(catalog[eid],w.get("measure","reps"))
+    if implied and "weight" not in data and data.get("weightUnknown") is False:
+        raise ValueError("请填写实际重量，或将负重留空。")
+    unknown=data.get("weightUnknown",implied and "weight" not in data)
     if type(unknown) is not bool or unknown and (result["weight"]!=0 or w.get("measure","reps")!="reps"):
         raise ValueError("请核对负重，未记录与明确为零需分开填写。")
     if unknown:
@@ -409,13 +415,14 @@ class Store:
     def __init__(self,path):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True,exist_ok=True)
+        from . import next_training
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
-                              +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
+                              +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+bench_feedback.SCHEMA+next_training.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
-                              +meal_changes.SCHEMA+metric_changes.SCHEMA)
+                              +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")

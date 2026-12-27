@@ -4,7 +4,7 @@ import re
 from secrets import token_hex
 from time import time
 
-from . import meal_plans
+from . import diary_guard, meal_plans
 from .diary_records import compact
 from .diary_sync import digest
 
@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS meal_requests(
     user_id INTEGER NOT NULL REFERENCES users(id), request_hash TEXT NOT NULL, signature TEXT NOT NULL,
     meal_id INTEGER NOT NULL, revision TEXT, undo_hash TEXT, PRIMARY KEY(user_id,request_hash)
 );
+CREATE TABLE IF NOT EXISTS meal_retired_ids(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, meal_id INTEGER NOT NULL,
+    PRIMARY KEY(user_id,meal_id)
+);
+CREATE TRIGGER IF NOT EXISTS meal_retire_deleted AFTER DELETE ON meals BEGIN
+    INSERT OR IGNORE INTO meal_retired_ids VALUES(OLD.user_id, OLD.id);
+END;
 INSERT INTO meal_revisions
     SELECT id,lower(hex(randomblob(16))) FROM meals
     WHERE NOT EXISTS (SELECT 1 FROM meal_revisions WHERE meal_id=meals.id);
@@ -61,14 +68,21 @@ def snapshot(db, uid):
     revision = db.execute("SELECT date,revision FROM meal_day_revisions WHERE user_id=? ORDER BY date", (uid,))
     entries = db.execute("SELECT m.id,v.revision FROM meals m JOIN meal_revisions v ON v.meal_id=m.id "
                          "WHERE m.user_id=? ORDER BY m.id", (uid,))
-    return digest([uid, [list(r) for r in revision], [list(r) for r in entries]])
+    return _versioned_digest(db, uid, [uid, [list(r) for r in revision], [list(r) for r in entries]])
+
+
+def _versioned_digest(db, uid, parts):
+    # Existing local-only previews remain valid after upgrade.
+    if stamp := diary_guard.stamp(db, uid):
+        parts.append(stamp)
+    return digest(parts)
 
 
 def day_revision(db, uid, day):
     epoch = db.execute("SELECT revision FROM meal_day_revisions WHERE user_id=? AND date=?", (uid, day)).fetchone()
     rows = db.execute("""SELECT revision FROM meals JOIN meal_revisions ON meal_id=id
         WHERE user_id=? AND date=? ORDER BY id""", (uid, day))
-    return digest([uid, day, epoch[0] if epoch else None, [r[0] for r in rows]])
+    return _versioned_digest(db, uid, [uid, day, epoch[0] if epoch else None, [r[0] for r in rows]])
 
 
 def protect_source(db, meal_id, dishes, source):
@@ -107,14 +121,16 @@ def _pending(db, uid, day):
 
 def check_move(db, uid, rec, first, last):
     # Cross-day deletes and creates are not atomic across two diary packets.
-    if _identity(db, uid, rec) or _pending(db, uid, first) or _pending(db, uid, last):
+    if (diary_guard.changing(db, uid) or _identity(db, uid, rec)
+            or _pending(db, uid, first) or _pending(db, uid, last)):
         raise StaleMeal("这餐已关联私有日记或正在同步，暂不能跨日移动。请先核对两天的记录。")
 
 
 def _sync_state(db, uid, days):
     """Only send a digest to the caller. Do not include an account or remote ID."""
-    state = [list(row) for row in db.execute("""SELECT origin,account,granted,device,first,scopes
-        FROM diary_consent LEFT JOIN diary_auto USING(user_id) WHERE user_id=?""", (uid,))]
+    if diary_guard.changing(db, uid):
+        return None
+    state = []
     for day in sorted(days):
         if _pending(db, uid, day):
             return None
@@ -123,7 +139,7 @@ def _sync_state(db, uid, days):
         state.extend(list(row) for row in db.execute("""SELECT day,kind,local_id,remote_id,fingerprint,server_hash,protected
             FROM diary_base WHERE user_id=? AND day=? AND kind IN ('meal','complete','menu') ORDER BY kind,local_id""",
             (uid, day)))
-    return digest(state)
+    return _versioned_digest(db, uid, state)
 
 
 def _snapshot(row):
@@ -232,7 +248,17 @@ def _check_payload(body, method):
         check_rows(dish.get("ingredients", []), {"name", "foodId", "ratio"})
 
 
+def _approval(db, uid, request_hash):
+    # Keep request IDs stable across grant changes so a retry cannot become
+    # another insert. An independent digest allows receipt lookups without a meal.
+    stamp = diary_guard.stamp(db, uid)
+    return digest([uid, request_hash, stamp]) + ":" if stamp else ""
+
+
 def _replay(db, uid, receipt):
+    approval, separator, _ = receipt["signature"].rpartition(":")
+    if approval + separator != _approval(db, uid, receipt["request_hash"]):
+        raise StaleMeal(CHANGED)
     current = _meal(db, uid, receipt["meal_id"])
     if (current["revision"] if current else None) != receipt["revision"]:
         return dict(ok=True, replayed=True, changed=True)
@@ -240,8 +266,11 @@ def _replay(db, uid, receipt):
 
 
 def check_receipt(db, uid, data):
+    if (type(uid) is not int or not 0 < uid < 2**63 or not isinstance(data, dict)
+            or not diary_guard.current(db, uid, data)):
+        raise StaleMeal(CHANGED)
     key = data.get("requestId")
-    if set(data) != {"requestId"} or not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
+    if set(data) - {"requestId", "journalVersion"} or not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
         raise ValueError("请核对保存标识。")
     receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
                          (uid, digest([uid, key]))).fetchone()
@@ -253,20 +282,27 @@ def change(store, db, uid, method, rec, data):
     from .store import day
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
-    if (not isinstance(data, dict) or method not in ("POST", "PUT", "DELETE", "UNDO")
-            or (method in ("PUT", "DELETE") and (type(rec) is not int or rec <= 0))
+    if (not isinstance(data, dict) or type(uid) is not int or not 0 < uid < 2**63
+            or method not in ("POST", "PUT", "DELETE", "UNDO")
+            or (method in ("PUT", "DELETE") and (type(rec) is not int or not 0 < rec < 2**63))
             or (method in ("POST", "UNDO") and rec is not None)):
         raise ValueError("请核对餐食操作。")
-    if method != "UNDO" and not ("requestId" in data or "revision" in data):
+    if not diary_guard.current(db, uid, data):
+        raise StaleMeal(CHANGED)
+    data = dict(data)
+    version = data.pop("journalVersion", None)
+    if method != "UNDO" and not (version or "requestId" in data or "revision" in data):
         # Legacy clients may only edit untouched local records. Never downgrade
         # a modern receipt or allow a stale bare ID to edit a recycled row.
-        if rec and (_identity(db, uid, rec) or db.execute("""SELECT 1 FROM meal_requests
-                WHERE user_id=? AND meal_id=? UNION ALL SELECT 1 FROM edits WHERE user_id=?
-                AND object_id=? AND kind='meals' AND action='delete' LIMIT 1""", (uid, rec, uid, rec)).fetchone()):
+        if rec and (_identity(db, uid, rec) or db.execute("""
+                SELECT 1 FROM meal_requests WHERE user_id=:uid AND meal_id=:rec
+                UNION ALL SELECT 1 FROM meal_retired_ids WHERE user_id=:uid AND meal_id=:rec
+                UNION ALL SELECT 1 FROM edits WHERE user_id=:uid AND object_id=:rec
+                AND kind='meals' AND action='delete' LIMIT 1""", {"uid": uid, "rec": rec}).fetchone()):
             raise StaleMeal(STALE)
         _check_payload(data, method)
         if method == "PUT" and (current := _meal(db, uid, rec)):
-            target = day(data.get("date", date.today().isoformat()))
+            target = day(data.setdefault("date", current["date"]))
             if current["date"] != target:
                 check_move(db, uid, rec, current["date"], target)
         return store.write(db, uid, "meals", method, rec, data)
@@ -275,7 +311,7 @@ def change(store, db, uid, method, rec, data):
     if not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
         raise ValueError("保存标识无效，请重新打开餐食。")
     request_hash = digest([uid, key])
-    signature = digest([uid, key, method, rec, body])
+    signature = _approval(db, uid, request_hash) + digest([uid, key, method, rec, body])
     receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
                          (uid, request_hash)).fetchone()
     if receipt:
@@ -291,7 +327,7 @@ def change(store, db, uid, method, rec, data):
             if not current or body.pop("revision", None) != current["revision"]:
                 raise StaleMeal(STALE)
             first = current["date"]
-            days = {first} if method == "DELETE" else {first, day(body.get("date", date.today().isoformat()))}
+            days = {first} if method == "DELETE" else {first, day(body.setdefault("date", first))}
             if len(days) > 1:
                 check_move(db, uid, rec, first, next(iter(days - {first})))
             undo = _before(store, db, uid, rec, first, days, request_hash, method == "DELETE")

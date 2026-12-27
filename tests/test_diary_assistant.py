@@ -164,6 +164,23 @@ class ReviewFlow(TestCase):
         self.assertIsNone(updated["dayTotals"]["fat"])
         self.assertEqual(len(self.store.records(self.db,2,"meals")),1)
 
+    def test_narrowing_scope_disables_access_to_review_ids_and_full_snapshots_immediately(self):
+        from backend import diary_assistant
+        self.queue(self.draft)
+        self.assertIsNotNone(self.current()["decision"])
+        with self.db:
+            auto.queue_policy(self.db,self.config,dict(device=self.config["device"][:8].upper(),
+                confirm=True,first=TODAY,previous=auto.scope_of(self.config),scopes=["training"]))
+        summary=self.current()
+        self.assertEqual(summary["items"],[])
+        self.assertIsNone(summary["decision"])
+        self.assertNotIn("reviews",summary["scopes"])
+        self.assertFalse(summary["auto"])
+        self.assertFalse(summary["canConfirm"])
+        with self.assertRaises(ValueError):
+            diary_assistant.snapshot(self.db,TODAY,"snack")
+        self.assertEqual(self.store.records(self.db,2,"meals"),[])
+
     def test_pending_scope_or_revocation_prevents_delivery(self):
         self.queue(self.draft)
         with self.db:

@@ -15,7 +15,7 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from backend import body_heatmap, canteen, diary_sync, meal_changes, meal_plans
+from backend import bench_feedback, body_heatmap, canteen, diary_guard, diary_sync, meal_changes, meal_plans
 from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
@@ -350,6 +350,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route == "bench-feedback" and method == "POST":
+                    data = self.data()
+                    db.execute("BEGIN IMMEDIATE")
+                    feedback = bench_feedback.change(self.store, db, uid, data)
+                    db.commit();self.json_out(200, feedback);return
                 if route == "workout-step" and method == "POST":
                     data = self.data()
                     db.execute("BEGIN IMMEDIATE")
@@ -419,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
                         self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot")));return
                     if route=="next-training":
-                        self.json_out(200,next_training.preview(self.store.state(db,uid,selected),selected));return
+                        self.json_out(200,next_training.preview_for_db(db,uid,self.store,selected));return
                     if route=="training-planner":
                         self.json_out(200,training_planner.recommend(self.store.state(db,uid,selected),selected));return
                     if route=="model":
@@ -443,9 +448,11 @@ class Handler(BaseHTTPRequestHandler):
                     if route == "state":
                         state["companion"] = companion.summarize(state)
                         state["metrics"] = metric_changes.decorate(db,uid,state["metrics"])
+                        state["journalVersion"] = diary_guard.journal_version(db,uid)
                         local_agenda.attach(db,uid,state)
                         state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
+                        state["benchFeedback"] = bench_feedback.state(db,uid,state["workouts"],state["today"])
                     if route=="report":
                         from backend.reports import build_report
                         self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return
@@ -502,8 +509,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,next_training.parse_preferences(data.get("text")));return
                 if method=="POST" and route=="next-training/preview":
                     db.execute("BEGIN")
-                    result=next_training.preview(self.store.state(db,uid,selected),selected,data.get("preferences"))
+                    result=next_training.preview_for_db(db,uid,self.store,selected,data.get("preferences"))
                     self.json_out(200,result);return
+                if method=="POST" and route=="next-training/review":
+                    db.execute("BEGIN")
+                    self.json_out(200,next_training.review(db,uid,self.store,selected,data));return
+                if method=="POST" and route=="next-training/undo":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=next_training.undo(db,uid,self.store,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="training-planner/preview":
                     db.execute("BEGIN")
                     result=training_planner.preview(self.store.state(db,uid,selected),selected,data)
@@ -514,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route in ("next-training/apply","training-video/confirm"):
                     db.execute("BEGIN IMMEDIATE")
-                    result=(next_training.apply(db,uid,self.store,selected,data) if route=="next-training/apply"
+                    result=(next_training.apply(db,uid,self.store,selected,data,require_context=True) if route=="next-training/apply"
                             else next_training.confirm_squat(db,uid,self.store,data))
                     db.commit();self.json_out(200,result);return
                 if method=="PUT" and route=="training-planner":
@@ -550,7 +564,8 @@ class Handler(BaseHTTPRequestHandler):
                     d=day(data.get("date"))
                     if type(data.get("completed")) is not bool:raise Problem(400,"请确认这天的餐食是否记完。")
                     db.execute("BEGIN IMMEDIATE")
-                    if "dayRevision" in data and data["dayRevision"] != meal_changes.day_revision(db,uid,d):
+                    if (("dayRevision" in data or diary_guard.stamp(db,uid)) and
+                            data.get("dayRevision") != meal_changes.day_revision(db,uid,d)):
                         raise Problem(409,meal_changes.CHANGED)
                     if data["completed"]:
                         if d>date.today().isoformat():raise Problem(400,"未来日期不能标记为已记完。")
@@ -598,6 +613,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN IMMEDIATE")
                 if kind=="meals":
                     result=meal_changes.change(self.store,db,uid,method,int(rec) if rec else None,data)
+                elif kind=="metrics":
+                    result=metric_changes.legacy(self.store,db,uid,method,int(rec) if rec else None,data)
                 else:
                     result=self.store.write(db,uid,kind,method,int(rec) if rec else None,data)
                 db.commit()

@@ -3,7 +3,7 @@ from datetime import date
 import json
 import re
 
-from . import daily_tasks
+from . import daily_tasks, diary_guard
 from .diary_sync import digest
 from .formulas import number
 
@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS metric_requests(
     user_id INTEGER NOT NULL REFERENCES users(id), request_hash TEXT NOT NULL, signature TEXT NOT NULL,
     metric_id INTEGER NOT NULL, version TEXT, merged INTEGER NOT NULL, PRIMARY KEY(user_id,request_hash)
 );
+CREATE TABLE IF NOT EXISTS metric_guarded_ids(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, metric_id INTEGER NOT NULL,
+    PRIMARY KEY(user_id,metric_id)
+);
+CREATE TRIGGER IF NOT EXISTS metric_guard_deleted AFTER DELETE ON body_metrics BEGIN
+    INSERT OR IGNORE INTO metric_guarded_ids VALUES(OLD.user_id, OLD.id);
+END;
 INSERT INTO metric_revisions(metric_id,identity,version,changed)
     SELECT id,lower(hex(randomblob(16))),lower(hex(randomblob(16))),0 FROM body_metrics
     WHERE NOT EXISTS (SELECT 1 FROM metric_revisions WHERE metric_id=body_metrics.id);
@@ -120,7 +127,7 @@ def _parse(method, rec, data):
             method != "POST" and (type(rec) is not int or not 0 < rec < 2**63)):
         raise ValueError("身体记录编号无效。")
     selected = day(data.get("date"))
-    allowed = {"date", "requestId"}
+    allowed = {"date", "requestId", "journalVersion"}
     if method != "POST":
         allowed.update(("metricIdentity", "metricVersion"))
         for key in ("metricIdentity", "metricVersion"):
@@ -154,6 +161,8 @@ def _parse(method, rec, data):
 
 
 def _allow_move(db, uid, rec, old, new):
+    if diary_guard.changing(db, uid):
+        raise StaleMetric("同步范围正在调整，请稍后核对再修改日期。")
     if db.execute("""SELECT 1 FROM device_readings WHERE user_id=? AND metric_id=?
                      UNION ALL SELECT 1 FROM device_receipts WHERE user_id=? AND metric_id=?""",
                   (uid, rec, uid, rec)).fetchone():
@@ -235,10 +244,15 @@ def change(store, db, uid, method, rec, data):
     key = data.get("requestId")
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
+    if not diary_guard.current(db, uid, data):
+        raise StaleMetric("日记授权已变化，请刷新后核对。")
     if key:
         request_hash = digest([uid, key])
-        signature = digest([uid, key, method, rec, selected, data.get("changes"), before,
-                            data.get("metricVersion"), data.get("metricIdentity")])
+        parts = [uid, key, method, rec, selected, data.get("changes"), before,
+                 data.get("metricVersion"), data.get("metricIdentity")]
+        if stamp := diary_guard.stamp(db, uid):
+            parts.append(stamp)
+        signature = digest(parts)
         receipt = db.execute("SELECT * FROM metric_requests WHERE user_id=? AND request_hash=?",
                              (uid, request_hash)).fetchone()
         if receipt:
@@ -249,6 +263,7 @@ def change(store, db, uid, method, rec, data):
     db.execute("SAVEPOINT metric_edit")
     try:
         rid, merged, repeated = _apply(store, db, uid, method, rec, data, selected, changes, before)
+        db.execute("INSERT OR IGNORE INTO metric_guarded_ids VALUES(?,?)", (uid, rid))
         if key:
             live = db.execute(_READ + " AND m.id=?", (uid, rid)).fetchone()
             if (live is None) != (method == "DELETE"):
@@ -261,3 +276,56 @@ def change(store, db, uid, method, rec, data):
         raise
     finally:
         db.execute("RELEASE metric_edit")
+
+
+def legacy(store, db, uid, method, rec, data):
+    """Allow old local clients to fill gaps, never to bypass version checks."""
+    from .store import Missing, day, prepare_metric
+    if (type(uid) is not int or not 0 < uid < 2**63 or not isinstance(data, dict)
+            or method not in ("POST", "PUT", "DELETE") or data.keys() - BITS.keys() - {"date"}
+            or method == "POST" and rec is not None
+            or method != "POST" and (type(rec) is not int or not 0 < rec < 2**63)
+            or method == "DELETE" and data):
+        raise ValueError("请重新打开身体记录。")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    if method == "POST":
+        selected = day(data.get("date", date.today().isoformat()))
+        if selected > date.today().isoformat():
+            raise ValueError("身体记录不能保存到未来。")
+        row = db.execute("SELECT * FROM body_metrics WHERE user_id=? AND date=?", (uid, selected)).fetchone()
+    else:
+        row = db.execute("SELECT * FROM body_metrics WHERE user_id=? AND id=?", (uid, rec)).fetchone()
+        if not row:
+            raise Missing("未找到这条记录。")
+    if diary_guard.stamp(db, uid):
+        raise StaleMetric("请刷新后在新版身体记录中核对。")
+    if row:
+        rid = row["id"]
+        if db.execute("""SELECT 1 FROM metric_guarded_ids WHERE user_id=:uid AND metric_id=:rid
+            UNION ALL SELECT 1 FROM metric_requests WHERE user_id=:uid AND metric_id=:rid
+            UNION ALL SELECT 1 FROM edits WHERE user_id=:uid AND object_id=:rid AND kind='metrics' AND action='delete'
+            UNION ALL SELECT 1 FROM device_readings WHERE user_id=:uid AND metric_id=:rid
+            UNION ALL SELECT 1 FROM device_receipts WHERE user_id=:uid AND metric_id=:rid
+            UNION ALL SELECT 1 FROM diary_base WHERE user_id=:uid AND day=:day AND kind='metric'
+            UNION ALL SELECT 1 FROM diary_outbox WHERE user_id=:uid AND day=:day
+            UNION ALL SELECT 1 FROM diary_decision WHERE user_id=:uid AND day=:day LIMIT 1""",
+                      {"uid": uid, "rid": rid, "day": row["date"]}).fetchone():
+            raise StaleMetric()
+        if method == "POST":
+            old = json.loads(row["data"])
+            values = prepare_metric(data, old)
+            delta = {k for k in data if k in BITS and old.get(k) != values.get(k)}
+            if (any(old.get(k) is not None for k in delta)
+                    or SLEEP & delta and any(old.get(k) is not None for k in SLEEP)):
+                raise StaleMetric("这一天已有相同项目的记录，请打开原记录编辑。")
+            if not delta:
+                return dict(ok=True, id=rid)
+        elif method == "PUT":
+            target = day(data.get("date", row["date"]))
+            if target != row["date"]:
+                if target > date.today().isoformat():
+                    raise ValueError("身体记录不能保存到未来。")
+                _allow_move(db, uid, rec, row["date"], target)
+            data = dict(data, date=target)
+    return store.write(db, uid, "metrics", method, rec, data)

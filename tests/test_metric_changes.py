@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
 
-from backend import device_data, diary_records, metric_changes as metrics, store
+from backend import device_data, diary_guard, diary_records, metric_changes as metrics, store
 
 
 FIRST = "2023-03-09"
@@ -43,6 +43,8 @@ class MetricChangesTest(unittest.TestCase):
         self.db.executescript(metrics.SCHEMA)
 
     def change(self, method, rec, data, uid=UID):
+        if isinstance(data, dict) and diary_guard.stamp(self.db, uid):
+            data = dict(data, journalVersion=diary_guard.journal_version(self.db, uid))
         return metrics.change(self.store, self.db, uid, method, rec, data)
 
     def post(self, selected=FIRST, **values):
@@ -77,6 +79,7 @@ class MetricChangesTest(unittest.TestCase):
         with closing(sqlite3.connect(":memory:")) as db:
             db.row_factory = sqlite3.Row
             db.executescript(store.SCHEMA + device_data.SCHEMA)
+            db.executescript(diary_guard.STAMP_TABLE)
             db.execute("INSERT INTO users VALUES(2,'personal')")
             db.execute("INSERT INTO body_metrics VALUES(1,2,?,?)", (FIRST, store.pack(dict(sleep=6.375))))
             def read():

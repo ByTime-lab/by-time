@@ -182,7 +182,8 @@ class ActivityTrends(unittest.TestCase):
         self.assertEqual(ambiguous["reviewCount"], 1)
         self.assertFalse(any(m["reviewCount"] for m in ambiguous["moves"]))
         diary_reviews.dispatch(self.store, self.db, 2, "review-link",
-                               dict(date=self.end, source="local", id="local-clip", rowId=third))
+                               dict(date=self.end, source="local", id="local-clip", rowId=third,
+                                    revision=diary_reviews.dispatch(self.store,self.db,2,"reviews",dict(date=self.end))["revision"]))
         self.assertEqual([m["videos"] for m in self.report()["rows"][-1]["moves"]], [0, 1])
         self.assertFalse(self.report()["rows"][-1]["moves"][1]["inferred"])
         self.store.write(self.db, 2, "workouts", "PUT", third, dict(date="2024-02-29"))

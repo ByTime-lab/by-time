@@ -1,8 +1,8 @@
 """Read-only diary annotations. Neither snapshots nor local film markers are ledger rows."""
 import json
 import re
-from uuid import uuid4
 
+from . import bench_feedback, diary_guard, workout_sets
 from .diary_records import KEY_RE, MEALS, fields, numeric, require, title
 from .workout_import import ALIAS_KEYS, key
 
@@ -17,17 +17,56 @@ CREATE TABLE IF NOT EXISTS diary_review_links(
  PRIMARY KEY(user_id,day,source,review_id),
  FOREIGN KEY(user_id,day,source,review_id) REFERENCES diary_reviews ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS diary_review_revisions(
+ user_id INTEGER NOT NULL REFERENCES users(id), day TEXT NOT NULL, revision TEXT NOT NULL,
+ PRIMARY KEY(user_id,day)
+);
+-- A manual receipt applies only to that reviewed snapshot. No account,
+-- device, text or duplicate analysis payload is needed to mark provenance.
+CREATE TABLE IF NOT EXISTS diary_manual_reviews(
+ user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, source TEXT NOT NULL CHECK(source='diary'), review_id TEXT NOT NULL,
+ PRIMARY KEY(user_id,day,source,review_id),
+ FOREIGN KEY(user_id,day,source,review_id) REFERENCES diary_reviews ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS diary_video_tombstones(
+ user_id INTEGER NOT NULL REFERENCES users(id), day TEXT NOT NULL, review_id TEXT NOT NULL,
+ PRIMARY KEY(user_id,day,review_id)
+);
+CREATE TRIGGER IF NOT EXISTS removed_local_markers AFTER DELETE ON diary_reviews WHEN OLD.source='local'
+BEGIN
+ INSERT OR IGNORE INTO diary_video_tombstones VALUES(OLD.user_id, OLD.day, OLD.review_id);
+END;
 CREATE TRIGGER IF NOT EXISTS diary_clear_reviews AFTER DELETE ON diary_consent
 BEGIN
  DELETE FROM diary_reviews WHERE user_id=OLD.user_id AND source='diary';
 END;
 """
-for _kind, _table in (("meal", "meals"), ("work", "workouts")):
-    for _op, _when in (("DELETE", ""), ("UPDATE OF date, user_id", "WHEN OLD.date<>NEW.date OR OLD.user_id<>NEW.user_id")):
+for _table in ("diary_reviews", "diary_review_links", "diary_manual_reviews"):
+    for _op in ("INSERT", "DELETE", "UPDATE"):
+        _ref = "OLD" if _op == "DELETE" else "NEW"
+        _when = " WHEN OLD.data IS NOT NEW.data" if _table == "diary_reviews" and _op == "UPDATE" else ""
         SCHEMA += f"""
-CREATE TRIGGER IF NOT EXISTS diary_unlink_{_kind}_{_op.split()[0]} AFTER {_op} ON {_table} {_when}
+CREATE TRIGGER IF NOT EXISTS bump_{_table}_{_op} AFTER {_op} ON {_table}{_when}
 BEGIN
- DELETE FROM diary_review_links WHERE user_id=OLD.user_id AND kind='{_kind}' AND row_id=OLD.id;
+ INSERT INTO diary_review_revisions VALUES({_ref}.user_id,{_ref}.day,lower(hex(randomblob(16))))
+ ON CONFLICT(user_id,day) DO UPDATE SET revision=excluded.revision;
+END;
+"""
+# A previously linked record that was moved, replaced or removed must not be
+# silently redirected to a different same-name record. Also upgrade old triggers.
+for _kind, _table in (("meal", "meals"), ("work", "workouts")):
+    for _op in ("DELETE", "UPDATE"):
+        _condition = "OLD.user_id<>NEW.user_id OR OLD.date<>NEW.date"
+        if _kind == "work":
+            _condition += " OR json_extract(OLD.data,'$.exerciseId') IS NOT json_extract(NEW.data,'$.exerciseId')"
+        else:
+            _condition += " OR OLD.name IS NOT NEW.name"
+        SCHEMA += f"""
+CREATE TRIGGER IF NOT EXISTS hold_link_{_kind}_{_op} BEFORE {_op} ON {_table}
+{"WHEN " + _condition if _op == "UPDATE" else ""}
+BEGIN
+ UPDATE diary_review_links SET row_id=0 WHERE user_id=OLD.user_id AND kind='{_kind}' AND row_id=OLD.id;
 END;
 """
 
@@ -137,41 +176,114 @@ def validate(rows):
     return rows
 
 
+def _access(db, uid, day):
+    """None means the whole day is authorized. Otherwise only explicit receipts."""
+    grant = db.execute("""SELECT a.first,a.scopes,p.first,p.scopes FROM diary_consent c
+                          LEFT JOIN diary_auto a USING(user_id) LEFT JOIN diary_policy p USING(user_id)
+                          WHERE c.user_id=?""", (uid,)).fetchone()
+    if not grant:
+        return set()
+
+    def covers(first, raw):
+        try:
+            scopes = json.loads(raw) if raw else None
+        except (TypeError, ValueError):
+            return False
+        return bool(first and day >= first and isinstance(scopes, list) and "reviews" in scopes)
+
+    # Never widen access before the replacement policy has an acknowledgement.
+    if covers(grant[0], grant[1]) and (grant[2] is None or covers(grant[2], grant[3])):
+        return None
+    return {r[0] for r in db.execute("SELECT review_id FROM diary_manual_reviews WHERE user_id=? AND day=?",
+                                     (uid, day))}
+
+
+def visible(db, uid, day):
+    """Hidden copies need a full, confirmed re-import. Empty days stay incremental."""
+    allowed = _access(db, uid, day)
+    return allowed is None or all(r[0] in allowed for r in db.execute(
+        "SELECT review_id FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'", (uid, day)))
+
+
 def incoming(db, uid, day, rows):
     """None means unchanged. An explicit empty list may be a deletion."""
     current = {k: json.loads(v) for k, v in db.execute(
         "SELECT review_id,data FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'", (uid, day))}
     updated = {v["id"]: v for v in validate(rows)}
-    return None if current == updated else rows
+    return None if current == updated and visible(db, uid, day) else rows
 
 
 def pending_counts(db, uid, day):
     """Send counts with the dashboard state, never the analysis text or media."""
     counts = {"meal": 0, "work": 0}
-    for raw, in db.execute("SELECT data FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'", (uid, day)):
+    allowed = _access(db, uid, day)
+    for rid, raw in db.execute("SELECT review_id,data FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'",
+                               (uid, day)):
+        if allowed is not None and rid not in allowed:
+            continue
         row = json.loads(raw)
         if row["state"] == "待确认":
             counts["meal" if row["kind"] == "餐食照片" else "work"] += 1
     return counts
 
 
-def save(db, uid, day, rows):
-    # Keep manual links across edits. Delete only confirmed, missing snapshots.
-    ids = {r["id"] for r in rows}
+def _link_kind(data):
+    return "meal" if data["kind"] == "餐食照片" else "work"
+
+
+def _link_identity(data):
+    """A revised explanation is still the same subject. A reused key need not be."""
+    if data["kind"] == "餐食照片":
+        subject = data["slot"]
+    elif data["kind"] == "动作视频":
+        # Two clips of the same movement may even have the same duration.
+        # A changed timeline requires the user to select the matching set again.
+        subject = (exercise_key(data["name"]), data["duration"], data["view"], data["reps"])
+    else:
+        subject = frozenset(exercise_key(m["name"]) for m in data["moves"])
+    return data["kind"], subject, data.get("status") == "计划", frozenset(data["recordIds"])
+
+
+def save(db, uid, day, rows, *, automatic=False):
+    # Keep a user's selection across wording changes, never across subjects.
+    require(uid == 2 and type(automatic) is bool
+            and db.execute("SELECT 1 FROM diary_consent WHERE user_id=?", (uid,)).fetchone(),
+            "请先连接并确认私有日记。")
+    if automatic:
+        require(not diary_guard.changing(db, uid) and _access(db, uid, day) is None,
+                "分析授权或同步范围已变化，请重新同步。")
+    incoming_by_id = {r["id"]: r for r in validate(rows)}
     # A timed-out confirmation may have completed remotely. Obsolete edits
     # must not block other actions or persist once the refreshed review is final.
     stale = db.execute("SELECT review_id FROM diary_decision "
                        "WHERE user_id=? AND day=? AND state='stale'", (uid, day)).fetchone()
     if stale and not any(r["id"] == stale[0] and r["state"] == "待确认" for r in rows):
         db.execute("DELETE FROM diary_decision WHERE user_id=? AND day=? AND state='stale'", (uid, day))
-    for rid, in db.execute("SELECT review_id FROM diary_reviews WHERE user_id=? AND day=? AND source='diary'",
-                           (uid, day)).fetchall():
-        if rid not in ids:
+    old = db.execute("""SELECT r.review_id,r.data,l.kind FROM diary_reviews r
+                         LEFT JOIN diary_review_links l USING(user_id,day,source,review_id)
+                         WHERE r.user_id=? AND r.day=? AND r.source='diary'""", (uid, day)).fetchall()
+    for rid, raw, kind in old:
+        updated = incoming_by_id.get(rid)
+        if updated is None:
             db.execute("DELETE FROM diary_reviews WHERE user_id=? AND day=? AND source='diary' AND review_id=?",
                        (uid, day, rid))
+            continue
+        previous = json.loads(raw)
+        if automatic and previous != updated:
+            db.execute("DELETE FROM diary_manual_reviews WHERE user_id=? AND day=? AND review_id=?",
+                       (uid, day, rid))
+        if kind is not None and (kind != _link_kind(updated) or _link_identity(previous) != _link_identity(updated)):
+            # An explicit hold also prevents the single-candidate fallback
+            # from immediately reassigning a different record after a change.
+            db.execute("""UPDATE diary_review_links SET kind=?,row_id=0
+                          WHERE user_id=? AND day=? AND source='diary' AND review_id=?""",
+                       (_link_kind(updated), uid, day, rid))
     db.executemany("""INSERT INTO diary_reviews VALUES(?,?,'diary',?,?)
         ON CONFLICT(user_id,day,source,review_id) DO UPDATE SET data=excluded.data""",
                    ((uid, day, r["id"], json.dumps(r, ensure_ascii=False)) for r in rows))
+    if not automatic:
+        db.executemany("INSERT OR IGNORE INTO diary_manual_reviews VALUES(?,?,'diary',?)",
+                       ((uid, day, rid) for rid in incoming_by_id))
 
 
 def exercise_key(name):
@@ -190,15 +302,27 @@ def _targets(store, db, uid, day):
             continue
         label = w["name"] + (" · 第 " + str(w["setIndex"]) + " 组" if w.get("setGroup") is not None
                              else " · " + str(w["completedSets"]) + " 组")
-        if w.get("weight"):
-            label += " · " + str(w["weight"]) + " 公斤"
-        if w.get("reps"):
+        if w.get("weightUnknown"):
+            label += " · 负重未填"
+        elif w.get("weight") is not None and (w["weight"] or w.get("measure", "reps") == "reps"):
+            label += f" · {w['weight']:g} 公斤"
+        if w.get("measure") == "seconds" and w.get("durationSeconds") is not None:
+            label += f" × {w['durationSeconds']:g} 秒"
+        elif w.get("measure", "reps") == "reps" and w.get("reps"):
             label += " × " + str(w["reps"]) + " 次"
+        if w.get("effort") is not None:
+            intensity = f"{w['effort']:g}"
+            if w.get("effortMax") is not None and w["effortMax"] != w["effort"]:
+                intensity += f" 至 {w['effortMax']:g}"
+            label += f" · 主观强度 {intensity} 级"
         if w.get("phase") == "warmup":
             label += " · 热身"
         if w.get("failed"):
             label += " · 未完成"
-        targets["work"].append(dict(id=w["id"], name=w["name"], label=label, group=w.get("setGroup")))
+        detail = {}
+        if bench_feedback.eligible(w) and w.get("completedSets"):
+            detail = dict(workingSets=w["completedSets"], volume=w["volume"] if not w.get("weightUnknown") else None)
+        targets["work"].append(dict(id=w["id"], name=w["name"], label=label, group=w.get("setGroup"), **detail))
     return targets
 
 
@@ -218,44 +342,98 @@ def _match_day(data, candidates):
     return [i for groups in by_name.values() if len(groups) == 1 for i in next(iter(groups.values()))]
 
 
+def _compatible(data, candidate):
+    if data["kind"] == "餐食照片":
+        return data["slot"] == candidate["name"]
+    return any(exercise_key(m["name"]) == exercise_key(candidate["name"]) for m in data.get("moves", [data]))
+
+
+def _revision(db, uid, day, targets):
+    revision = db.execute("SELECT revision FROM diary_review_revisions WHERE user_id=? AND day=?",
+                          (uid, day)).fetchone()
+    meals = [tuple(r) for r in db.execute("""SELECT m.id,r.revision FROM meals m JOIN meal_revisions r ON m.id=r.meal_id
+                                          WHERE m.user_id=? AND m.date=? ORDER BY m.id""", (uid, day))]
+    work = workout_sets._versions(db, uid, [v["id"] for v in targets["work"]])
+    return workout_sets._digest([uid, day, revision and revision[0], diary_guard.stamp(db, uid), meals, work])
+
+
 def _links(db, uid, day, targets):
+    allowed = _access(db, uid, day)
     by_id = {(kind, rid): int(lid) for kind, rid, lid in db.execute("""
         SELECT b.kind,b.remote_id,i.local_id FROM diary_base b JOIN diary_identity i
         ON b.user_id=i.user_id AND b.kind=i.kind AND b.local_id=i.stable_id
         WHERE b.user_id=? AND b.day=? AND b.kind IN ('meal','work')""", (uid, day))}
     result = []
-    for source, raw, manual in db.execute("""SELECT r.source,r.data,l.row_id FROM diary_reviews r
+    for source, rid, raw, linked_kind, manual in db.execute("""SELECT r.source,r.review_id,r.data,l.kind,l.row_id FROM diary_reviews r
         LEFT JOIN diary_review_links l USING(user_id,day,source,review_id)
         WHERE r.user_id=? AND r.day=? ORDER BY r.rowid DESC""", (uid, day)):
+        if source != "local" and (source != "diary" or allowed is not None and rid not in allowed):
+            continue
         data = json.loads(raw)
-        kind = "meal" if data["kind"] == "餐食照片" else "work"
+        if data.get("id") != rid:
+            continue
+        kind = _link_kind(data)
         candidates = targets[kind]
+        # Older snapshots may already have an incompatible link. Stay
+        # detached on read without writing to a migrated personal diary.
+        if manual is not None and (linked_kind != kind or data.get("status") == "计划"):
+            manual = 0
         exact = {by_id.get((kind, rid)) for rid in data["recordIds"]}
-        ids = [v["id"] for v in candidates if v["id"] in exact]
+        ids = [v["id"] for v in candidates if v["id"] in exact and _compatible(data, v)]
         via = "编号" if ids else None
-        if not ids and manual is not None and any(v["id"] == manual for v in candidates):
-            via, ids = "手动", [manual]
-        if not ids and not data["recordIds"] and data.get("status") != "计划":
+        if not ids and manual and not data["recordIds"]:
+            if any(v["id"] == manual and _compatible(data, v) for v in candidates):
+                via, ids = "手动", [manual]
+            else:
+                manual = 0
+        if not ids and manual is None and not data["recordIds"] and data.get("status") != "计划":
             ids = _match_day(data, candidates)
             if ids:
                 via = "同日匹配"
-        result.append({**data, "source": source, "linked": ids, "via": via})
+        extra = {}
+        detached = manual == 0 and not ids
+        if data["kind"] == "动作视频":
+            extra["unlinked"] = detached
+            if data["name"] == "平板卧推":
+                extra["suggestedSeconds"] = None if detached else bench_feedback.suggested_seconds(data)
+        result.append({**data, "source": source, "linked": ids, "via": via, "detached": detached, **extra})
     return result
+
+
+def verify_source(store, db, uid, source, day, name, *, feedback=False):
+    """A shown count and a user's chosen exercise are distinct from a diary fact."""
+    allowed = ("source", "date", "id", "revision", "confirm")
+    fields(source, allowed, allowed)
+    require(uid == 2 and source["source"] in ("local", "diary") and source["date"] == day
+            and source["confirm"] is True and not diary_guard.changing(db, uid))
+    targets = _targets(store, db, uid, day)
+    require(_revision(db, uid, day, targets) == source["revision"], "分析或记录已变化，请重新打开。")
+    entry = next((r for r in _links(db, uid, day, targets) if r["source"] == source["source"]
+                  and r["id"] == source["id"]), None)
+    require(entry and entry["kind"] == "动作视频" and exercise_key(entry["name"]) == exercise_key(name)
+            and not entry["detached"] and (feedback or entry["reps"] and not entry["linked"]),
+            "请选择对应的动作分析，已关联的记录无需再添加。")
+    return entry
 
 
 def dispatch(store, db, uid, action, payload):
     from .store import day as valid_day
+    require(uid == 2 and isinstance(payload, dict) and "date" in payload)
     day = valid_day(payload.get("date"))
     targets = _targets(store, db, uid, day)
     if action == "reviews":
         fields(payload, ("date",))
     elif action == "review-video":
+        from datetime import date
         fields(payload, ("date", "clip", "id"), ("clip", "id"))
+        require(day <= date.today().isoformat(), "不能将视频记在未来。")
         clip = payload["clip"]
         validate_video(clip)
         require(clip["reps"] and clip["name"] == "平板卧推", "请至少确认一次完整卧推。")
         # A retry with the same client id never duplicates a clip.
         rid = _key(payload["id"])
+        require(not db.execute("SELECT 1 FROM diary_video_tombstones WHERE user_id=? AND day=? AND review_id=?",
+                               (uid, day, rid)).fetchone(), "这份分析已删除，请重新选择视频。")
         row = dict(id=rid, kind="动作视频", state="仅分析", recordIds=[], summary="卧推逐次复盘",
                    limits="依据画面时间点，不能判断触胸、负重或动作是否合格。", **clip)
         db.execute("INSERT OR IGNORE INTO diary_reviews VALUES(?,?,'local',?,?)",
@@ -264,9 +442,16 @@ def dispatch(store, db, uid, action, payload):
                               (uid, day, rid)).fetchone()
         require(json.loads(previous[0]) == row, "已保存的时间点与本次不同，请另存。")
     else:
-        fields(payload, ("date", "source", "id", "rowId"), ("source", "id"))
+        keys = ("date", "source", "id", "revision")
+        fields(payload, (*keys, "rowId") if action == "review-link" else keys, keys)
+        require(payload["revision"] == _revision(db, uid, day, targets),
+                "训练、饮食或分析已更新，请重新读取当天数据。")
         where = (uid, day, payload["source"], _key(payload["id"]))
         require(payload["source"] in ("diary", "local"))
+        if payload["source"] == "diary":
+            allowed = _access(db, uid, day)
+            require(not diary_guard.changing(db, uid) and (allowed is None or payload["id"] in allowed),
+                    "请先确认同步范围，再关联日记分析。")
         clause = " WHERE user_id=? AND day=? AND source=? AND review_id=?"
         current = db.execute("SELECT data FROM diary_reviews" + clause, where).fetchone()
         require(current, "分析已更新，请重新打开当日记录。")
@@ -275,14 +460,22 @@ def dispatch(store, db, uid, action, payload):
             db.execute("DELETE FROM diary_reviews" + clause, where)
         else:
             require(action == "review-link" and "rowId" in payload)
-            kind = "meal" if json.loads(current[0])["kind"] == "餐食照片" else "work"
+            analysis = json.loads(current[0])
+            require(not analysis["recordIds"] and analysis.get("status") != "计划",
+                    "已关联日记编号或训练计划，请从原始日记核对。")
+            kind = _link_kind(analysis)
             row = payload["rowId"]
             if row is not None:
-                require(type(row) is int and any(v["id"] == row for v in targets[kind]),
-                        "请选择同一天、同一档案下的记录。")
+                require(type(row) is int and any(v["id"] == row and _compatible(analysis, v) for v in targets[kind]),
+                        "请选择同一档案当天对应的动作或餐次。")
                 db.execute("INSERT OR REPLACE INTO diary_review_links VALUES(?,?,?,?,?,?)", (*where, kind, row))
             else:
-                db.execute("DELETE FROM diary_review_links" + clause, where)
+                db.execute("INSERT OR REPLACE INTO diary_review_links VALUES(?,?,?,?,?,?)", (*where, kind, 0))
     from . import diary_assistant
-    return {"date": day, "targets": targets, "items": _links(db, uid, day, targets),
+    items = _links(db, uid, day, targets)
+    for item in items:
+        choices = targets[_link_kind(item)]
+        item["candidates"] = [v["id"] for v in choices if _compatible(item, v)]
+    return {"date": day, "targets": targets, "items": items,
+            "revision": _revision(db, uid, day, targets),
             **diary_assistant.status(db, day)}

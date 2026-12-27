@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from backend import diary_auto as auto, meal_changes as changes, meal_plans, mealmedia
+from backend import diary_auto as auto, diary_guard, meal_changes as changes, meal_plans, mealmedia
 from backend.store import DISH_REFERENCES, Store
 from backend import meal_preview, journal, coach, next_meal, nutrition_totals
 from server import Handler, LocalHTTPServer
@@ -37,6 +37,8 @@ class MealChanges(unittest.TestCase):
 
     def write(self, method, rec=None, data=None, uid=2):
         with self.db:
+            if isinstance(data, dict) and diary_guard.stamp(self.db, uid):
+                data = dict(data, journalVersion=diary_guard.journal_version(self.db, uid))
             return changes.change(self.store, self.db, uid, method, rec, data or {})
 
     def rows(self):

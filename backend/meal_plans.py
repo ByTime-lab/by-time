@@ -3,7 +3,7 @@ from datetime import date
 import json
 import re
 
-from . import daily_tasks
+from . import daily_tasks, diary_guard
 from .formulas import meal_totals, number
 
 SCHEMA = """
@@ -297,9 +297,12 @@ def change(store,db,uid,data):
     plan=json.loads(previous[0]) if previous else None
     action=data.get("action")
     base = {"date","key","action","confirm"}
+    stamp=diary_guard.stamp(db,uid)
     if action=="add":
-        if data.keys()-base-{"items","requestId"}:
+        if data.keys()-base-{"items","requestId","journalVersion"}:
             raise ValueError("请核对用餐计划。")
+        if not diary_guard.current(db,uid,data) or stamp and "requestId" not in data:
+            raise ValueError(_STALE)
         new={"items":data.get("items"),"status":"planned"}
         validate(key,new)
         if "requestId" in data:
@@ -307,7 +310,7 @@ def change(store,db,uid,data):
             if not isinstance(request,str) or not _REQUEST.fullmatch(request):
                 raise ValueError("请重新打开用餐计划。")
             request_hash=digest([uid,request.lower()])
-            operation_hash=digest([selected,key,new])
+            operation_hash=digest([selected,key,new,stamp] if stamp else [selected,key,new])
             old=db.execute("""SELECT operation_hash,identity FROM meal_plan_requests
                               WHERE user_id=? AND request_hash=?""",(uid,request_hash)).fetchone()
             if old:
@@ -336,7 +339,12 @@ def change(store,db,uid,data):
         validate(key,{**plan,"items":items})
         if [v["foodId"] for v in items]!=[v["foodId"] for v in plan["items"]]:
             raise ValueError("菜品发生变化，请重新核对。")
-    receipt=digest([uid,selected,key,action,token,items,data.get("mealId"),data.get("extra",False)])
+    receipt_data=[uid,selected,key,action,token,items,data.get("mealId"),data.get("extra",False)]
+    # A completed plan no longer has the revision from before confirmation.
+    # Replays must also match the authority present at the original write.
+    if stamp:
+        receipt_data.append(stamp)
+    receipt=digest(receipt_data)
     recorded,_,revision=(previous[3] or "").partition(":")
     if recorded==receipt and previous[2] is not None and plan["status"]=="done":
         # Older receipts carry no meal version. Never imply the original

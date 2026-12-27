@@ -193,7 +193,8 @@ class Sync(unittest.TestCase):
         first = self.write("workouts", w)
         second = self.write("workouts", w)
         self.assertFalse(self.call("reviews",dict(date=TODAY))["items"][0]["linked"])
-        pair = dict(date=TODAY,source="local",id="l1",rowId=second)
+        pair = dict(date=TODAY,source="local",id="l1",rowId=second,
+                    revision=self.call("reviews", {"date": TODAY})["revision"])
         linked = self.call("review-link",pair)["items"][0]
         self.assertEqual(linked["linked"], [second])
         self.assertEqual(linked["via"], "手动")
@@ -205,7 +206,8 @@ class Sync(unittest.TestCase):
             self.db.execute("DELETE FROM workouts WHERE id=? AND user_id=2",(second,))
         self.write("workouts",w)
         self.assertFalse(self.call("reviews",dict(date=TODAY))["items"][0]["linked"])
-        self.assertFalse(self.call("review-delete",dict(date=TODAY,id="l1",source="local"))["items"])
+        self.assertFalse(self.call("review-delete",dict(date=TODAY,id="l1",source="local",
+            revision=self.call("reviews", {"date": TODAY})["revision"]))["items"])
         self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
 
     def test_personal_and_origin_binding_revoke(self):

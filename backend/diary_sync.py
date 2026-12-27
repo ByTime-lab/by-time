@@ -135,6 +135,10 @@ def changes_request(store,db,uid,config):
         d=r["day"]
         if "goals" in config["scopes"] and d==date.today().isoformat():
             continue
+        if "reviews" in config["scopes"] and not diary_reviews.visible(db, uid, d):
+            # Re-authorising a previously hidden day must retrieve a full
+            # snapshot, even when its public diary version has not changed.
+            continue
         if r["scope"]==profile and r["fingerprint"]==local_digest(rows.get(d,{}),hidden,d):
             known[d]=r["version"]
     return {**config,"known":known}
@@ -546,7 +550,7 @@ def acknowledge(store,db,uid,obj):
         else:
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
             if "reviews" in state:
-                diary_reviews.save(db,uid,day,state["reviews"])
+                diary_reviews.save(db,uid,day,state["reviews"],automatic=bool(state.get("auto")))
             # An undated field in a legacy profile is dated only when its transfer succeeds.
             if day==date.today().isoformat():
                 for op in state["pushes"]:
