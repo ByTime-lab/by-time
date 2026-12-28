@@ -15,7 +15,7 @@ const executablePath=[process.env.BYTIME_BROWSER,'C:/Program Files/Google/Chrome
 assert.ok(executablePath&&existsSync(join(checkout,'dist/server/index.js')));
 const origin='https://synthetic.example.chatgpt.site';
 const pause=ms=>new Promise(ok=>setTimeout(ok,ms));
-const outside=[],errors=[],actions=[];
+const outside=[],errors=[],actions=[],singleMealUploads=[];
 const out=resolve('test-results');
 await mkdir(out,{recursive:true});
 function pipe(command,argv,cwd){
@@ -106,7 +106,16 @@ try{
     if(u.origin!==origin){outside.push('unexpected');return route.abort()}
     try{
       const body=req.postData();
-      if(u.pathname==='/api/sync/auto')actions.push(JSON.parse(body).action);
+      if(u.pathname==='/api/sync/auto'){
+        const {action,args}=JSON.parse(body);
+        actions.push(action);
+        if(args?.operation==='confirmedPhotoMeal'){
+          assert.equal(action,'upload');
+          assert.deepEqual(Object.keys(args).sort(),['confirm','date','id','meal','operation','totals','version']);
+          assert.doesNotMatch(body,/临时餐图|data:image|base64|photoParts|\.png|dataURL|每百克/i);
+          singleMealUploads.push(args);
+        }
+      }
       const r=await site({url:req.url(),method:req.method(),body,headers:await req.allHeaders()});
       await route.fulfill({status:r.status,contentType:r.type,body:Buffer.from(r.data,'base64')});
     }catch(e){errors.push('隔离服务异常');await route.abort().catch(()=>{})}
@@ -331,6 +340,130 @@ try{
   assert.equal(await app.locator('[data-ra-today] button').count(),0);
   assert.equal((await history()).meals.length,2);
   assert.equal(actions.filter(x=>x==='enroll').length,1);
+
+  // Use a synthetic picture and a fixed model response. Exercise the real
+  // editor, consent checks, relay, receipt and both temporary databases.
+  await app.goto(local+'#nutrition');
+  const totalsBefore=(await read()).summary.known;
+  const totals={kcal:376.8,protein:17.52,carbs:59.88,fat:7.56};
+  await app.evaluate(()=>{
+    window.modelCalls=0;
+    window.pywebview.api.estimate_meal_photo=async request=>{
+      if(!request.confirm||!request.rgb||request.netGrams!==300)return {error:'未确认餐图。'};
+      window.modelCalls++;
+      return {dishes:[
+        {name:'米饭',grams:120,source:'library',referenceId:1,locked:false,
+          per100:{kcal:116,protein:2.6,carbs:25.9,fat:.3},
+          totals:{kcal:139.2,protein:3.12,carbs:31.08,fat:.36}},
+        {name:'合成测试菜',grams:180,source:'model',referenceId:null,locked:false,
+          per100:{kcal:132,protein:8,carbs:16,fat:4},
+          totals:{kcal:237.6,protein:14.4,carbs:28.8,fat:7.2}}
+      ]};
+    };
+  });
+  await app.locator('[data-action=photo-review]').click();
+  await app.locator('.dish-form [name=name]').selectOption({label:'晚餐'});
+  await app.locator('[data-photo]').evaluate(async input=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=320;canvas.height=224;
+    canvas.getContext('2d').fillRect(0,0,320,224);
+    const data=new DataTransfer();
+    const blob=await new Promise(ok=>canvas.toBlob(ok));
+    data.items.add(new File([blob],'临时餐图.png',{type:blob.type}));
+    input.files=data.files;
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await app.locator('[data-fr-run]:enabled').waitFor();
+  await app.locator('[data-photo-preview-only]').click();
+  const net=app.locator('[data-plate-net]'),grant=app.locator('[data-plate-sync]');
+  await net.fill('300');
+  await app.locator('[data-plate-start]').click();
+  assert.equal(await app.evaluate(()=>window.modelCalls),0);
+  await app.locator('[data-plate-confirm]').click();
+  await app.locator('[data-plate-recalc]:enabled').waitFor({timeout:8000});
+  await grant.waitFor({timeout:8000});
+  assert.equal(await grant.isChecked(),false);
+  await grant.check();
+  for(const weight of ['327.01','300']){
+    await net.fill(weight);
+    await app.locator('[data-plate-summary] strong').filter({hasText:weight+' 克'}).waitFor();
+    assert.equal(await grant.isChecked(),false);
+  }
+  assert.equal(await app.evaluate(()=>window.modelCalls),1);
+  assert.equal(singleMealUploads.length,0);
+  assert.equal((await history()).meals.length,2);
+  assert.equal((await read()).meals.length,3);
+  await grant.check();
+  await app.locator('.dish-form button[type=submit]').evaluate(b=>{b.click();b.click()});
+  await app.locator('dialog[open]').waitFor({state:'hidden'});
+  await waitFor(async s=>s.code==='on'&&(await read()).meals.some(
+    m=>m.name==='晚餐'&&m.photoSync==='acknowledged'));
+  const checkDinner=async()=>{
+    const desktop=await read(),remote=await history();
+    assert.equal(singleMealUploads.length,1);
+    assert.equal(singleMealUploads[0].confirm,true);
+    assert.equal(desktop.meals.length,4); // Also includes a previous day's snack.
+    assert.equal(desktop.mealPhotos.length,0);
+    assert.equal(remote.meals.length,3);
+    const dinner=desktop.meals.find(m=>m.name==='晚餐');
+    const savedDinner=remote.meals.find(m=>m.slot==='晚餐');
+    assert.equal(dinner.photoSync,'acknowledged');
+    assert.deepEqual(dinner.photoParts.map(d=>d.grams),[120,180]);
+    assert.equal(savedDinner.id,singleMealUploads[0].id);
+    assert.equal(savedDinner.source,'照片估算');
+    for(const [key,value] of Object.entries(totals)){
+      assert.equal(dinner.totals[key],value);
+      assert.equal(savedDinner.totals[key],value);
+      assert.equal(desktop.summary.known[key],Math.round(100*(totalsBefore[key]+value))/100);
+      assert.equal(remote.nutrition.totals[key],desktop.summary.known[key]);
+    }
+  };
+  await checkDinner();
+  await pc('restart');
+  await waitFor(s=>s.enabled&&s.verified&&s.code==='on',32);
+  await checkDinner();
+  assert.equal(actions.filter(x=>x==='enroll').length,1);
+
+  // A future, untimed meal plan must keep its title, note and ID on a
+  // desktop skip. Withdrawing it must leave no meal or reminder behind.
+  const next=new Date(date+'T00:00:00Z');
+  next.setUTCDate(next.getUTCDate()+15);
+  const planDay=next.toISOString().slice(0,10);
+  const task={type:'用餐',title:'周末加餐安排',note:'这份说明应保留',
+    meal:{slot:'加餐',items:[{foodId:12,name:'苹果',grams:75}]}};
+  const planned=await cloud('schedule',{date:planDay,version:0,tasks:[task]});
+  const planRows=async()=>(await read()).plannedMeals.filter(m=>m.date===planDay);
+  const noIntake=async version=>{
+    const info=await cloud('nutrition',{date:planDay,details:false});
+    assert.equal(info.version,version);
+    assert.deepEqual(info.meals,[]);
+    assert.ok(!(await read()).meals.some(m=>m.date===planDay));
+  };
+  await sync();
+  await noIntake(1);
+  const rows=await planRows();
+  assert.equal(rows.length,1);
+  const [{token,key,start}]=rows;
+  assert.equal(key,'snack');
+  assert.ok(!start);
+  const skipped=await app.evaluate(async body=>{
+    const r=await fetch('/api/meal-plans?mode=personal&date='+body.date,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return r.ok&&(await r.json()).ok;
+  },{date:planDay,key,token,action:'skip',confirm:true});
+  assert.equal(skipped,true);
+  // A push alone need not change the local refresh generation. Check the
+  // received version and wait for the automatic send, without forcing sync.
+  const future=async()=>(await cloud('history',{end:planDay,days:1,details:true})).daily;
+  await waitFor(async s=>s.code==='on'&&s.verified&&(await future())[0]?.version===2);
+  assert.deepEqual((await future())[0].tasks,[{...task,id:planned.ids[0],status:'跳过'}]);
+  await noIntake(2);
+  await cloud('correct',{date:planDay,version:2,id:planned.ids[0],action:'撤销'});
+  await sync();
+  assert.deepEqual(await future(),[]);
+  assert.deepEqual(await planRows(),[]);
+  await noIntake(3);
+  await checkDinner();
   await app.close();
   await pc('disable');
   await visible(page,'已停用这台电脑');
@@ -344,3 +477,4 @@ try{
   await Promise.all([pc.end(),site.end()]);
 }
 console.log('通过 合成对话改餐、撤销、断线回查、七天与二十八天图表、余量、隔离浏览器、一次性链接、刷新、改日期补查、餐食与力量草稿核对、增量去重、重启续接、重连、撤销和正常退出。');
+console.log('通过 整餐净重改动后重新授权、双击只记一次、两端营养一致、无时间的计划跳过和撤销。');
