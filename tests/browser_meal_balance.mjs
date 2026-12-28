@@ -59,6 +59,17 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await press('End');
   await wait(()=>js(`document.activeElement?.dataset.nPoint==='${today}'`),'末日不可用');
   await waitReady();
+  // Retain the focused date and a keyboard entry point when narrowing the range.
+  await press('Home');
+  await wait(()=>js(`document.activeElement?.dataset.nPoint==='${day(27)}'`),'再次选中首日失败');
+  await click('[data-n-span="7"]');
+  assert.equal(await js("document.querySelector('[data-n-point][aria-pressed=true]')?.dataset.nPoint"),day(27));
+  assert.equal(await js("document.querySelectorAll('[data-n-point][tabindex=\"0\"]').length"),1);
+  await click('[data-n-today]');
+  await waitReady();
+  await click('[data-n-span="28"]');
+  assert.match(await text('[data-n-readout]'),/未记完/);
+  assert.match(await text('.nut-mean'),/有记录 3 天/);
   await click('[data-n-metric=carbs]');
   assert.match(await text('.nut-chart-top'),/碳水/);
   await click('[data-n-metric=fat]');
@@ -163,6 +174,19 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await waitValue(475.6);
   assert.equal(await js('document.querySelectorAll("[data-rv-row]").length'),4);
   await waitReady();
+  // A profile-only change has no meal revision. Entering the chart
+  // must refresh both the home allowance and history target together.
+  await js('location.hash="profile"');
+  await wait(()=>js('!!document.querySelector("[data-fx=switch-mode]")'),'未回到个人档案');
+  const previous=(await state()).mealSnapshot;
+  await call('profile','PUT',{profileRevision:(await state()).profileRevision,energyTarget:2310});
+  const trend=await call('energy?date='+today+'&days=7');
+  assert.equal((await state()).mealSnapshot,previous);
+  assert.equal(trend.profileRevision,(await state()).profileRevision);
+  await js('location.hash="nutrition"');
+  await wait(()=>js("document.querySelector('[data-n-readout]')?.innerText.includes('2,310')"),'修改后的目标未显示');
+  await waitReady();
+  assert.match(await text('.nut-readout'),/2,310/);
   // If another writer commits between *every* pair of reads, do not spin.
   await js('location.hash="profile"');
   await wait(()=>js('!!document.querySelector("[data-fx=switch-mode]")'),'档案入口未出现');

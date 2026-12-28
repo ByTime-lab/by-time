@@ -69,6 +69,7 @@
         :value<target*.9?'below':value>target*1.1?'above':'within';
       return {...d,target,value,complete,status};
     });
+    const recorded=values.filter(d=>d.mealCount>0).length;
     const full=values.filter(d=>d.completed&&d.complete&&d.value!=null);
     const mean=full.length?fmt(full.reduce((s,d)=>s+d.value,0)/full.length,1)+' '+suffix:'—';
     const max=Math.max(1,...values.flatMap(d=>[d.value||0,d.target||0]));
@@ -97,14 +98,23 @@
     const chosen=values.find(d=>d.date===p.selected);
     const readout=chosen?.value==null?(chosen?.mealCount?'待补':'未记录'):
       (chosen.complete?'':'已知 ')+fmt(chosen.value,2)+' '+suffix+(chosen.estimated?' · 估算':'');
+    const goal=chosen?.target==null?'无已存目标':'目标 '+fmt(chosen.target,2)+' '+suffix;
+    const gap=chosen?.complete?chosen.remaining?.[key]:null;
+    const balance=gap==null?'':gap===0?'达到目标':(gap<0?'超出 ':'余 ')+fmt(Math.abs(gap),2)+' '+suffix;
+    const progress=chosen?.mealCount?(chosen.completed?(chosen.complete?'已记完':'营养待补'):'未记完'):'';
+    const range=day=>(values[0].date.slice(0,4)===values.at(-1).date.slice(0,4)?'':day.slice(0,4)+'年')+sm(day);
     return `<section class="fx-card nut-chart-card" aria-label="摄入趋势">
       <header class="nut-card-header"><h2>摄入趋势</h2><div class="nut-segments" role="group" aria-label="趋势天数">
         ${[7,14,28].map(v=>`<button type="button" data-n-span="${v}" aria-pressed="${v===p.span}">${v} 天</button>`).join('')}</div></header>
       <div class="nut-metric-row"><div class="nut-segments" role="group" aria-label="营养指标">${Object.entries(nutrientNames).map(([k,label])=>
         `<button type="button" data-n-metric="${k}" aria-pressed="${k===key}">${label}</button>`).join('')}</div>
-        <div class="nut-mean">有效 ${full.length} 天 · 日均 <b>${mean}</b></div></div>
-      <div class="nut-chart-top"><span data-n-readout aria-live="polite">${sm(p.selected)} · ${title} ${readout}</span>
-        <span>${sm(values[0].date)} 至 ${sm(values.at(-1).date)}（${suffix}）</span></div>
+        <div class="nut-mean">有记录 ${recorded} 天 · 有效 ${full.length} 天 · 日均 <b>${mean}</b></div></div>
+      <div class="nut-chart-top">
+        <div data-n-readout aria-live="polite">
+          <span>${sm(p.selected)} · ${title} <b>${readout}</b></span>${progress?`<small>${progress}</small>`:''}
+          <span class="nut-chart-goal">${goal}${balance?` · <strong data-over="${gap<0}">${balance}</strong>`:''}</span>
+        </div>
+        <span>${range(values[0].date)} 至 ${range(values.at(-1).date)}（${suffix}）</span></div>
       <div class="nut-chart"><div class="nut-y"><span>${fmt(ceiling)}</span><span>${fmt(ceiling/2,1)}</span><span>0</span></div>
         <div><div class="nut-plot"><div class="nut-bars" style="--count:${p.span}" role="group" aria-label="${title}，左右键选日期，回车查看餐食">${rows}</div>
         <svg class="nut-target-line" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="${path}" vector-effect="non-scaling-stroke"/></svg></div>
@@ -270,7 +280,8 @@
     async function load(focus){const seq=++version,end=mins([last(p.month),p.end].sort().at(-1),today);ready=false;
       try{const res=await ctx.api('energy?date='+end+'&days=63');
         if(seq!==version||!root.isConnected)return;
-        if(!ctx.state.mealSnapshot||ctx.state.mealSnapshot!==res.mealSnapshot){
+        if(!ctx.state.mealSnapshot||ctx.state.mealSnapshot!==res.mealSnapshot||
+            !ctx.state.profileRevision||ctx.state.profileRevision!==res.profileRevision){
           if(!ctx.state.mealSnapshot||p.lastMismatch!=null)throw Error('请重新读取餐食。');
           p.lastMismatch=ctx.state.mealSnapshot;
           await ctx.refresh();
@@ -334,7 +345,13 @@
       if(b.dataset.nWeekDay){setDay(b.dataset.nWeekDay);jumpToDetails();return}
       if(b.dataset.nPoint){setDay(b.dataset.nPoint,true);jumpToDetails();return}
       if(b.dataset.nShift){setMonth(nextMonth(p.month,Number(b.dataset.nShift)));return}
-      if(b.dataset.nSpan){p.span=Number(b.dataset.nSpan);draw('[data-n-span="'+p.span+'"]');return}
+      if(b.dataset.nSpan){
+        p.span=Number(b.dataset.nSpan);
+        // Narrowing a chart must not strand its selected day outside the
+        // window (which would also leave every column out of the tab order).
+        if(p.selected<shift(p.end,1-p.span))p.end=shift(p.selected,p.span-1);
+        draw('[data-n-span="'+p.span+'"]');return
+      }
       if(b.hasAttribute('data-n-plan')){ctx.navigate('home');return}
       if(b.hasAttribute('data-n-retry')){p.lastMismatch=null;ctx.refresh().catch(()=>ctx.toast?.('请稍后重新读取。'));return}
       if(b.hasAttribute('data-n-confirm')){b.disabled=true;const date=p.selected,completed=b.dataset.nConfirm==='true';

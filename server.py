@@ -506,6 +506,7 @@ class Handler(BaseHTTPRequestHandler):
                         start=max("1900-01-01",(date.fromisoformat(selected)-timedelta(days=span-1)).isoformat())
                         rows=self.store.records(db,uid,"meals",first=start,last=selected)
                         self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span),
+                                           "profileRevision":diary_guard.profile_revision(db,uid),
                                            "mealSnapshot":meal_changes.snapshot(db,uid)});return
                     if route in ("meals","workouts","metrics"):
                         self.json_out(200,{"items":self.store.records(db,uid,route,q.get("date",q.get("from")),q.get("date",q.get("to")))})
