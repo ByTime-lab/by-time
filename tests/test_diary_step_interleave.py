@@ -440,6 +440,43 @@ class StepInterleave(TestCase):
         self.assertEqual([r["kg"] for r in issue["local"]], [47])
         return issue["token"]
 
+    def test_swapped_order_of_sets_needs_a_decision_after_reenrollment(self):
+        self.start(4)
+        self.peer.complete(40, 42, 44)
+        self.assert_clean(self.peer.sync())
+        self.assert_clean(self.pc.sync())
+        with self.pc.db:
+            sync.dispatch(self.pc.store, self.pc.db, 2, "revoke", {"confirm": True})
+            for row in self.pc.rows():
+                if row["weight"] in (42, 44):
+                    self.pc.store.write(self.pc.db, 2, "workouts", "PUT", row["id"], {"weight": 86-row["weight"]})
+            new = auto.new_grant(ORIGIN, TODAY, ["training"])
+            self.pc.journal.policy.update(new)
+            self.pc.cfg = auto.bind(self.pc.db, new, self.pc.journal.policy)
+        result = self.pc.sync()
+        self.assertEqual(result["incoming"] + result["outgoing"], 0)
+        issue, = result["conflicts"]
+        self.assertEqual([r["kg"] for r in issue["cloud"]], [42, 44])
+        self.assertEqual([r["kg"] for r in issue["local"]], [44, 42])
+        self.assert_clean(self.pc.sync(choices={issue["token"]: "cloud"}))
+        self.assert_settled([40, 42, 44], 1)
+        self.assertEqual([r["weight"] for r in self.pc.rows() if r["completedSets"]], [40, 42, 44])
+
+    def test_changed_middle_of_equal_loads_keeps_its_position_and_successor(self):
+        token = self.rebind_with_one_changed_set()
+        original = self.pc.journal.records()["records"]
+        ids = [k for k,r in original.items() if r["completedSets"]]
+        self.assertEqual([original[k]["kg"] for k in ids], [40, 42, 42])
+        self.assert_clean(self.pc.sync(choices={token:"local"}))
+        updated = self.pc.journal.records()["records"]
+        self.assertEqual([updated[k]["kg"] for k in ids], [40, 47, 42])
+        self.assert_settled([40, 47, 42], 1)
+        for device in (self.peer, self.pc):
+            self.assertEqual([r["weight"] for r in device.rows() if r["completedSets"]], [40, 47, 42])
+        self.peer.complete(46)
+        self.assert_clean(self.peer.sync())
+        self.assert_settled([40, 47, 42, 46], 0)
+
     def test_changed_dose_after_reenrollment_reuses_original_row_on_decision(self):
         token = self.rebind_with_one_changed_set()
         self.assert_clean(self.pc.sync(choices={token:"local"}))

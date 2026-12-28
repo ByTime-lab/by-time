@@ -237,6 +237,46 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
     return held
 
 
+def _dose_class(value):
+    kind = "failed" if value.get("failed") else "actual" if value["completedSets"] else "plan"
+    return diary_reviews.exercise_key(value["name"]), value["measure"], value["phase"], kind
+
+
+def _reserve_equal_steps(remaining, remote_rows, local_steps, suffixes, blocked, pairs):
+    """Break ties between identical single sets without retaining a revoked identity.
+
+    Projection order is the recorded order on each side. Match *only* exact
+    values at the same position first. Otherwise a changed second set in
+    [a,b,b] can steal the third set's identity on reconnection. A different
+    load still goes through the ordinary explicit overlap decision.
+    """
+    def positions(rows, excluded):
+        by_class = {}
+        for (kind, key), value in rows.items():
+            if (kind == "work" and key not in excluded and (kind, key) not in blocked and
+                    value["sets"] == value["completedSets"] == 1):
+                by_class.setdefault(_dose_class(value), []).append((kind, key))
+        return by_class
+    cloud = positions(remote_rows, suffixes)
+    changed_local, changed_cloud = set(), set()
+    for signature, left in positions(remaining, local_steps).items():
+        right = cloud.get(signature, ())
+        if len(left) < 2 or len(left) != len(right):
+            continue
+        for local, remote in zip(left, right):
+            if match_value("work", remaining[local]) == match_value("work", remote_rows[remote]):
+                pairs.append(("work", local[1], remote[1], EMPTY, EMPTY,
+                              remaining.pop(local), remote_rows.pop(remote)))
+            elif workout_identity(remaining[local]) != workout_identity(remote_rows[remote]):
+                # An old import can omit just rest or effort. Leave these
+                # equal-dose rows available to match complete details first.
+                # Comparing the unordered loads would silently hide a swap.
+                # Leave these unmatched for the ordered overlap preview.
+                changed_local.add(local)
+                changed_cloud.add(remote)
+    return changed_local, changed_cloud
+
+
 def check_unmatched_sets(day, fresh, reserved):
     """After an identity reset a changed load can be the same set.
 
@@ -249,9 +289,7 @@ def check_unmatched_sets(day, fresh, reserved):
         if p["kind"] != "work" or "group" in p or p["remoteId"] in reserved:
             continue
         value = p["cloud"] or p["local"]
-        kind = "failed" if value.get("failed") else "actual" if value["completedSets"] else "plan"
-        sig = (diary_reviews.exercise_key(value["name"]),value["measure"],value["phase"],kind)
-        groups.setdefault(sig, []).append(p)
+        groups.setdefault(_dose_class(value), []).append(p)
     for sig, items in groups.items():
         if not any(p["local"] for p in items) or not any(p["cloud"] for p in items):
             continue
@@ -374,19 +412,21 @@ def merge_day(db,uid,day,config,local_rows,hidden,remote):
             kind,lid=key
             pairs.append((kind,lid,lid,EMPTY,EMPTY,remaining.pop(key),remote_rows.pop(key)))
     local_steps = set(links.values())
+    ordered_local, ordered_cloud = _reserve_equal_steps(
+        remaining, remote_rows, local_steps | set(links), suffixes, blocked, pairs)
     for loose in (False,True):
         candidates={}
         for (kind,rid),b in remote_rows.items():
             # Independently numbered servings may be two real meals. Compare
             # them after privacy exclusions, with the option to retain both.
-            if kind=="work" and rid in suffixes:
+            if kind=="work" and (rid in suffixes or (kind,rid) in ordered_cloud):
                 continue
             if kind=="meal" or kind not in records.TABLES or loose and kind!="work" or (kind,rid) in blocked:
                 continue
             sig=workout_identity(b) if loose else match_value(kind,b)
             candidates.setdefault((kind,sig),[]).append(rid)
         for (kind,lid),a in list(remaining.items()):
-            if kind=="work" and lid in local_steps:
+            if kind=="work" and (lid in local_steps or (kind,lid) in ordered_local):
                 continue
             if kind=="meal" or kind not in records.TABLES or loose and kind!="work":
                 continue
