@@ -202,10 +202,11 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
     cloud_slots = {by_slot.get(rid) for k, rid in remote_hidden if k == "meal"}
     local_slots = set()
     if any(k == "meal" for k, _ in local_hidden):
-        for stable, name in db.execute("""SELECT i.stable_id, m.name FROM meals m JOIN diary_identity i
+        for stable, revision, name in db.execute("""SELECT i.stable_id, v.revision, m.name FROM meals m
+            JOIN meal_revisions v ON v.meal_id=m.id LEFT JOIN diary_identity i
             ON m.user_id=i.user_id AND i.kind='meal' AND i.local_id=CAST(m.id AS TEXT)
             WHERE m.user_id=? AND m.date=?""", (uid, day)):
-            if ("meal", stable) in local_hidden:
+            if ("meal", records.hidden_meal_key(stable, revision)) in local_hidden:
                 local_slots.add(records.meal_plans.canonical_slot(name, None))
     buckets = {}
     held = False

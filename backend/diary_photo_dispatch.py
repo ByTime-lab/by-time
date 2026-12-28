@@ -112,10 +112,17 @@ def _project(store, db, day, meal_id, key, version):
                 meal=meal, totals=totals), row["revision"]
 
 
-def enqueue(store, db, uid, meal_id, day):
-    """Called by the explicitly opted-in new-meal writer, in its transaction."""
-    require(db.in_transaction and type(meal_id) is int and 0 < meal_id < 2**63
+def enqueue(store, db, uid, meal, day):
+    """Insert the reviewed meal in this transaction. Never take an existing ID.
+
+    An ordinary sync can skip a private row without ever giving it an
+    identity. Absence of an identity is therefore not evidence of consent.
+    """
+    require(db.in_transaction and isinstance(meal, dict) and meal.get("date") == day
+            and meal.keys() <= {"date", "name", "dishes", "labelSource", "labelValues"}
             and offer(db, uid, day), UNAVAILABLE)
+    result = store.write(db, uid, "meals", "POST", None, meal)
+    meal_id = result["id"]
     require(not db.execute("""SELECT 1 FROM diary_identity
             WHERE user_id=? AND kind='meal' AND local_id=?""", (uid, str(meal_id))).fetchone(), STALE)
     version = _version(db, day)
@@ -127,6 +134,7 @@ def enqueue(store, db, uid, meal_id, day):
                 diary_guard.stamp(db, uid), version, sync.digest(args)))
     db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (uid, day))
     db.execute("UPDATE diary_auto SET revision=revision+1 WHERE user_id=?", (uid,))
+    return {**result, "photoQueued": True}
 
 
 def _current(db, row):

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from uuid import uuid4
 
-from backend import diary_auto as auto, diary_guard, diary_photo_dispatch as photo
+from backend import diary_auto as auto, diary_guard, diary_photo_dispatch as photo, diary_records
 from backend import meal_changes, meal_photo_review, meal_preview
 from backend.store import Store
 from desktop_browser import BrowserTab
@@ -68,10 +68,10 @@ class PhotoDispatch(TestCase):
     def add(self, meal=None, slot="午餐", day=TODAY, *, consent=True):
         with self.db:
             item = dict(meal if meal is not None else estimate(), date=day, name=slot)
-            rid = self.store.write(self.db, 2, "meals", "POST", None, item)["id"]
             if consent:
-                photo.enqueue(self.store, self.db, 2, rid, day)
-            return rid
+                self.db.execute("BEGIN IMMEDIATE")
+                return photo.enqueue(self.store, self.db, 2, item, day)["id"]
+            return self.store.write(self.db, 2, "meals", "POST", None, item)["id"]
 
     def state(self, day=TODAY):
         return photo.status(self.db, 2, day)
@@ -89,6 +89,101 @@ class PhotoDispatch(TestCase):
     def save_review(self, packet):
         with self.db:
             return meal_changes.change(self.store, self.db, 2, "POST", None, packet, photo=True)
+
+    def change(self, method, rec=None, **fields):
+        with self.db:
+            payload = dict(fields, requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db, 2))
+            return meal_changes.change(self.store, self.db, 2, method, rec, payload)
+
+    def test_private_plate_delete_undo_after_ordinary_sync_preserves_servings_and_privacy(self):
+        self.cycle()
+        for names in (["米饭", "合成测试菜"], ["白米饭", "红烧牛肉"]):
+            with self.subTest(names=names):
+                view, packet = self.reviewed(names, False)
+                saved = self.save_review(packet)
+                for _ in range(2):
+                    self.assertEqual(self.cycle()["outgoing"], 0)
+                self.assertIsNone(meal_changes._identity(self.db, 2, saved["id"]))
+                before = self.store.records(self.db, 2, "meals")
+                meal_photo_review.decorate(self.db, 2, before)
+                removed = self.change("DELETE", saved["id"], revision=saved["revision"])
+                self.assertIsNone(removed["undo"]["identity"])
+                self.assertFalse(self.store.records(self.db, 2, "meals"))
+                self.change("UNDO", confirm=True, undo=removed["undo"])
+                with self.assertRaises(meal_changes.StaleMeal):
+                    self.change("UNDO", confirm=True, undo=removed["undo"])
+                self.assertEqual(self.cycle()["outgoing"], 0)
+                after = self.store.records(self.db, 2, "meals")
+                meal_photo_review.decorate(self.db, 2, after)
+                restored, = after
+                self.assertEqual(restored.get("photoParts"), before[0].get("photoParts"))
+                self.assertEqual(restored["dishes"], before[0]["dishes"])
+                self.assertEqual({k:restored["totals"][k] for k in view["totals"]}, view["totals"])
+                self.change("DELETE", restored["id"], revision=restored["revision"])
+                self.cycle()
+                for name in names:
+                    self.assertNotIn(name, repr(self.site.calls))
+                self.assertNotIn("~hidden:", repr(self.site.calls))
+                self.assertFalse(self.site.sent)
+                self.assertFalse(self.site.records()["records"])
+
+    def test_hidden_local_comparison_tracks_revision_without_assigning_a_wire_id(self):
+        rid = self.add(consent=False)
+        def compare():
+            with self.db:
+                rows, hidden = diary_records.collect(self.store, self.db, 2, TODAY, TODAY, ["meals"], False)
+            self.assertFalse(rows)
+            key, = [key for _, kind, key in hidden if kind == "meal"]
+            self.assertIsNone(diary_records.KEY_RE.fullmatch(key))
+            self.assertIsNone(meal_changes._identity(self.db, 2, rid))
+            return key
+        old = compare()
+        self.assertEqual(compare(), old)
+        with self.db:
+            self.store.write(self.db, 2, "meals", "DELETE", rid, {})
+        self.assertEqual(self.add(consent=False), rid)
+        self.assertNotEqual(compare(), old)
+        with self.db:
+            rows, hidden = diary_records.collect(self.store, self.db, 2, TODAY, TODAY, ["meals"], True)
+        self.assertFalse(hidden)
+        key = meal_changes._identity(self.db, 2, rid)
+        self.assertIn(("meal", key), rows[TODAY])
+        self.assertRegex(key, diary_records.KEY_RE)
+        self.cycle()
+        self.assertEqual(meal_changes._identity(self.db, 2, rid), key)
+        row, = self.store.records(self.db, 2, "meals")
+        self.assertTrue(self.change("DELETE", rid, revision=row["revision"])["undoUnavailable"])
+
+    def test_unshared_photo_still_blocks_matching_and_unclassified_remote_slots(self):
+        rid = self.add(consent=False)
+        self.cycle()
+        for key, slot in (("morning","早餐"), ("same","午餐"), ("unspecified","其他")):
+            meal = dict(slot=slot, dishes=[dict(name="米饭", items=[dict(foodId=1, grams=110)])])
+            if key == "unspecified":
+                meal["mealName"] = "自选时段"
+            self.site.change("meal", key, meal)
+        for _ in range(2):
+            result = self.cycle()
+            self.assertNotIn(TODAY, result["invalid"])
+            self.assertIn(TODAY, result["checkMeals"])
+            self.assertEqual(sorted(r["name"] for r in self.store.records(self.db, 2, "meals")), ["午餐", "早餐"])
+            self.assertIsNone(meal_changes._identity(self.db, 2, rid))
+            self.assertNotIn("紫米饭", repr(self.site.calls))
+
+    def test_single_use_queue_and_unknown_ack_do_not_grant_delete_undo(self):
+        self.cycle()
+        self.add()
+        def lost(q):
+            result = self.site(q)
+            if q.get("args", {}).get("operation") == photo.OPERATION:
+                raise auto.LinkError("offline")
+            return result
+        with self.assertRaises(auto.LinkError):
+            self.cycle(lost)
+        self.assertEqual(len(self.site.sent), 1)
+        self.add(slot="晚餐", day=EARLIER)
+        for row in self.store.records(self.db, 2, "meals"):
+            self.assertTrue(self.change("DELETE", row["id"], revision=row["revision"])["undoUnavailable"])
 
     def test_desktop_preview_to_dispatch_only_once_and_matches_net_weight(self):
         self.cycle()

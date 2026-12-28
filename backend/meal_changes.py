@@ -374,13 +374,13 @@ def change(store, db, uid, method, rec, data, *, photo=False):
         if method == "PUT" and body.get("labelSource") == "照片估算":
             from . import meal_photo_review
             parts = meal_photo_review.unchanged_parts(db, uid, rec, body)
-        result = store.write(db, uid, "meals", method, rec, body)
-        if parts:
-            db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (result["id"], parts))
         if photo and data["syncPhotoMeal"]:
             from . import diary_photo_dispatch
-            diary_photo_dispatch.enqueue(store, db, uid, result["id"], body["date"])
-            result["photoQueued"] = True
+            result = diary_photo_dispatch.enqueue(store, db, uid, body, body["date"])
+        else:
+            result = store.write(db, uid, "meals", method, rec, body)
+        if parts:
+            db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (result["id"], parts))
         if undo:
             undo["days"] = {d: day_revision(db, uid, d) for d in sorted(days)}
             result["undo"] = undo

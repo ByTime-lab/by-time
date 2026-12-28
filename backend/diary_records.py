@@ -114,11 +114,22 @@ def title(raw, limit=60):
     return raw.strip()
 
 
-def local_key(db, uid, kind, row_id):
+def _linked_key(db, uid, kind, row_id):
     value = db.execute("SELECT stable_id FROM diary_identity WHERE user_id=? AND kind=? AND local_id=?",
                        (uid,kind,str(row_id))).fetchone()
-    if value:
-        return value[0]
+    return value[0] if value else None
+
+
+def hidden_meal_key(stable, revision):
+    # Local comparison only. The prefix cannot be a wire ID. The revision
+    # changes when SQLite reuses an integer ID or the user edits the meal.
+    return stable or "~hidden:" + revision
+
+
+def local_key(db, uid, kind, row_id):
+    ident = _linked_key(db, uid, kind, row_id)
+    if ident:
+        return ident
     ident = uuid4().hex
     db.execute("INSERT INTO diary_identity VALUES(?,?,?,?)",(uid,kind,str(row_id),ident))
     return ident
@@ -229,12 +240,15 @@ def collect(store, db, uid, first, last, scopes, analysis):
         for day,key,plan in meal_plans.entries(db,uid,first,last):
             add(day,"menu",key,plan)
         for row in store.records(db,uid,"meals",first,last):
-            key = local_key(db,uid,"meal",row["id"])
             if not analysis and (row.get("labelSource")=="照片估算" or
                                  any(d.get("amountSource")=="photo" for d in row["dishes"])):
+                # Do not mint a sync identity for an unshared, hidden meal.
+                # An identity without an acknowledgement blocks safe delete undo.
+                key = hidden_meal_key(_linked_key(db, uid, "meal", row["id"]), row["revision"])
                 hidden.add((row["date"],"meal",key))
                 hidden.add((row["date"],"complete","all"))
                 continue
+            key = local_key(db,uid,"meal",row["id"])
             add(row["date"],"meal",key,meal_wire(row))
         for day, in db.execute("SELECT date FROM meal_days WHERE user_id=? AND date BETWEEN ? AND ?",(uid,first,last)):
             if (day,"complete","all") not in hidden:
