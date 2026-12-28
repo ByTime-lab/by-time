@@ -98,6 +98,13 @@
 @media(max-width:600px){.fr-layout{grid-template-columns:1fr}.fr-crop canvas{max-height:180px}.fr-fields{gap:6px}}
 
 .fr-wide{grid-column:1/-1;min-width:0}
+.dish-form.plate-reviewing>:is(.meal-main,.fr-wide){grid-column:1/-1}
+.dish-form.plate-reviewing :is(.dish-form-section,.dish-nutrition,[data-yield-group],[data-canteen],[data-recipe-entry],.meal-summary,.fr-layout,[data-fr-result]){
+  display:none!important
+}
+.dish-form.plate-reviewing [data-meal-attachment]{grid-column:1/-1;min-width:0;width:100%}
+.dish-form.plate-reviewing .meal-input-options{display:block}
+.dish-form.plate-reviewing .meal-commit{display:flex;justify-content:flex-end}
 .fr-wide .meal-photo-picker>summary{list-style:none}
 .fr-wide .meal-photo-picker[open]{padding:12px}
 .fr-wide [data-food-review]{margin:10px 0 0}

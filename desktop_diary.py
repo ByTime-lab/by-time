@@ -3,7 +3,7 @@ from concurrent.futures import Future, TimeoutError
 from datetime import datetime, timezone
 from contextlib import closing
 import json
-from threading import Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -251,6 +251,8 @@ class DesktopDiary:
         self.host=self.timer=self.link=self.proposal=None
         self.pending_changes=False
         self.closed=self.personal=self.busy=False
+        self._meal_lock = Lock()
+        self._meal_requests = {}
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
         self.last_visible=0
         self.checked_epoch=None
@@ -347,7 +349,7 @@ class DesktopDiary:
         return str(self.host.webview.Source.GetLeftPart(UriPartial.Path))==self.url
 
     def auto_diary(self, action, data):
-        """The only exposed method. No arbitrary requests, destinations or script."""
+        """Diary commands. No arbitrary requests, destinations or script."""
         if self.closed or not self.host or not isinstance(data,dict):
             return None
         from System import Action
@@ -363,6 +365,55 @@ class DesktopDiary:
         if not self.host.IsDisposed:
             self.host.Invoke(Action(invoke))
         return result[0] if result else None
+
+    def cancel_meal_photo(self, request_id):
+        # A local window may abort only its own, still-running request.
+        with self._meal_lock:
+            event = self._meal_requests.get(request_id) if isinstance(request_id, str) else None
+            if event is not None:
+                event.set()
+        return event is not None
+
+    def estimate_meal_photo(self, data, request_id=None):
+        """Never accept a path or URL. The native owner verifies the exact pixels on every call."""
+        from backend import desktop_meal_model as model
+        import tempfile
+        import re
+        epoch = self.epoch
+        if request_id is None:
+            request_id = str(uuid4())
+        if not isinstance(request_id,str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", request_id):
+            return {"error": "请重新选择餐图。"}
+        stop = Event()
+
+        def active():
+            return self.personal and not self.closed and self.epoch == epoch and not stop.is_set()
+
+        def confirm(png, grams):
+            from System import Action
+            accepted = []
+
+            def show():
+                try:
+                    if active() and self.local() and self.host.Visible:
+                        accepted.append(model.confirm_window(self.host, png, grams)
+                                        and self.local() and self.host.Visible)
+                except Exception:
+                    accepted.clear()
+
+            if self.host and not self.host.IsDisposed:
+                self.host.Invoke(Action(show))
+            return accepted == [True]
+
+        with self._meal_lock:
+            if self._meal_requests:
+                return {"error": "已有一张餐图正在分析，请稍候。"}
+            self._meal_requests[request_id] = stop
+        try:
+            return model.recognize(data, tempfile.gettempdir(), confirm, active)
+        finally:
+            with self._meal_lock:
+                self._meal_requests.pop(request_id, None)
 
     def connection_check(self, code):
         """Evidence for this window only. Never test a remote connection on open."""
@@ -739,6 +790,10 @@ class DesktopDiary:
                     with closing(self.store.connect()) as db:
                         db.execute("PRAGMA busy_timeout=75")
                         auto.require_current(db,config)
+                        args=payload.get("args")
+                        if isinstance(args,dict) and args.get("operation")=="confirmedPhotoMeal":
+                            from backend import diary_photo_dispatch
+                            diary_photo_dispatch.before_send(db,args)
                     link.post("request",payload,pending)
                 except Exception as e:
                     if not pending.done():

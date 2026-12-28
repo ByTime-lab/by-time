@@ -23,6 +23,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meal_revisions(
     meal_id INTEGER PRIMARY KEY REFERENCES meals(id) ON DELETE CASCADE, revision TEXT NOT NULL
 );
+-- One nutrition label is the only accounting entry. These local breakdown
+-- rows disappear even when an edit replaces the label under the same meal ID.
+CREATE TABLE IF NOT EXISTS meal_photo_parts(
+    meal_id INTEGER PRIMARY KEY REFERENCES diary_meal_labels(meal_id) ON DELETE CASCADE,
+    parts TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meal_day_revisions(
     user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, revision TEXT NOT NULL,
     PRIMARY KEY(user_id,date)
@@ -191,9 +197,15 @@ def _before(store, db, uid, rec, day, days, request_hash, deleting):
     row = next(r for r in store.records(db, uid, "meals", day, day) if r["id"] == rec)
     complete = [d for d in sorted(days) if db.execute(
         "SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid, d)).fetchone()]
-    return dict(original=request_hash, nonce=token_hex(16), at=int(time()), meal=_snapshot(row), complete=complete,
+    undo = dict(original=request_hash, nonce=token_hex(16), at=int(time()), meal=_snapshot(row), complete=complete,
                 plan=meal_plans.undo_anchor(db, uid, rec), sync=fence,
                 identity=digest([uid, day, stable]) if stable else None)
+    parts = db.execute("SELECT parts FROM meal_photo_parts WHERE meal_id=?", (rec,)).fetchone()
+    if parts:
+        # Returned to this window as part of the single-use undo packet.
+        # The persistent receipt contains only a digest.
+        undo["photoParts"] = parts[0]
+    return undo
 
 
 def _undo(store, db, uid, payload):
@@ -234,6 +246,8 @@ def _undo(store, db, uid, payload):
             raise StaleMeal(STALE)
     result = store.write(db, uid, "meals", "POST" if restore else "PUT", rec, meal, _restore_meal=True)
     rec = result["id"]
+    if "photoParts" in undo:
+        db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (rec, undo["photoParts"]))
     if stable:
         db.execute("INSERT INTO diary_identity VALUES(?,'meal',?,?)", (uid, str(rec), stable))
     meal_plans.restore_anchor(db, uid, undo["plan"], rec)
@@ -293,7 +307,7 @@ def check_receipt(db, uid, data):
     return _replay(db, uid, receipt) if receipt else {"ok": False}
 
 
-def change(store, db, uid, method, rec, data):
+def change(store, db, uid, method, rec, data, *, photo=False):
     """One transaction for the write, request receipt and (optional) undo guard."""
     from .store import day
     if not db.in_transaction:
@@ -303,6 +317,8 @@ def change(store, db, uid, method, rec, data):
             or (method in ("PUT", "DELETE") and (type(rec) is not int or not 0 < rec < 2**63))
             or (method in ("POST", "UNDO") and rec is not None)):
         raise ValueError("请核对餐食操作。")
+    if photo and (uid != 2 or method != "POST" or not data.get("requestId") or not data.get("journalVersion")):
+        raise ValueError("请在个人档案中重新打开照片估算。")
     if not diary_guard.current(db, uid, data):
         raise StaleMeal(CHANGED)
     data = dict(data)
@@ -327,17 +343,20 @@ def change(store, db, uid, method, rec, data):
     if not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
         raise ValueError("保存标识无效，请重新打开餐食。")
     request_hash = digest([uid, key])
-    signature = _approval(db, uid, request_hash) + digest([uid, key, method, rec, body])
+    signature = _approval(db, uid, request_hash) + digest([uid, key, "PHOTO" if photo else method, rec, body])
     receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
                          (uid, request_hash)).fetchone()
     if receipt:
         if receipt["signature"] != signature:
             raise StaleMeal("这次操作已处理，内容发生了变化，请刷新后核对。")
         return _replay(db, uid, receipt)
-    undo = None
+    undo = parts = None
     if method == "UNDO":
         result = _undo(store, db, uid, body)
     else:
+        if photo:
+            from . import meal_photo_review
+            body, parts = meal_photo_review.verified(store, db, uid, body)
         if rec is not None:
             current = _meal(db, uid, rec)
             if not current or body.pop("revision", None) != current["revision"]:
@@ -352,7 +371,16 @@ def change(store, db, uid, method, rec, data):
             if body.pop("dayRevision") != day_revision(db, uid, target):
                 raise StaleMeal(CHANGED)
         _check_payload(body, method)
+        if method == "PUT" and body.get("labelSource") == "照片估算":
+            from . import meal_photo_review
+            parts = meal_photo_review.unchanged_parts(db, uid, rec, body)
         result = store.write(db, uid, "meals", method, rec, body)
+        if parts:
+            db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (result["id"], parts))
+        if photo and data["syncPhotoMeal"]:
+            from . import diary_photo_dispatch
+            diary_photo_dispatch.enqueue(store, db, uid, result["id"], body["date"])
+            result["photoQueued"] = True
         if undo:
             undo["days"] = {d: day_revision(db, uid, d) for d in sorted(days)}
             result["undo"] = undo

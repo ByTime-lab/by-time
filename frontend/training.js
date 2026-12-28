@@ -562,7 +562,7 @@
     try{
       const conf=await api(ctx,'model');
       if(!m.d.isConnected)return;
-      m.body.innerHTML='<p class="fx-note">文字服务用于训练复盘。个人照片仅由内置模型在本机分析。</p>'+
+      m.body.innerHTML='<p class="fx-note">文字服务用于训练复盘。餐图默认在本机识别，发送选区给对话助手需逐次确认。健身照片始终留在本机。</p>'+
         '<form novalidate class="fx-form">'+
         field('服务基础地址','baseUrl',conf.baseUrl||'',{required:true,placeholder:'填写服务商提供的基础地址'})+
         field('文字模型','model',conf.model||'',{placeholder:'用于训练复盘，选填'})+
@@ -575,7 +575,7 @@
         const slot=$(m.body,'[data-test-config]');
         const test=current.configured?button('测试文字服务','test-service'):'';
         const remove=current.baseUrl?button('移除服务','remove-service'):'';
-        const image=ctx.mode==='demo'&&current.visionConfigured?'已配置图像模型。仅本机地址可用于演示。':'饮食照片使用内置模型。';
+        const image=ctx.mode==='demo'&&current.visionConfigured?'已配置图像模型。仅本机地址可用于演示。':'饮食照片默认使用内置模型。';
         slot.innerHTML='<p class="fx-note">'+(current.configured?'已配置文字模型。':'训练复盘使用本地结果。')+' '+image+'</p>'+
           '<div class="bt-inline">'+test+remove+'</div><div data-test-action></div>';
         const actions=$(slot,'[data-test-action]');

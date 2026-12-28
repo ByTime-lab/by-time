@@ -40,6 +40,7 @@
   const todayOf=ctx=>ctx.state.today;
   const genericTitles=new Set(['早餐','早午餐','早饭','午餐','午饭','中餐','晚餐','晚饭','加餐','夜宵','餐食','未命名','其他']);
   function dishes(meal){
+    if(meal.photoParts?.length)return meal.photoParts.map(part=>part.name);
     const entries=meal.dishes?.length?meal.dishes.map(d=>typeof d==='string'?d:d.name):meal.dishNames||[];
     const clean=entries.map(v=>str(v).trim()).filter(Boolean);
     if(clean.length)return clean;
@@ -199,6 +200,15 @@
     const portion=(id,index,item=0)=>'<button class="nut-text" type="button" data-n-portion="'+index+
       '" data-item="'+item+'" data-mid="'+id+'">改份量</button>';
     function dishDetails(m,dish,name,i){
+      const part=m.photoParts?.[i];
+      if(part){
+        const values=Object.entries(nutrientNames).map(([key,title])=>'<span>'+title+' '+
+          fmt(part.totals[key],2)+(key==='kcal'?' 千卡':' 克')+'</span>').join('');
+        return '<li><details class="nut-dish" data-n-dish="'+i+'" data-photo-part><summary>'+html(name)+
+          ' <small>'+fmt(part.grams,2)+' 克 · '+fmt(part.totals.kcal,2)+' 千卡</small></summary>'+
+          '<div class="nut-source">'+(part.source==='library'?'资料库换算':'照片估算，已核对')+'</div>'+
+          '<div class="nut-dish-stats">'+values+'</div></details></li>';
+      }
       if(!dish)return '<li>'+html(name)+'</li>';
       const parts=dish.ingredients||dish.items||[];
       const source=dish.labelSource||sourceNames[dish.amountSource]||(dish.referenceDishId?'菜品参考':'食材参考');
@@ -228,13 +238,18 @@
     const btn=(a,label,id)=>'<button class="nut-text" type="button" data-fx="'+a+'" data-mid="'+id+'">'+label+'</button>';
     const records=list.map(m=>{
       const names=dishes(m);
+      const photo=m.labelSource==='照片估算'||m.dishes?.some(d=>d.amountSource==='photo');
+      const receipt={queued:'等待同步',sending:'等待回执',stale:'请核对私有日记，勿重复记入',acknowledged:'已同步',changed:'本机有修改，需另行同步'};
+      const note=photo?'<small class="nut-source" data-n-photo-status>照片估算'+
+        (m.photoParts?.length?' · '+fmt(m.dishes[0].portionGrams,2)+' 克':'')+
+        ' · '+(receipt[m.photoSync]||'无同步回执')+'</small>':'';
       const heading=genericTitles.has(m.name)?m.name:(m.mealType||m.mealTime||'餐食');
       const kcal=m.totals&&(m.totalsKnown!==false||m.items?.length||m.labelValues)
         ?(m.totalsKnown===false?'<small>部分约</small> ':'')+fmt(m.totals.kcal,2)+' <small>千卡</small>'
         :'<small>营养待补</small>';
       return '<article class="nut-meal" data-rv-row="'+m.id+'"><div><h3>'+html(heading)+'</h3><strong>'+kcal+'</strong></div>'
         +(names.length?'<ul>'+names.map((name,i)=>dishDetails(m,m.dishes?.[i],name,i)).join('')+'</ul>':'<p>待补菜名</p>')
-        +(m.notes?'<p>'+html(m.notes)+'</p>':'')
+        +note+(m.notes?'<p>'+html(m.notes)+'</p>':'')
         +'<footer>'+btn('edit-meal','编辑',m.id)+btn('delete-meal','删除',m.id)+'</footer></article>';
     }).join('');
     return '<section class="fx-card nut-details" aria-label="当日餐食" tabindex="-1"><header class="nut-card-header"><div><h2>'+sm(d.date)+'的饮食</h2><span class="nut-chip" data-n-status="'+knownStatus(d.status)+'">'+dot(d.status)+statusLabel(d)+'</span></div><div class="nut-tools nut-day-actions"><button class="nut-small" type="button" data-share-period="day" data-share-date="'+d.date+'">分享这一天</button><button class="nut-small" type="button" data-notebook-export="'+d.date+'">导出文本</button></div></header>'

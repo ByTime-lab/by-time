@@ -50,7 +50,7 @@ try {
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',
                              'tests/browser_body_heatmap.mjs', 'tests/browser_activity_trends.mjs', 'tests/browser_metric_changes.mjs', 'tests/browser_training_planner.mjs', 'tests/browser_training_methods.mjs',
                              'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_next_training.mjs', 'tests/browser_bench_feedback.mjs', 'tests/browser_diary_sync.mjs',
-                        'tests/browser_diary_review.mjs')) {
+                        'tests/browser_diary_review.mjs', 'tests/browser_plate.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

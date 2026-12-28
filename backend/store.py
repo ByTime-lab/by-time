@@ -14,7 +14,7 @@ from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingred
 from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal, metric_changes, diary_guard, bench_feedback
-from . import mealmedia, meal_changes, nutrition_totals
+from . import mealmedia, meal_changes, nutrition_totals, diary_photo_dispatch
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
 from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews
@@ -450,7 +450,7 @@ class Store:
                               +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+bench_feedback.SCHEMA+next_training.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
-                              +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA)
+                              +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA+diary_photo_dispatch.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")

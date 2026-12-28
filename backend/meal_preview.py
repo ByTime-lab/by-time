@@ -53,7 +53,11 @@ def estimate(data):
 
 def for_day(store, db, uid, data):
     """Preview a replacement using the same read snapshot as the target and day totals."""
-    result = estimate(data)
+    return with_balance(store, db, uid, data, estimate(data))
+
+
+def with_balance(store, db, uid, data, result):
+    """The caller supplies a *server-calculated* estimate, never client totals."""
     if "date" not in data:
         return result
     selected = day(data["date"])

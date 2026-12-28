@@ -61,6 +61,10 @@ function fixture(){
     }else if(a.kind==='餐食照片'){
       const totals=pictureTotals(a.dish);
       if(totals)v.totals=totals;
+      if('netGrams' in a){
+        v.netGrams=a.netGrams;
+        if(a.dish.items)v.portions=a.dish.items.map(i=>i.grams);
+      }
       v.collision=d.meals.some(m=>m.slot===a.dish.slot);
       if(v.state!=='仅分析')v.mealRecipients={eligible:1,approved:0,revision:'r'+v.version};
       if(v.state==='已记入')v.released=false;
@@ -218,6 +222,138 @@ test('餐图分锅按实吃比例估算，确认前不写账，确认后只新�
   const dropped=await f.agent.resolve(saved.item,drop);
   assert.equal(dropped.removed,true);assert.equal(f.day().reviews.length,0);assert.equal(f.day().meals.length,1);
   assert.equal((await f.save(a)).status,'conflict');
+});
+
+test('实吃净重按百分克分配，先保留单独称过的菜，再按最大余数补齐；相同余数优先原顺序',()=>{
+  const check=(weights,netGrams,weighedItems,expected)=>{
+    const items=weights.map(grams=>({...rice,grams}));
+    const a={...photo,dish:{slot:'午餐',items},netGrams,...(weighedItems?{weighedItems}:{})};
+    const p=previewAnalysis(input(a));
+    assert.equal(p.status,'preview');
+    assert.deepEqual(p.portions,expected);
+    assert.deepEqual(p.analysis.dish.items.map(i=>i.grams),expected);
+    assert.equal(p.netGrams,netGrams);
+    assert.equal(round(add(p.portions,x=>x)),netGrams);
+    assert.deepEqual(p.analysis.weighedItems,weighedItems??undefined);
+    assert.deepEqual(previewAnalysis(input(p.analysis)),p);
+    assert.deepEqual(items.map(i=>i.grams),weights);
+  };
+  check([1,1,1],100,null,[33.34,33.33,33.33]);
+  check([3,1,2],100.01,null,[50,16.67,33.34]);
+  check([10,5,10,7],100.01,[4,2],[44.01,5,44,7]);
+  check([.1,.1,10000],.45,null,[.1,.1,.25]);
+  check([.1,.11,10000],.3,null,[.1,.1,.1]);
+  check([12.01,99],111.01,[1,2],[12.01,99]);
+  check([10000],10000,null,[10000]);
+  check([.1],.1,null,[.1]);
+});
+
+test('净重与实称项目贯穿预览、核对、确认和回读；只保存最终克数，同餐不会重复入账',async()=>{
+  const f=fixture(),a={...photo,netGrams:250.23,weighedItems:[2]};
+  const items=[{...rice,grams:200.23},egg];
+  const draft=await f.stage(a);
+  assert.equal(draft.status,'preview');
+  assert.deepEqual(draft.portions,[200.23,50]);
+  assert.deepEqual(draft.parts.map(i=>i.portionGrams),draft.portions);
+  assert.deepEqual(draft.totals,estimate({items}).totals);
+  assert.deepEqual(f.calls.find(c=>c.name==='estimate_meal').args,{items});
+  assert.equal(f.writes().length,0);
+  assert.equal((await f.agent.confirm(draft,{})).status,'clarify');
+  const saved=await f.agent.confirm(draft,yes);
+  assert.equal(saved.status,'saved');assert.equal(saved.recorded,false);
+  assert.deepEqual(f.writes()[0].args.analysis,{...a,dish:{...a.dish,items}});
+  assert.deepEqual(saved.item.portions,draft.portions);
+  assert.equal(f.day().meals.length,0);
+  const [view]=await f.list();
+  assert.equal(view.netGrams,250.23);assert.equal(view.canRecord,true);
+  assert.equal((await f.stage(a)).status,'same');
+  assert.equal((await f.agent.resolve(view,{action:'确认记入'})).status,'clarify');
+  const receipt=await f.agent.resolve(view,book);
+  assert.equal(receipt.status,'saved');assert.equal(receipt.recorded,true);
+  assert.deepEqual(receipt.knownTotals,draft.totals);
+  assert.deepEqual(f.day().meals[0].items,items);
+  assert.equal((await f.stage(a)).status,'same');
+  assert.equal(f.day().meals.length,1);
+  assert.deepEqual(f.writes().map(w=>w.name),['save_analysis','resolve_analysis']);
+});
+
+test('整锅保留原料重，仅按净重和出锅重分餐，整餐营养估值视为实吃合计',async()=>{
+  const f=fixture(),a={...photo,netGrams:122,basis:['生重','按出锅重分餐'],dish:{...photo.dish,cookedGrams:244}};
+  const draft=await f.stage(a);
+  assert.equal(draft.status,'preview');assert.equal(draft.analysis.dish.portionGrams,122);
+  assert.match(draft.limits,/整锅原料/);
+  assert.deepEqual(draft.portions,[120,50]);
+  assert.deepEqual(draft.parts.map(i=>i.portionGrams),[60,25]);
+  assert.equal(draft.totals.kcal,105.35);
+  assert.deepEqual(previewAnalysis(input({...a,dish:{...a.dish,items:[{...rice,grams:.01}]}})).portions,[.01]);
+  const saved=await f.agent.confirm(draft,yes);
+  assert.deepEqual(saved.item.portions,[120,50]);
+  const receipt=await f.agent.resolve(saved.item,book);
+  assert.equal(receipt.status,'saved');assert.deepEqual(receipt.knownTotals,draft.totals);
+  const g=fixture(),meal={...label,netGrams:245.23,basis:['用户确认估值']};
+  assert.match(previewAnalysis(input(meal)).limits,/实吃份量合计/);
+  const result=await g.save(meal);
+  assert.equal(result.item.netGrams,245.23);
+  assert.equal('portions' in result.item,false);
+  assert.deepEqual(result.item.totals,label.dish.nutrients);
+  const booked=await g.agent.resolve(result.item,book);
+  assert.equal(booked.status,'saved');assert.deepEqual(booked.knownTotals,{...label.dish.nutrients,fiber:null});
+  assert.equal(g.calls.some(c=>c.name==='estimate_meal'),false);
+});
+
+test('净重字段和序号严格校验，矛盾或私密输入在本地停止，不会调用任何工具',async()=>{
+  const f=fixture(),a={...photo,netGrams:200},pot={...a,dish:{...a.dish,cookedGrams:250}};
+  const bad=[
+    ...[0,.09,10000.01,1.201,NaN,Infinity,true,'100',null].map(netGrams=>({...photo,netGrams})),
+    ...[[],[0],[3],[1,1],[1.5],['1'],[true],['合成私有附件'],[{}],null,{}].map(weighedItems=>({...a,weighedItems})),
+    {...photo,weighedItems:[1]},{...a,weighedItems:[1,2]},
+    {...a,netGrams:120,weighedItems:[1]},{...a,netGrams:119,weighedItems:[1]},
+    {...a,netGrams:.19},{...a,dish:{...a.dish,items:[{...rice,grams:.01}]}},
+    {...a,basis:['生重']},{...pot,weighedItems:[1]},{...pot,netGrams:251},
+    {...pot,dish:{...pot.dish,portionGrams:199}},
+    {...label,netGrams:200,weighedItems:[1]},{...label,netGrams:200,dish:{slot:'午餐',description:'米饭'}},
+    {...a,portions:[120,80]},{...a,dish:{...a.dish,netGrams:200}},
+    {...a,file:'合成私有附件'},{...actual,netGrams:123},{...video,netGrams:123}
+  ];
+  for(const candidate of bad)assert.equal((await f.stage(candidate)).status,'clarify');
+  assert.equal(f.calls.length,0);
+});
+
+test('回传净重、明细与实吃量必须一一吻合，异常不下发记账动作',async()=>{
+  for(const change of [
+    r=>delete r.netGrams,r=>delete r.portions,r=>r.netGrams++,
+    r=>r.portions.reverse(),r=>r.portions.push(1),r=>r.portions[0]='合成私有附件',
+    r=>{r.analysis.dish.items[0].grams++;r.portions[0]++},
+    r=>r.analysis.weighedItems=[2,2]
+  ]){
+    const f=fixture(),a={...photo,netGrams:200,weighedItems:[2]};
+    const saved=await f.save(a);
+    assert.equal(saved.item.canRecord,true);
+    f.after=(name,row)=>{if(name==='analyses')change(row.items[0])};
+    const response=await f.agent.list();
+    assert.notEqual(response.items?.[0].canRecord,true);
+    assert.doesNotMatch(JSON.stringify(response),/合成私有附件/);
+    assert.notEqual((await f.agent.resolve(saved.item,book)).status,'saved');
+    assert.equal(f.writes().length,1);assert.equal(f.day().meals.length,0);
+  }
+});
+
+test('回传净重不允许夹带在旧记录、训练、整餐标签或整锅分餐的不相干字段',async()=>{
+  const pot={...photo,dish:{...photo.dish,cookedGrams:280},netGrams:140};
+  const weighedLabel={...label,netGrams:113.2};
+  for(const [a,change] of [
+    [photo,r=>r.portions=[120,50]],[photo,r=>r.netGrams=170],
+    [actual,r=>r.netGrams=90],[video,r=>r.portions=[1]],
+    [weighedLabel,r=>r.portions=[113.2]],[weighedLabel,r=>r.analysis.weighedItems=[1]],
+    [pot,r=>r.analysis.dish.portionGrams++],[pot,r=>r.portions=[60,25]],
+    [pot,r=>r.analysis.weighedItems=[1]]
+  ]){
+    const f=fixture();
+    assert.equal((await f.save(a)).status,'saved');
+    f.after=(name,row)=>{if(name==='analyses')change(row.items[0])};
+    assert.equal((await f.agent.list()).status,'conflict');
+    assert.equal(f.writes().length,1);
+  }
 });
 
 test('整餐标签与食材互斥，缺重量、蛋白质或营养时只保留待核对草稿，明确的零值可用',async()=>{

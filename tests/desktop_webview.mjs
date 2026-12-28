@@ -423,6 +423,17 @@ try {
   await evaluate(`localStorage.setItem('bytime-mode','personal');location.replace('/?check=browser#profile')`);
   await waitFor(()=>evaluate(`!!document.querySelector('[data-auto-row]:not([hidden]) button')`),'桌面版未显示自动同步。');
   await waitFor(()=>evaluate(`document.querySelector('[data-diary-status]')?.textContent==='开启自动同步'`),'缺少顶部同步入口。');
+  // Confirm that a webview cannot start inference by itself. Blank synthetic
+  // pixels never leave this disposable desktop or reach the account client.
+  assert.equal(await evaluate(`typeof window.pywebview.api.estimate_meal_photo`),'function');
+  assert.equal(await evaluate(`typeof window.pywebview.api.cancel_meal_photo`),'function');
+  assert.equal(await evaluate(`typeof window.ByTimePlateAssistant?.attach`),'function');
+  await evaluate(`(()=>{
+    const offer={confirm:true,width:320,height:220,rgb:btoa(' '.repeat(320*220*3)),netGrams:320};
+    window.pendingPlate=window.pywebview.api.estimate_meal_photo(offer,crypto.randomUUID());
+  })()`);
+  await waitFor(()=>native('cancel-meal-consent',child.pid),'没有弹出这次餐图的原生确认。');
+  assert.match(await evaluate('window.pendingPlate.then(r=>r.error)'),/已取消/);
   await evaluate(`document.querySelector('[data-diary-status]').click()`);
   await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未找到复制登录链接。');
   await evaluate(`(()=>{

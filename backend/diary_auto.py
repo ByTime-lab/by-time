@@ -171,7 +171,8 @@ def advertised(reply):
                 stepCorrections=flags.get("stepCorrections") is True,
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
-                perMeal=flags.get("reviewMealRelease")=="per-meal-device")
+                perMeal=flags.get("reviewMealRelease")=="per-meal-device",
+                confirmedPhotoMeal=flags.get("confirmedPhotoMeal")=="single-use/1")
 
 
 def changed_policy(db, cfg, request):
@@ -536,6 +537,10 @@ class Cycle:
             require_current(db, self.cfg)
             if pending_policy(db):
                 raise LinkError("editing")
+            if action=="upload" and params.get("args",{}).get("operation")=="confirmedPhotoMeal":
+                from . import diary_photo_dispatch
+                require(self.flags.get("confirmedPhotoMeal") is True)
+                diary_photo_dispatch.before_send(db,params["args"])
         r = self.transport(dict(action=action, device=self.cfg["device"], account=self.cfg["account"], **params))
         self.guard()
         validate_access(self.cfg, r)
@@ -730,11 +735,17 @@ class Cycle:
         return data,approvals,applied
 
     def process(self, day):
+        from . import diary_photo_dispatch
         cfg = one(self.cfg,day)
         if self.resume(day):
             return
         data,releases,_ = self.download(day)
         with self.locked() as db:
+            # The user may have saved a new photo estimate during the download.
+            # Don't advance its comparison point before the single-use pass.
+            if diary_photo_dispatch.pending(db, UID, day):
+                self.again=True
+                return
             if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID,day)).fetchone():
                 self.holds.append(day)
                 return
@@ -750,7 +761,7 @@ class Cycle:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             if "legacy-meals" in plan["warnings"]:
                 self.legacy.append(day)
-            if "check-meals" in plan["warnings"]:
+            if "check-meals" in plan["warnings"] and day not in self.check_meals:
                 self.check_meals.append(day)
             if (issues or "check-meals" in plan["warnings"]) and "reviews" not in plan and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID,day))
@@ -783,6 +794,8 @@ class Cycle:
         if "reviews" in self.cfg["scopes"]:
             from . import diary_assistant
             diary_assistant.deliver(self)
+        from . import diary_photo_dispatch
+        diary_photo_dispatch.deliver(self)
         for day in self.candidates(self.latest):
             self.guard()
             try:

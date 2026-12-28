@@ -171,24 +171,71 @@ function values(v,full=true){
     (!full||macros.slice(0,4).every(k=>k in v)));
   return pick(v,macros);
 }
+// Same constrained largest remainders as backend/meal_photo_estimate.py.
+// Work in hundredths of a gram. Products are at most 10^12, exactly
+// representable as integers. Only unweighed portions can absorb a difference.
+const centigrams=grams=>Math.round(grams*100);
+function distribute(items,netGrams,weighedItems){
+  const fixed=new Set(weighedItems);
+  check(items.every(item=>item.grams>=.1));
+  const weights=items.map(item=>centigrams(item.grams));
+  const amounts=[...weights];
+  let free=[],left=centigrams(netGrams);
+  for(const [i,weight] of weights.entries()){
+    if(fixed.has(i+1))left-=weight;
+    else free.push(i);
+  }
+  check(free.length?left>=10*free.length:left===0);
+  while(free.length){
+    const sum=free.reduce((n,i)=>n+weights[i],0);
+    const small=free.filter(i=>weights[i]*left<10*sum);
+    if(small.length){
+      for(const i of small)amounts[i]=10;
+      left-=10*small.length;
+      free=free.filter(i=>!small.includes(i));
+      continue;
+    }
+    const remainder=[];
+    let extra=left;
+    for(const i of free){
+      const product=weights[i]*left;
+      amounts[i]=Math.floor(product/sum);
+      extra-=amounts[i];
+      remainder.push({i,value:product%sum});
+    }
+    remainder.sort((a,b)=>b.value-a.value||a.i-b.i);
+    for(const {i} of remainder.slice(0,extra))amounts[i]++;
+    break;
+  }
+  return items.map((item,i)=>({...item,grams:amounts[i]/100}));
+}
 function photo(a){
   const d=a.dish;
-  check(fields(a,['kind','dish','basis'])&&array(a.basis,1,12)&&a.basis.every(b=>bases.includes(b))&&
+  check(fields(a,['kind','dish','basis','netGrams','weighedItems'])&&array(a.basis,1,12)&&a.basis.every(b=>bases.includes(b))&&
     new Set(a.basis).size===a.basis.length&&fields(d,['slot','time','description','items','cookedGrams','portionGrams','nutrients'])&&
     slots.includes(d.slot)&&(!('time' in d)||typeof d.time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.time))&&
     (!('description' in d)||catalogue.has(d.description))&&!('items' in d&&'nutrients' in d));
   const dish=pick(d,['slot','time','description']);
   const basis=[...a.basis];
+  const net='netGrams' in a,pot='cookedGrams' in d;
+  if(net)check(number(a.netGrams,.1,10000)&&('items' in d||'nutrients' in d)&&
+    (!basis.includes('生重')||pot));
+  if('weighedItems' in a)check(net&&!pot&&array(d.items,1,35)&&array(a.weighedItems,1,d.items.length)&&
+    a.weighedItems.every(i=>integer(i,1,d.items.length))&&new Set(a.weighedItems).size===a.weighedItems.length);
   check(!(basis.includes('生重')&&basis.includes('熟重'))&&
     !(basis.includes('未称重')&&basis.some(b=>['称重','用户称重','实际称重'].includes(b)))&&
-    (!basis.includes('按出锅重分餐')||'portionGrams' in d));
+    (!basis.includes('按出锅重分餐')||'portionGrams' in d||pot&&net));
   if('items' in d){
     check(array(d.items,1,35));
     dish.items=d.items.map(food);
-    if('cookedGrams' in d||'portionGrams' in d){
-      check(number(d.cookedGrams,.01,50000)&&number(d.portionGrams,.01,d.cookedGrams));
-      Object.assign(dish,pick(d,['cookedGrams','portionGrams']));
-    }
+    if(pot||'portionGrams' in d){
+      // Whole-pot weights are raw ingredients. estimate_meal applies this
+      // factor once, so do not scale them to the plated weight as well.
+      const portionGrams=net?a.netGrams:d.portionGrams;
+      check(number(d.cookedGrams,.01,50000)&&number(portionGrams,.01,d.cookedGrams)&&
+        (!('portionGrams' in d)||d.portionGrams===portionGrams));
+      Object.assign(dish,{cookedGrams:d.cookedGrams,portionGrams});
+    }else if(net)dish.items=distribute(dish.items,a.netGrams,a.weighedItems);
   }else{
     check(dish.description&&!('cookedGrams' in d)&&!('portionGrams' in d));
     if('nutrients' in d){
@@ -199,10 +246,17 @@ function photo(a){
   const missing=dish.items?[]:dish.nutrients?macros.slice(0,4).filter(k=>!(k in dish.nutrients)):['grams'];
   if(basis.includes('份量待核对')&&!missing.includes('grams'))missing.push('grams');
   const unknownOil=basis.includes('用油未知');
-  return {analysis:{kind:PHOTO,dish,basis},state:'待确认',details:{missing,unknownOil},
-    summary:d.slot+'餐图，'+(dish.items?dish.items.length+' 项食物。':dish.description+'。'),
-    limits:missing.length?'份量或营养值待补，暂不记入摄入。':unknownOil?
-      '用油量未知，仅按已列食材估算。请核对实际用油。':'营养为估算，需核对份量、配料和用油。'};
+  const details={missing,unknownOil};
+  if(net){
+    details.netGrams=a.netGrams;
+    if(dish.items)details.portions=dish.items.map(item=>item.grams);
+  }
+  const note=!net?'':pot?'食材重量为整锅原料，营养只计实吃部分。':
+    dish.nutrients?'营养值按实吃份量合计。':'';
+  return {analysis:{kind:PHOTO,dish,basis,...pick(a,['netGrams','weighedItems'])},state:'待确认',details,
+    summary:d.slot+'餐图，'+(net?'实吃 '+a.netGrams+' 克，':'')+(dish.items?dish.items.length+' 项食物。':dish.description+'。'),
+    limits:note+(missing.length?'份量或营养值待补，暂不记入摄入。':unknownOil?
+      '用油量未知，仅按已列食材估算。请核对实际用油。':'营养为估算，需核对份量、配料和用油。')};
 }
 const moveFields=['name','sets','completedSets','reps','kg','rpe','rpeMax','rir','restSeconds','phase',
   'seconds','distanceM','perSide','pain','failed'];
@@ -341,13 +395,26 @@ async function estimate(s,dish){
 // metadata. Never pass server-provided notes, summaries or links onward.
 function validateRow(row,query){
   const {end,days,kind}=query;
-  verify(fields(row,['id','date','version','summary','limits','tip','analysis','state','recordIds','timings',
+  verify(fields(row,['id','date','version','summary','limits','tip','analysis','state','recordIds','timings','netGrams','portions',
     'visibleReps','mealRecipients','released','collision','totals','volumeKg','account','accountId','subject',
     'userId','diaryAccount','authorized','allowed','partial','stale','truncated'])&&
     id(row.id)&&dateOK(row.date)&&row.date<=end&&row.date>=shift(end,1-days)&&
     integer(row.version,1,Number.MAX_SAFE_INTEGER)&&kinds.includes(row.analysis?.kind)&&
     (!kind||row.analysis.kind===kind)&&(!query.id||row.id===query.id)&&['仅分析','待确认','已记入'].includes(row.state));
   const a=row.analysis;
+  if('netGrams' in a||'weighedItems' in a||'netGrams' in row||'portions' in row){
+    // Saved rows already contain the final distribution. Never silently
+    // rescale stale or inconsistent recorded weights during review.
+    verify(a.kind===PHOTO&&number(a.netGrams,.1,10000)&&a.netGrams===row.netGrams&&object(a.dish));
+    const dish=a.dish;
+    if('items' in dish){
+      const minimum='cookedGrams' in dish ? .01 : .1;
+      verify(array(dish.items,1,35)&&array(row.portions,dish.items.length,dish.items.length)&&
+        row.portions.every((grams,i)=>number(grams,minimum,10000)&&grams===dish.items[i]?.grams));
+      if('cookedGrams' in dish)verify(dish.portionGrams===row.netGrams&&!('weighedItems' in a));
+      else verify(row.portions.reduce((n,g)=>n+centigrams(g),0)===centigrams(row.netGrams));
+    }else verify('nutrients' in dish&&!('portions' in row)&&!('weighedItems' in a));
+  }
   const bookable=a.kind===PHOTO||a.kind===TEXT&&a.status==='已训练';
   verify((bookable||row.state==='仅分析')&&(typeof row.collision==='boolean'||!bookable&&!('collision' in row)));
   if(row.state==='已记入'){

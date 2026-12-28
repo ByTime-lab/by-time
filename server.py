@@ -518,7 +518,9 @@ class Handler(BaseHTTPRequestHandler):
                         raise Problem(404,"未找到这项内容。")
                     state=self.store.state(db,uid,selected)
                     if route == "state":
+                        from backend import meal_photo_review
                         from backend.workout_summary import calendar_totals
+                        meal_photo_review.decorate(db,uid,state["meals"])
                         state["trainingCalendar"] = calendar_totals(state)
                         state["companion"] = companion.summarize(state)
                         state["metrics"] = metric_changes.decorate(db,uid,state["metrics"])
@@ -562,6 +564,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,canteen.weigh(data,price));return
                 if method=="POST" and route=="meals/photo-draft":
                     self.json_out(200,meal_preview.photo_draft(data));return
+                if method=="POST" and route=="meals/photo-estimate":
+                    from backend import meal_photo_review
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_photo_review.preview(self.store,db,uid,data));return
+                if method=="POST" and route=="meals/photo-confirm":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_changes.change(self.store,db,uid,"POST",None,data,photo=True)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="metrics/change":
                     if set(data)!={"method","rec","data"}:
                         raise Problem(400,"请重新打开身体记录。")

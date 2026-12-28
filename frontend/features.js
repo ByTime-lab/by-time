@@ -80,7 +80,9 @@
   const saveButton = text => '<div class="fx-form-foot"><button class="fx-btn fx-primary" type="submit">'+ico("check")+esc(text)+'</button></div>';
   const formVals = form => Object.fromEntries(new FormData(form).entries());
   function valid(form,err){
-    const invalid=[...form.elements].find(x=>x.validity&&!x.validity.valid);
+    const reviewing=form.classList.contains("plate-reviewing");
+    const invalid=[...form.elements].find(x=>x.validity&&!x.validity.valid&&
+      (!reviewing||x===form.elements.date||x===form.elements.name||x.closest(".plate-assist")));
     if(invalid){const label=invalid.closest('label')?.querySelector('span')?.textContent||"必填项";err("请检查「"+label+"」的填写内容。");invalid.focus();return false}
     const date=form.elements.date;if(date && !/^\d{4}-\d{2}-\d{2}$/.test(date.value)){err("日期请填写为四位年、两位月和两位日，中间用短横线分隔。");date.focus();return false}
     return true;
@@ -241,7 +243,9 @@
     if(resource==="meals"&&!meal||resource==="metrics"&&!metric)return;
     const applyMetric=metric&&metricRequest(ctx);
     const send=meal&&window.ByTimeMealEditor.mealRequest(ctx);
+    const photo=meal&&(meal.labelSource==="照片估算"||meal.dishes?.some(d=>d.amountSource==="photo"));
     const message=metric?"将删除 "+dateText(metric.date)+" 的全部身体和恢复数据。只清除一项请返回编辑。":
+      photo?"将移除本机摄入，已保存的照片保留。私有日记中的估算需另行处理，同步中的记录可能无法撤销。":
       meal?"将移除这餐的摄入，已保存的照片保留在本机。":"删除后无法恢复，这条记录的统计也会随之更新。";
     const m=layer("删除"+label,"记录管理",'<p class="fx-copy">'+message+'</p><div class="fx-form-foot">'+button("保留记录","keep")+button("确认删除","remove","danger")+'</div>');
     qs(m.body,'[data-fx=keep]').onclick=m.finish;
@@ -266,7 +270,7 @@
       field("餐次","slot",entry.name,{choices:[...new Set(["早餐","午餐","晚餐","加餐","其他",entry.name])]})+
       field("菜品","name",dish.name,{required:true})+field("来源","source",entry.labelSource,{choices:["标签","估算","实测","照片估算"]})+
       fields.map(([title,k,max])=>reqNum(title,k,entry.labelValues[k]??"",0,max,.01,k==="kcal")).join("")+
-      '</div><p class="fx-note">填写实际吃下这一份的数值。未知项留空。</p>'+saveButton("保存餐食")+'</form>');
+      '</div><p class="fx-note">'+(entry.photoParts?.length?'这里编辑整餐合计。修改菜名或营养后将清除原来的分项估算。':'填写实际吃下这一份的数值。未知项留空。')+'</p>'+saveButton("保存餐食")+'</form>');
     if(entry.labelSource==="照片估算")qs(m.body,"[name=source]").disabled=true;
     submit(m,ctx,qs(m.body,"form"),async v=>{
       const labelValues=Object.fromEntries(fields.filter(([,k])=>v[k]!=="").map(([,k])=>[k,Number(v[k])]));
@@ -862,7 +866,20 @@
         if(photoDetails&&ctx.state.mealPhotoConsent!=null)photoDetails.open=false;
         list.scrollIntoView({block:"nearest"});
       };
-      attachment=window.ByTimeMealPhotos.attach(photoHost,ctx,m,mode==="photo",acceptSuggestions);
+      const save=qs(form,'button[type=submit]');
+      const original=save.lastChild.textContent;
+      attachment=window.ByTimeMealPhotos.attach(photoHost,ctx,m,mode==="photo",acceptSuggestions,{
+        enabled:!existing&&!suggestion,
+        canStart:()=>dishes.some(d=>d.name.trim()||d.items.length||d.ingredients?.length||d.portionGrams!=null)||
+          hasPendingPrice()||hasPendingText()||qs(method,"textarea")?.value.trim()
+          ?"已有餐食草稿。请先保存或清空，再分析整餐。":"",
+        change:plate=>{
+          const reviewing=!!plate?.pending();
+          form.classList.toggle("plate-reviewing",reviewing);
+          if(reviewing)qs(photoHost,"details").open=true;
+          save.lastChild.textContent=reviewing?"确认并记录":original;
+        }
+      });
       const photoDetails=qs(photoHost,"details");
       const photoHeader=qs(photoDetails,"summary");
       photoHeader.innerHTML=ico('photo')+'饮食照片';
@@ -876,6 +893,24 @@
       if(hasPendingText()){
         importPanel.open=true;qs(importPanel,"textarea").focus();
         throw Error("还有菜谱文字未加入草稿，请先识别并加入，或清空文字。");
+      }
+      if(attachment?.plate?.pending()){
+        const packet=attachment.plate.ready();
+        await attachment.ready();
+        const replay=await send.recover();
+        if(replay)return {saved:replay,date:v.date,message:"已核对上次保存结果。"};
+        if(!m.dialog.isConnected)return;
+        if(!packet||JSON.stringify(packet)!==JSON.stringify(attachment.plate.ready())||
+            v.name!==form.elements.name.value||v.date!==form.elements.date.value)
+          throw Error("餐次、日期或分量有变化，请重新核对。");
+        const saved=await send("meals/photo-confirm","POST",{...packet,name:v.name,date:v.date});
+        const result={saved,date:v.date,message:saved.photoQueued?"已记入本机，等待同步这餐的估值。":v.name+"已记入本机。"};
+        if(!saved.replayed){
+          try{await attachment.save(v.date)}catch{
+            result.message="餐食已保存，照片归档失败。可从饮食日历重新添加照片。";
+          }
+        }
+        return result;
       }
       if(!dishes.every(d=>d.name.trim()))throw Error("请补齐菜品名称再保存。");
       if(dishes.some(d=>!isRatio(d)&&d.items.some(i=>!clampGrams(i.grams))))throw Error("请核对各道菜的食材重量。");
