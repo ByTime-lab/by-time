@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -127,9 +127,24 @@ async function restoreWindow(handle) {
   }, '双击托盘图标后，原窗口没有恢复。', 5000);
 }
 
+async function trayCommand(operation, why) {
+  // A popup can lose focus between starting the helper and finding the item.
+  // Re-open only on a confirmed lookup miss, never on an ambiguous invoke error.
+  const proc=child;
+  for(let attempt=0;attempt<3;attempt++){
+    assert.equal(proc.exitCode,null,'托盘操作前测试进程已退出，退出码 '+proc.exitCode);
+    assert.equal(await native('menu',proc.pid),true,'未能打开测试实例的托盘菜单。');
+    for(let lookup=0;lookup<2;lookup++){
+      const invoked=await native(operation,proc.pid);
+      if(invoked===true)return;
+      assert.equal(invoked,false,'未找到测试实例的主窗口。');
+    }
+  }
+  assert.fail(why);
+}
+
 async function quitWindow() {
-  assert.equal(await native('menu', child.pid), true);
-  await waitFor(() => native('quit', child.pid), '无法从桌面程序的托盘菜单选择退出。', 8000);
+  await trayCommand('quit','无法从桌面程序的托盘菜单选择退出。');
   await waitFor(() => child.exitCode !== null, '从托盘退出后进程仍然运行。', 8000);
   assert.equal(child.exitCode, 0);
   websocket.close();
@@ -157,8 +172,7 @@ try {
   await evaluate('document.querySelector(".step-dialog [data-close]").click()');
   await evaluate(`document.querySelector('[data-step-toggle]').click()`);
   await waitFor(async()=>!(await native('pet',child.pid))?.visible,'收起桌宠失败。',5000);
-  await native('menu',child.pid);
-  await waitFor(()=>native('summon',child.pid),'无法从托盘召唤。',8000);
+  await trayCommand('summon','无法从托盘召唤。');
   await waitFor(()=>evaluate(`document.querySelector('[data-step-toggle]').textContent==='收起桌宠'`),'桌宠状态未同步。');
   const coaching = await evaluate(`(async () => {
     const paths = ['/next-meal.js', '/next-training.js', '/api/next-meal?mode=demo', '/api/next-training?mode=demo'];
@@ -354,13 +368,31 @@ try {
     const r=await fetchLocal(agendaUrl,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,revision})});
     assert.equal(r.status,200,await r.text());
   };
-  const clock=new Date().toTimeString().slice(0,5);
+  const trigger=new Date(),clock=trigger.toTimeString().slice(0,5);
+  const expectedAt=trigger.toLocaleDateString('sv-SE')+'T'+clock;
   await setAgenda({notifyMeal:true,breakfast:clock,lunch:clock<'12:00'?'14:00':'09:00',dinner:clock<'12:00'?'17:00':'10:00',quietFrom:'00:00',quietTo:'00:00'});
-  await waitFor(async()=>{
-    const {events}=await (await fetchLocal(agendaUrl)).json();
-    return events.some(event=>event.task==='breakfast'&&event.status==='accepted'&&
-      event.channel==='test'&&event.attempts===1);
-  },'最小化后托盘测试通道没有受理提醒。',35000);
+  // Remember only test-channel states, never desktop logs or request contents.
+  // A later connection error must not conceal an earlier process exit.
+  const deadline=Date.now()+35000;
+  const observed=new Set();
+  for(;;){
+    assert.equal(child.exitCode,null,'等待托盘提醒时测试进程退出，退出码 '+child.exitCode);
+    assert.equal(child.signalCode,null,'等待托盘提醒时测试进程收到终止信号。');
+    try{
+      const response=await fetchLocal(agendaUrl);
+      if(!response.ok)observed.add('请求失败 '+response.status);
+      else{
+        const {events}=await response.json();
+        const event=events.find(e=>e.task==='breakfast'&&e.at===expectedAt);
+        if(event?.status==='accepted'&&event.channel==='test'&&event.attempts===1)break;
+        observed.add(!event?'无当天提醒':event.attempts>1?'领取超过一次':
+          event.status==='claimed'?'已领取':event.status==='scheduled'?'待领取':
+          event.status==='failed'?'受理失败':'未受理');
+      }
+    }catch{observed.add('本机暂时无响应')}
+    if(Date.now()>=deadline)assert.fail('最小化后托盘测试通道未受理提醒，观察到'+[...observed].join('、'));
+    await sleep(400);
+  }
   await setAgenda({notifyMeal:false});
   assert.equal((await native('pet',child.pid))?.visible,true,'最小化主窗口不应隐藏桌宠');
   await restoreWindow(nativeWindow.handle);
@@ -368,8 +400,7 @@ try {
   await restoreWindow(nativeWindow.handle);
   await hideWindow('close', nativeWindow.handle);
   assert.equal((await native('pet',child.pid))?.visible,true);
-  await native('menu',child.pid);
-  await waitFor(()=>native('hide-pet',child.pid),'托盘收起桌宠失败。',8000);
+  await trayCommand('hide-pet','托盘收起桌宠失败。');
   await waitFor(async()=>!(await native('pet',child.pid))?.visible,'仍显示桌宠。');
   await quitWindow();
   assert.ok((await readdir(join(cache, 'desktop-webview'))).length, '桌面浏览器配置没有写到指定目录。');
@@ -406,10 +437,6 @@ try {
   await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未能取消待确认的浏览器授权。');
   await quitWindow();
   console.log('桌面图标、独立透明桌宠、托盘及后台提醒、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
-} catch (error) {
-  const log = await readFile(join(cache, 'desktop.log'), 'utf-8').catch(() => '');
-  if (log) console.error(log);
-  throw error;
 } finally {
   websocket?.close();
   if (child?.exitCode === null) {
