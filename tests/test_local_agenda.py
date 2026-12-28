@@ -29,6 +29,21 @@ class AgendaTests(TestCase):
         state['agenda']=daily_tasks.timeline(self.db,2,state,self.now,schedule.settings(self.db,2))
         return schedule.summary(self.db,2,state,self.now)
 
+    def test_status_only_reads_switches_without_claiming_or_returning_schedule(self):
+        def status(uid):
+            return local_agenda.dispatch(self.store,self.db,uid,self.day,"GET","reminders/status",{})
+        with self.db:
+            schedule.save(self.db,2,dict(notifyTraining=True,quietFrom="06:00",quietTo="07:30"))
+            reminders.mute(self.db,2,dict(date=self.day,muted=True),self.now)
+        count=self.db.total_changes
+        with patch.object(reminders,"_local",return_value=self.now),patch.object(reminders,"claim") as claim:
+            self.assertEqual(status(2),dict(enabled=True,quiet=False,muted=True))
+            self.assertEqual(status(1),dict(enabled=False,quiet=False,muted=False))
+            claim.assert_not_called()
+        with patch.object(reminders,"_local",return_value=self.now.replace(hour=6)):
+            self.assertEqual(status(2),dict(enabled=True,quiet=True,muted=True))
+        self.assertEqual(self.db.total_changes,count)
+
     def test_busy_rechecks_new_events_and_preserves_history(self):
         self.exercise()
         schedule.save(self.db,2,dict(training='18:30',end='21:00',duration=60))
@@ -118,10 +133,16 @@ class AgendaTests(TestCase):
         native=DesktopReminders(self.store,SimpleNamespace(_local=lambda task:task()))
         native.tray=tray
         native.reminder_profile('personal')
-        with patch('desktop_reminders.reminders.claim',return_value={'label':'晚餐'}) as claim:
+        with patch('desktop_reminders.reminders.claim',return_value={'label':'晚餐'}) as claim, \
+                patch('desktop_reminders.reminders.validate') as validate, \
+                patch('desktop_reminders.reminders.receipt',
+                      return_value=dict(date=self.day,task='dinner',at='19:30',revision='first')) as receipt:
             native.tick();self.assertFalse(calls)
             tray.form.Visible=False
             native.tick();self.assertEqual(len(calls),1);self.assertEqual(claim.call_args.args[2],2)
+            self.assertNotIn('晚餐',str(calls))
+            validate.assert_called_once()
+            self.assertEqual(receipt.call_args.args[-1]['outcome'],'accepted')
             native.reminder_profile(None);native.tick();native.dispose();native.tick()
             self.assertEqual(len(calls),1)
 
@@ -153,6 +174,38 @@ class AgendaTests(TestCase):
         self.store.write(self.db,2,'metrics','DELETE',ident,{})
         self.assertEqual(device_data.status(self.db,2)['history'],[])
         self.assertEqual(len(device_data.preview(self.store,self.db,2,file)['rows']),7)
+
+    def test_device_confirmation_bound_to_original_record_and_grant(self):
+        at=(datetime.now(timezone.utc)-timedelta(days=3)).replace(microsecond=0)
+        day=at.astimezone().date().isoformat()
+        file=dict(source='离线样本',records=[dict(at=at.isoformat(),values={'pulse':[54,'bpm']})])
+        def write(values):
+            return self.store.write(self.db,2,'metrics','POST',None,dict(date=day,**values))['id']
+        first=write(dict(pulse=64,fatigue=3))
+        def preview():
+            draft=device_data.preview(self.store,self.db,2,file)
+            return dict(confirm=True,overwrite=True,file=file,token=draft['token'])
+        def refuse(payload):
+            with self.assertRaisesRegex(ValueError,'重新预览'):
+                device_data.apply(self.store,self.db,2,payload)
+            self.assertEqual(device_data.status(self.db,2)['history'],[])
+            self.assertEqual(self.store.records(self.db,2,'metrics')[0]['pulse'],64)
+        stale=preview()
+        write(dict(pulse=65));write(dict(pulse=64))
+        refuse(stale)
+        stale=preview()
+        self.store.write(self.db,2,'metrics','DELETE',first,{})
+        write(dict(pulse=64,fatigue=3))
+        refuse(stale)
+        stale=preview()
+        self.db.execute("INSERT INTO diary_consent VALUES(2,'sample','example',?)",(day,))
+        self.db.execute("DELETE FROM diary_consent WHERE user_id=2")
+        refuse(stale)
+        fresh=preview()
+        self.assertEqual(device_data.apply(self.store,self.db,2,fresh)['saved'],1)
+        live=self.store.records(self.db,2,'metrics')[0]
+        self.assertEqual((live['pulse'], live['fatigue']), (54,3))
+        self.assertFalse(device_data.preview(self.store,self.db,2,file)['rows'])
 
     def test_stale_preview_invalid_vitals_and_trends(self):
         at=(datetime.now(timezone.utc)-timedelta(days=1)).replace(microsecond=0)

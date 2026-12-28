@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from hashlib import sha256
 
-from .workout_summary import comparison, movements, performed
+from .workout_summary import comparison, load_totals, movements, performed
 from . import diary_targets
 
 TABLES = """
@@ -20,36 +20,73 @@ def history(db,uid):
     return [dict(date=d,energyTarget=k,source=s) for d,k,s in db.execute("SELECT date,kcal,source FROM energy_targets WHERE user_id=? ORDER BY date",(uid,))]
 
 
+def target_changes(db, uid, start, end):
+    """Re-evaluate the canonical day rules only at effective-date boundaries.
+
+    A coverage row for each sync day does not imply a new target each day.
+    A legacy confirmation or edit affects only its matching full macro row.
+    """
+    if start == end:
+        return {start}
+    dates = db.execute("""
+        SELECT date FROM energy_targets WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT date FROM meal_macro_targets WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT date FROM diary_target_modes WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT date FROM diary_macro_changes WHERE user_id=:uid AND date>:start AND date<=:end
+        UNION SELECT min(date) FROM diary_target_coverage WHERE user_id=:uid
+    """, dict(uid=uid, start=start, end=end))
+    return {start, *(day for day, in dates if day)}
+
+
 def energy_days(db,uid,meals,end,days):
-    targets=history(db,uid)
-    since=diary_targets.first_exchange(db,uid)
-    modes=list(db.execute("SELECT date,mode FROM diary_target_modes WHERE user_id=? AND date<=? ORDER BY date",(uid,end)))
-    totals=defaultdict(float)
-    meal_dates=set()
-    unknown_dates=set()
-    for m in meals:
-        meal_dates.add(m["date"])
-        if not m.get("totalsKnown",True):
-            unknown_dates.add(m["date"])
-        if m.get("items") or m.get("labelValues") or m.get("totalsKnown",True):
-            totals[m["date"]]+=m["totals"]["kcal"]
-    complete={r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=?",(uid,))}
-    result=[]
-    for i in reversed(range(days)):
-        d=(date.fromisoformat(end)-timedelta(days=i)).isoformat()
-        t=next((t["energyTarget"] for t in reversed(targets) if t["date"]<=d
-                and (not since or d<since or t["source"] not in ("初始参考","升级时的目标"))),None)
-        if next((m for day,m in reversed(modes) if day<=d),None)=="自动":
-            t=None
-        low,high=(round(t*.9),round(t*1.1)) if t is not None else (None,None)
-        k=round(totals[d]) if d in totals else None
-        status="empty" if d not in meal_dates else "partial" if d not in complete else "unknown" if t is None or d in unknown_dates else "below" if k<low else "above" if k>high else "within"
-        result.append(dict(date=d,kcal=k,target=t,low=low,high=high,status=status,completed=d in complete,
-                           nutritionComplete=d in meal_dates and d not in unknown_dates))
+    from . import next_meal, nutrition_totals, meal_changes
+    last = date.fromisoformat(end)
+    dates = [(last - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+    if not dates:
+        return []
+    grouped = defaultdict(list)
+    for meal in meals:
+        if dates[0] <= meal["date"] <= dates[-1]:
+            grouped[meal["date"]].append(meal)
+    complete = {r[0] for r in db.execute("SELECT date FROM meal_days WHERE user_id=? AND date BETWEEN ? AND ?",
+                                         (uid, dates[0], dates[-1]))}
+    changes = target_changes(db, uid, dates[0], dates[-1])
+    revisions = (meal_changes.day_revisions(db, uid, dates) if len(dates) > 1 else
+                 {dates[0]: meal_changes.day_revision(db, uid, dates[0])})
+    result = []
+    for d in dates:
+        data = nutrition_totals.summarize(grouped[d])
+        if d in changes:
+            # An automatic recommendation is not a saved historical target.
+            mode = diary_targets.mode_on(db, uid, d)
+            current = (dict.fromkeys(nutrition_totals.KEYS) if mode == "自动"
+                       else next_meal.dated_targets(db, uid, d))
+        targets = current.copy()
+        t = targets["kcal"]
+        low, high = (round(t*.9), round(t*1.1)) if t is not None else (None, None)
+        value = data["known"]["kcal"]
+        if not grouped[d]:
+            status = "empty"
+        elif d not in complete:
+            status = "partial"
+        elif t is None or not data["completeByNutrient"]["kcal"]:
+            status = "unknown"
+        else:
+            status = "below" if value < low else "above" if value > high else "within"
+        # A partial subtotal is useful but is not an exact allowance.
+        known_gap = nutrition_totals.balance(targets, data["known"])
+        remaining = {key: gap if data["completeByNutrient"][key] else None for key, gap in known_gap.items()}
+        result.append(dict(date=d, kcal=round(value) if value is not None else None,
+                           target=t, targets=targets, targetMode=mode, low=low, high=high,
+                           remaining=remaining, knownRemaining=known_gap,
+                           status=status, completed=d in complete, revision=revisions[d],
+                           nutritionComplete=all(data["completeByNutrient"].values()), **data))
     return result
 
 
 def review(state):
+    from .store import EX_MAP
+
     day = state["selectedDate"]
     today = defaultdict(list)
     previous = defaultdict(list)
@@ -61,7 +98,7 @@ def review(state):
     recorded = [w for group in today.values() for w in group if performed(w)]
     actions = movements(recorded)
     sets = sum(m["sets"] for m in actions)
-    volume = round(sum(m["volume"] for m in actions), 1)
+    load = load_totals(recorded)
     done = sum(all(performed(w) == w["sets"] for w in group) for group in today.values())
     title = f"{len(actions)} 个动作 · {sets} 组" if actions else "当天还没有完成的训练"
     items = []
@@ -71,9 +108,14 @@ def review(state):
         items.append("已记录不适。请暂停引起不适的动作，持续或明显的疼痛应咨询专业人员。")
     elif tired:
         items.append("本次疲劳较高，下次训练前留意恢复情况。")
-    lines = [f"{day} · {title} · 负重训练量 {volume:g} 公斤"]
-    if discomfort or tired:
-        lines.append("本次记录了不适或较高疲劳，未附个人备注内容。")
+    headline = [day, title]
+    if load["knownVolume"] is not None:
+        label = "已知负重训练量" if load["unknownSets"] else "负重训练量"
+        headline.append(f"{label} {load['knownVolume']:g} 公斤")
+    if load["unknownSets"]:
+        headline.append(f"{load['unknownSets']} 组负重未填")
+    lines = [" · ".join(headline)]
+    custom_count = 0
     for m in actions:
         eid = m["exerciseId"]
         m["planned"] = sum(w["sets"] for w in today[eid])
@@ -86,10 +128,17 @@ def review(state):
         m["text"] = m["detail"]
         if m["change"]:
             m["text"] += "　" + m["change"]["text"]
-        lines.append(m["name"] + "　" + m["text"])
+        # Never forward a stored label, custom name, notes or discomfort details.
+        # Each preview uses its own anonymous order, independent of database IDs.
+        if eid in EX_MAP:
+            label = EX_MAP[eid]["name"]
+        else:
+            custom_count += 1
+            label = f"自定义动作 {custom_count}"
+        lines.append(label + "　" + m["text"])
     out = "\n".join(lines)
     return dict(date=day, total=len(today), done=done, logged=len(actions), sets=sets,
-                volume=volume, title=title, items=items, comparisons=actions,
+                **load, title=title, items=items, comparisons=actions,
                 warmup=sum(m["warmup"] for m in actions), work=sum(m["work"] for m in actions),
                 mobility=sum(m["mobility"] for m in actions), outboundSummary=out,
                 previewToken=sha256(out.encode()).hexdigest())

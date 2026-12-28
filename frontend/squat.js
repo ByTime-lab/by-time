@@ -258,7 +258,10 @@
       + field('主观强度（一级至十级）', 'effort', 'min="1" max="10" step="0.1"')
       + field('主观疲劳（一级至十级）', 'fatigue', 'min="1" max="10" step="1"')
       + '</div><details class="fx-details"' + (original.length ? ' open' : '') + '><summary>核对每次动作的节奏</summary>'
-      + '<div class="squat-edit-segments"></div></details><div class="fx-form-foot"><button type="submit" class="fx-btn fx-primary"'
+      + '<div class="squat-edit-segments"></div></details>'
+      + '<div class="squat-check" data-squat-check hidden><strong role="status"></strong><span></span>'
+      + '<button type="button" class="fx-btn fx-secondary" data-squat-diary>查看当日训练</button></div>'
+      + '<div class="fx-form-foot"><button type="submit" class="fx-btn fx-primary"'
       + ' data-squat-save>确认并保存实际训练</button></div></form>';
     const form = host.querySelector('form');
     const count = form.elements.reps;
@@ -268,6 +271,42 @@
     const key = crypto.randomUUID();
     let timings = original.map(rep => Object.fromEntries(phases.map(([phase]) => [phase, Math.round(rep[phase] * 100) / 100])));
     let previousExercise;
+    let guard = ctx.workoutGuard;
+    let history = ctx.state.workouts;
+    let changed = false, blocked = false;
+    const check = form.querySelector('[data-squat-check]');
+    const goDiary = form.querySelector('[data-squat-diary]');
+    function showCurrent() {
+      const date = form.elements.date.value;
+      const id = Number(form.elements.exerciseId.value);
+      const matches = history.filter(row => row.date === date && row.exerciseId === id &&
+        !row.failed && (row.phase || 'work') === 'work' && (row.measure || 'reps') === 'reps');
+      const completed = matches.reduce((n,r) => n + r.completedSets,0);
+      const pending = matches.reduce((n,r) => n + r.sets - r.completedSets,0);
+      check.hidden = !changed && !matches.length;
+      const last = matches.filter(row => row.completedSets).at(-1);
+      check.querySelector('strong').textContent =
+        (changed ? '计划有更新 · ' : '同动作 · ')+'已做 '+completed+' 组，待练 '+pending+' 组';
+      const dose = last ? '已有 '+(last.weightUnknown ? '负重待补' : last.weight+' 公斤')+' × '+last.reps+' 次。' : '';
+      check.querySelector('span').textContent = dose+(completed ? '保存会另记一组。已记过这组，请查看日记。' : '确认后会另外保存一组，原计划不变。');
+      save.textContent = completed ? '确认另记一组' : changed ? '核对后保存这一组' : '确认并保存实际训练';
+      goDiary.disabled = !date || !form.elements.date.validity.valid;
+    }
+    goDiary.onclick = async () => {
+      const day = form.elements.date.value;
+      if (!day || !form.elements.date.validity.valid || !ctx.isCurrent()) return;
+      goDiary.disabled = true;
+      try {
+        await ctx.refresh();
+        if (!form.isConnected || !ctx.isCurrent()) return;
+        window.ByTimeTraining.selectDate(ctx,day);
+        dialog.finish();
+        ctx.navigate('training');
+      } catch(error) {
+        dialog.error(error.message);
+      } finally { goDiary.disabled = false; }
+    };
+    form.elements.date.onchange = showCurrent;
 
     function updateWeight() {
       const exercise = Number(form.elements.exerciseId.value);
@@ -276,6 +315,7 @@
       else if (previousExercise === 13) load.value = '';
       load.readOnly = bodyweight;
       previousExercise = exercise;
+      showCurrent();
     }
 
     function updateRows() {
@@ -304,21 +344,44 @@
       event.preventDefault();
       if (save.disabled || !form.reportValidity()) return;
       const reps = count.valueAsNumber;
-      const payload = {confirm:true, requestId:key, date:form.elements.date.value,
+      const payload = {confirm:true, ...guard, requestId:key, date:form.elements.date.value,
         exerciseId:Number(form.elements.exerciseId.value), weight:readValue(form, 'weight'), reps,
         effort:readValue(form, 'effort'), fatigue:readValue(form, 'fatigue'),
         videoTiming:{source:identified?'video':'manual', segments:collect(reps)}};
       save.disabled = true;
       dialog.error('');
       try {
-        await ctx.api('training-video/confirm', {method:'POST', body:JSON.stringify(payload)});
+        const result = await ctx.api('training-video/confirm', {method:'POST', body:JSON.stringify(payload)});
         dialog.finish();
-        await ctx.refresh();
-        ctx.toast?.('这组深蹲已记为实际训练，可查看下一练。');
+        try {
+          await ctx.refresh();
+          ctx.toast?.(result.repeated ? '这组已记过，未重复添加。' : '已保存这一组深蹲。');
+        } catch { ctx.toast?.('已保存，刷新后查看这一组。'); }
       } catch (error) {
-        if (form.isConnected) dialog.error(error.message);
+        if (!form.isConnected) return;
+        if (error.status !== 409) { dialog.error(error.message); return; }
+        // Keep the unsubmitted timing edits. A new grant cannot inherit them.
+        try {
+          const fresh = await ctx.api('state');
+          if (!form.isConnected) return;
+          if (!fresh.workoutRevision || fresh.journalVersion !== guard.journalVersion || fresh.mode !== ctx.mode) {
+            blocked = true;
+            dialog.error('档案或日记授权已变化，请关闭后重新核对。');
+            return;
+          }
+          if (guard.workoutRevision === fresh.workoutRevision) {
+            blocked = true;
+            dialog.error(error.message);
+            return;
+          }
+          guard = {journalVersion:fresh.journalVersion, workoutRevision:fresh.workoutRevision};
+          history = fresh.workouts;
+          changed = true;
+          showCurrent();
+          requestAnimationFrame(() => save.scrollIntoView({block:'nearest'}));
+        } catch { dialog.error('未能读取最新记录，请保留当前表单，稍后重试。'); }
       } finally {
-        save.disabled = false;
+        save.disabled = blocked;
       }
     };
     return form;

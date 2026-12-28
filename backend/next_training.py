@@ -1,18 +1,49 @@
-"""下一练草案与经确认的本机深蹲记录。"""
+"""只读下一练、按余组采纳及撤回，以及经确认的本机深蹲记录。"""
+from contextlib import contextmanager
 from datetime import date, timedelta
 from hashlib import sha256
 import json
 from math import ceil
 import re
+from time import time
 from unicodedata import normalize
 
-from . import planning, training_planner
+from . import bench_feedback, daily_tasks, diary_guard, planning, schedule, training_planner, workout_sets
 from .formulas import number
 
 
+# A receipt contains no training values. Any later edit invalidates only the
+# affected row, including complete + undo, delete + reuse and regrouping.
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS next_training_undo (
+    user_id INTEGER NOT NULL REFERENCES users(id), request_hash TEXT NOT NULL,
+    workout_id INTEGER NOT NULL, receipt TEXT NOT NULL, expires INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','changed','restored','skipped')),
+    PRIMARY KEY(user_id,request_hash,workout_id)
+);
+CREATE INDEX IF NOT EXISTS ix_next_training_pending ON next_training_undo(workout_id)
+    WHERE status='pending';
+"""
+for _table, _key in (("workouts", "id"), ("workout_set_members", "workout_id")):
+    for _event in ("INSERT", "UPDATE", "DELETE"):
+        _ref = "NEW" if _event == "INSERT" else "OLD"
+        _fields = ("date", "data", "user_id") if _table == "workouts" else ("position", "session_id", "phase_override")
+        _changed = " OR ".join(f"OLD.{field} IS NOT NEW.{field}" for field in _fields)
+        SCHEMA += f"""
+CREATE TRIGGER IF NOT EXISTS invalidate_next_training_{_table}_{_event}
+    AFTER {_event} ON {_table}
+    {"WHEN " + _changed if _event == "UPDATE" else ""}
+BEGIN
+    UPDATE next_training_undo SET status='changed'
+    WHERE workout_id={_ref}.{_key} AND status='pending';
+END;
+"""
+
+UNDO_SECONDS = 15 * 60
 SQUAT_EXERCISES = {1, 13, 27}
 PHASES = ("descent", "hold", "ascent")
-PLAN_FIELDS = ("sets", "reps", "weight", "measure", "durationSeconds", "distanceMeters", "minutes", "phase", "rest", "perSide")
+PLAN_FIELDS = ("sets", "reps", "weight", "weightUnknown", "measure", "durationSeconds", "distanceMeters",
+               "minutes", "phase", "rest", "perSide")
 FATIGUE_LIMIT = 8
 MINUTES_RANGE = (5, 180)
 PART_OPTIONS = [{"id": key, "name": name} for key, name in training_planner.BODY_PARTS.items()]
@@ -39,6 +70,7 @@ PART_ALIASES.update({"腿": LEG_PARTS, "腿部": LEG_PARTS, "大腿": LEG_PARTS[
 PART_PATTERN = re.compile("|".join(sorted(PART_ALIASES, key=len, reverse=True)))
 NEGATED = re.compile(r"(?:不(?:要|想|打算|用|练|做)?|别|避开|跳过|除去|除了)\s*(?:练|做)?\s*$")
 NUMBER = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百]+)"
+COMPLETED = re.compile(rf"(?P<main>主项|主要动作)?\s*(?:已经|已)?(?:完成|做完|练完|做过|练过)(?:了)?\s*(?P<amount>{NUMBER})\s*组")
 MINUTES = re.compile(rf"(?P<amount>{NUMBER})\s*分钟")
 HOURS = re.compile(rf"(?P<amount>{NUMBER}|半)\s*个?\s*(?P<half>半)?\s*(?:小时|钟头)(?:\s*(?P<extra>{NUMBER})\s*分钟|(?P<suffix>半))?")
 TIME_RANGE = re.compile(rf"{NUMBER}\s*(?:分钟?|小时)?\s*(?:到|至|[-~～—–－或])\s*{NUMBER}\s*(?:分钟?|小时)")
@@ -156,7 +188,19 @@ def parse_preferences(raw):
         result["parts"].extend(PART_ALIASES[match.group()])
         consume(match)
     result["parts"] = list(dict.fromkeys(result["parts"]))
-    return {"preferences": result, "unparsed": uncertain or bool(TEXT_FILLER.sub("", "".join(remaining)).strip())}
+    # A statement of progress is for comparison only and can never manufacture
+    # actual sets. The database remains the authority for this session.
+    progress = list(COMPLETED.finditer("".join(remaining)))
+    response = {"preferences": result}
+    if len(progress) == 1 and not re.search(r"(?:没|未|不)\s*$", line[:progress[0].start()]):
+        sets = _text_number(progress[0]["amount"])
+        if 0 <= sets <= 100 and int(sets) == sets:
+            response["reportedCompletedSets"] = int(sets)
+            if progress[0]["main"]:
+                response["reportedMain"] = True
+            consume(progress[0])
+    response["unparsed"] = uncertain or bool(TEXT_FILLER.sub("", "".join(remaining)).strip())
+    return response
 
 
 def video_timing(value, reps):
@@ -223,26 +267,49 @@ def confirm_squat(db, uid, store, data):
             workout[key] = number(data[key], label, 1, 10, key == "fatigue")
     if exercise == 13 and workout["weight"]:
         raise ValueError("徒手深蹲的外加负重应为零，请核对深蹲类型。")
+    if exercise != 13 and "weight" not in data:
+        workout["weightUnknown"] = True
     signature = _digest(workout)
     key = _request_key("深蹲节奏", data)
     existing = _previous_result(db, uid, key, signature)
     if existing is not None:
+        workout_sets.proof(db, uid, "squat", key, existing["ids"])
         return existing
     record = store.write(db, uid, "workouts", "POST", None, workout)
+    workout_sets.proof(db, uid, "squat", key, [record["id"]], save=True)
     return _record_result(db, uid, key, signature, [record["id"]])
 
 
-def _latest_actual(history, exercise_id):
-    rows = [row for row in history if row["exerciseId"] == exercise_id]
+def same_movement(left, right):
+    """Match catalog variants and units, never a fuzzy name or a body region."""
+    return (type(left.get("exerciseId")) is int and type(right.get("exerciseId")) is int
+            and left["exerciseId"] == right["exerciseId"]
+            and left.get("measure", "reps") == right.get("measure", "reps")
+            and left.get("perSide", False) == right.get("perSide", False))
+
+
+def _latest_actual(history, plan):
+    if plan.get("phase", "work") != "work":
+        return None
+    rows = [row for row in history if row["date"] < plan["date"] and same_movement(row, plan)
+            and row.get("setRole") == plan.get("setRole")]
     if not rows:
         return None
-    latest = max(row["date"] for row in rows)
-    completed = [row for row in rows if row["date"] == latest]
+    # Match the planner's conservative comparison: a load that was done for
+    # more reps can bound a shorter set, never the opposite.
+    same_dose = [row for row in rows if row.get("measure", "reps") != "reps" or row["reps"] == plan["reps"]]
+    if not same_dose:
+        same_dose = [row for row in rows if row["reps"] > plan["reps"]]
+    latest = max(row["date"] for row in (same_dose or rows))
+    completed = [row for row in (same_dose or rows) if row["date"] == latest]
     reps = {row["reps"] for row in completed if row.get("measure", "reps") == "reps"}
-    weight = max((row["weight"] for row in completed if row.get("measure", "reps") == "reps"), default=None)
+    weights = [row["weight"] for row in completed if row.get("measure", "reps") == "reps"
+               and not row.get("weightUnknown")]
     elapsed = [row["durationSeconds"] for row in completed if row.get("durationSeconds") is not None]
     return {"date": latest, "sets": sum(row["completedSets"] for row in completed),
-            "reps": next(iter(reps)) if len(reps) == 1 else None, "weight": weight,
+            "comparable": bool(same_dose), "recordIds": [row["id"] for row in completed if "id" in row],
+            "reps": next(iter(reps)) if len(reps) == 1 else None, "weight": max(weights, default=None),
+            "weightUnknown": len(weights) < len(completed) if reps else False,
             "durationSeconds": elapsed[0] if elapsed and len(set(elapsed)) == 1 else None}
 
 
@@ -253,33 +320,30 @@ def _option(row, actual, recovery, seasoned, reported_fatigue=False):
         baseline["notes"] = row["notes"]
     proposal = dict(baseline)
     reasons = [row["reason"]] if record is None else []
-    if row.get("phase") == "warmup":
-        # Keep preparation movements distinct from the previous working dose.
-        actual = None
-        reasons.append("沿用计划中的热身安排，热身不计入正式训练量。")
-    if actual and actual["sets"] < proposal["sets"]:
-        proposal["sets"] = actual["sets"]
-        reasons.append(f"上次同动作实际完成 {actual['sets']} 组，按已完成的量重新起步。")
+    reference = actual if actual and actual["comparable"] else None
+    if reference and reference["sets"] < proposal["sets"]:
+        proposal["sets"] = reference["sets"]
+        reasons.append(f"上次同动作实际完成 {reference['sets']} 组，按已完成的量重新起步。")
     if (recovery["status"] == "cautious" or reported_fatigue) and row.get("phase", "work") == "work":
         before = dict(proposal)
         if proposal.get("measure") == "seconds":
-            duration = actual and actual["durationSeconds"]
+            duration = reference and reference["durationSeconds"]
             cap = max(1, round(duration * .8, 2)) if duration else 600
             proposal["durationSeconds"] = min(proposal["durationSeconds"], cap)
             if "minutes" in proposal:
                 proposal["minutes"] = round(proposal["durationSeconds"] / 60, 2)
         else:
-            set_cap = max(1, actual["sets"] - 1) if actual else 2 if seasoned else 1
+            set_cap = max(1, reference["sets"] - 1) if reference else 2 if seasoned else 1
             proposal["sets"] = min(proposal["sets"], set_cap)
-            if actual and actual["weight"]:
-                proposal["weight"] = min(proposal["weight"], int(actual["weight"] * 9) / 10)
+            if reference and reference["weight"] and not reference["weightUnknown"]:
+                proposal["weight"] = min(proposal["weight"], int(reference["weight"] * 9) / 10)
         if proposal != before:
             reasons.append("按近期实际训练和恢复记录减量。" if recovery["status"] == "cautious"
                            else "按本次填写的较高疲劳减量。")
-    if not reasons:
-        reasons.append("当前资料支持沿用已排的安排。")
     return {"key": f"p{record}" if record is not None else f"e{row['exerciseId']}", "recordId": record,
             "exerciseId": row["exerciseId"], "name": row["name"], "planned": baseline if record is not None else None,
+            "completedSets": row.get("completedSets", 0),
+            "remainingSets": row["sets"] - row.get("completedSets", 0),
             **{field: row[field] for field in ("targets", "setRole", "setGroup", "setIndex") if record and field in row},
             "actual": actual, "proposal": proposal, "reasons": reasons, "canApply": record is None or proposal != baseline}
 
@@ -305,6 +369,115 @@ def _exercise_parts(state):
     return {row["id"]: training_planner._parts_for(row) for row in state["exercises"]}
 
 
+def _nutrition(state):
+    """Only today's measured totals. Never include dish names, media or notes."""
+    today = state["today"]
+    meals = [row for row in state.get("meals", []) if row["date"] == today]
+    energy = state.get("energyDay") or {}
+    complete = bool(meals and energy.get("date") == today and energy.get("completed"))
+    totals = {}
+    for key in ("kcal", "protein", "carbs", "fat"):
+        known = [meal["totals"][key] for meal in meals
+                 if (key in meal["labelValues"] if meal.get("labelValues") else meal.get("totalsKnown", True))
+                 and meal.get("totals", {}).get(key) is not None]
+        totals[key] = round(sum(known), 2) if known and len(known) == len(meals) else None
+    return dict(date=today, mealCount=len(meals), complete=complete,
+                partial=bool(meals and (not complete or None in totals.values())), **totals)
+
+
+def _calendar(db, uid, target):
+    task = db.execute("SELECT clock,status FROM daily_tasks WHERE user_id=? AND date=? AND task='training'",
+                      (uid, target)).fetchone()
+    overrides = schedule.overrides(db, uid)
+    plan = {**schedule.DEFAULT, **overrides}
+    at, duration = schedule.window(db, uid, target, plan)
+    override = db.execute("SELECT 1 FROM training_windows WHERE user_id=? AND date=?", (uid, target)).fetchone()
+    start, end = schedule.minutes(at), schedule.minutes(plan["end"])
+    busy = schedule._ranges(db, uid, target)
+    conflict = schedule.first_free(busy, start, end, duration) != start
+    # The app's default display slot is not evidence of a user-set time limit.
+    detail = dict(date=target, clock=at, minutes=duration, conflict=conflict,
+                  status=(task and task[1]) or "planned",
+                  explicitTime=bool((task and task[0]) or "training" in overrides),
+                  explicitDuration=bool(override or "duration" in overrides))
+    if daily_tasks.training_time_held(db,uid,target):
+        detail.update(timeHeld=True,clock=None,explicitTime=False,conflict=False,status=None)
+    return detail, _digest([uid, target, task and tuple(task), end, busy, detail])
+
+
+def _planner_state(state):
+    # The existing generator uses bilateral entries. Do not supply one-sided
+    # loads to it as references for a bilateral prescription.
+    return {**state, "workouts": [w for w in state["workouts"] if not w.get("perSide")]}
+
+
+def _verified_load(row, exercise, active, reference):
+    """Do not carry a short-set load into a longer set without a usable reference."""
+    if row.get("id") or row.get("measure", "reps") != "reps" or exercise["kind"] != "力量":
+        return row
+    if row.get("weight"):
+        # The existing planner already scales a recent single to target reps.
+        if reference and reference["reps"] == 1 and row["reps"] <= 12:
+            return row
+        comparable = [work["weight"] for work in active if work["date"] < row["date"]
+                      and same_movement(work, row) and work.get("setRole") == row.get("setRole")
+                      and work["reps"] >= row["reps"] and not work.get("weightUnknown")]
+        if comparable and max(comparable) > 0:
+            return {**row, "weight": min(row["weight"], max(comparable))}
+        row = {**row, "weight": 0,
+               "reason": row["reason"].replace("，负重参考近三次同动作记录", "") + "，缺少可比的负重记录"}
+    if exercise["equipment"] != "徒手":
+        return {**row, "weightUnknown": True}
+    return row
+
+
+def _execution_hint(item):
+    plan = item["proposal"]
+    if item["completedSets"]:
+        return f"从第 {item['completedSets'] + 1} 组继续，已完成的组不再重复。"
+    if plan.get("phase") == "warmup":
+        return "先做热身，单独记录。"
+    if plan.get("weightUnknown"):
+        return "负重待定，练前按实际重量填写。"
+    if item.get("setRole") == "top":
+        return "先核对本组重量，完成后再记实际次数。"
+    if item.get("setRole") == "backoff":
+        return "换到回退重量后再开始。"
+    if plan.get("notes"):
+        return plan["notes"]  # Only local template instructions are copied into the proposal.
+    if plan.get("perSide"):
+        return "左右两侧各做一遍，记为一组。"
+    if plan.get("measure") == "seconds":
+        return "按组计时，结束后核对实际秒数。"
+    return "做完一组记一组。"
+
+
+def _editable(item):
+    if item["completedSets"]:
+        return ["sets"]
+    keys = ["sets"] if item.get("setGroup") is None else []
+    measure = item["proposal"].get("measure", "reps")
+    if measure == "seconds":
+        keys.append("durationSeconds")
+    elif measure == "reps":
+        keys.extend(["reps", "weight"])
+    return [*keys, "rest"]
+
+
+def _remaining(item):
+    return {**item["planned"], "sets": item["remainingSets"]} if item["planned"] else {}
+
+
+def _changes(item, proposal):
+    before = _remaining(item)
+    delta = {k: value for k, value in proposal.items() if value != before.get(k)}
+    if "weightUnknown" in delta:
+        # Both an unobserved load and an explicit zero use the numeric zero.
+        # Keep the value and its meaning together on both apply and undo.
+        delta["weight"] = proposal["weight"]
+    return delta
+
+
 def _session_candidates(state, target, planned, parts, config, effective_goal, manual_fatigue):
     regions = _exercise_parts(state)
     matching = [row for row in planned if any(part in regions[row["exerciseId"]] for part in parts)]
@@ -319,7 +492,7 @@ def _session_candidates(state, target, planned, parts, config, effective_goal, m
     session_profile = {**state["profile"], "trainingPlanner": one_session}
     occupied = {row["exerciseId"] for row in state["workouts"] if row["date"] == target
                 and row.get("phase", "work") != "warmup" and not row.get("failed")}
-    draft = training_planner.recommend({**state, "profile": session_profile}, target,
+    draft = training_planner.recommend({**_planner_state(state), "profile": session_profile}, target,
                                        manual_fatigue=manual_fatigue)["draft"]
     matching.extend(row for row in draft["workouts"] if row["date"] == target and row["exerciseId"] not in occupied)
     return matching, draft["method"]
@@ -375,7 +548,8 @@ def _time_limit(options, minutes):
                 minutes -= cost
             continue
         minimum = {**full, "sets": 1}
-        if not slots and _estimated_minutes(minimum) > minutes and full.get("measure") == "seconds":
+        if (not slots and not option["completedSets"] and _estimated_minutes(minimum) > minutes
+                and full.get("measure") == "seconds"):
             duration = (minutes - 1) * 60 // (2 if full.get("perSide") else 1)
             minimum["durationSeconds"] = duration
             if "minutes" in full:
@@ -403,10 +577,24 @@ def _time_limit(options, minutes):
     return result
 
 
-def preview(state, selected, preferences=None):
+def _calendar_order(candidates):
+    # The group editor can insert a warmup before a previously saved work set.
+    # Row IDs still follow insertion order, not the order of execution.
+    starts = {}
+    for row in candidates:
+        if "setGroup" in row:
+            starts.setdefault(row["setGroup"], row["id"])
+    return sorted(candidates, key=lambda row: (starts.get(row.get("setGroup"), row["id"]), row.get("setIndex", 0)))
+
+
+def preview_for_db(db, uid, store, selected, preferences=None):
+    """Resolve dates against the same meal day, profile and calendar as the diary."""
+    return preview(store.state(db, uid, date.today().isoformat()), selected, preferences, db=db, uid=uid)
+
+
+def preview(state, selected, preferences=None, *, db=None, uid=None):
     preferences = _preferences(preferences)
-    if preferences["minutes"] is None and state.get("profile",{}).get("sessionMinutes"):
-        preferences["minutes"]=state["profile"]["sessionMinutes"]
+    profile = state["profile"]
     today = date.fromisoformat(state["today"])
     start = max(today, date.fromisoformat(selected))
     if start > today + timedelta(days=90):
@@ -431,7 +619,7 @@ def preview(state, selected, preferences=None):
     method = None
     if upcoming:
         target = min(row["date"] for row in upcoming)
-        candidates = [row for row in upcoming if row["date"] == target]
+        candidates = _calendar_order([row for row in upcoming if row["date"] == target])
         missing = []
         note = "沿用日历中最近的一次既有计划日期。"
     else:
@@ -444,30 +632,67 @@ def preview(state, selected, preferences=None):
     if parts:
         candidates, method = _session_candidates(state, target, candidates, parts, config, context["goal"], manual_fatigue)
     elif not upcoming:
-        draft = training_planner.recommend(state, target, manual_fatigue=manual_fatigue)["draft"]
+        draft = training_planner.recommend(_planner_state(state), target, manual_fatigue=manual_fatigue)["draft"]
         method = draft["method"]
         existing = {(row["date"], row["exerciseId"]) for row in state["workouts"]}
         candidates = [row for row in draft["workouts"] if (row["date"], row["exerciseId"]) not in existing]
         if candidates:
             target = min(row["date"] for row in candidates)
         missing = draft["missing"]
-    options = [_option(row, _latest_actual(active, row["exerciseId"]), recovery, seasoned, manual_fatigue)
-               for row in candidates if row["date"] == target]
+    database_revision = None
+    calendar = None
+    if db is not None:
+        calendar, calendar_revision = _calendar(db, uid, target)
+        bench = bench_feedback.state(db, uid, state["workouts"], state["today"])
+        database_revision = [calendar_revision, workout_sets.revision(db, uid, state["workouts"]), bench["revision"]]
+        cue = bench["cue"]
+        if cue and cue["date"] < target and cue["target"] in (None, target):
+            context["benchCue"] = cue
+    configured = profile.get("sessionMinutes")
+    limits = [value for value in (preferences["minutes"] or configured,
+              calendar["minutes"] if calendar and calendar["explicitDuration"] else None) if value]
+    limit = min(limits, default=None)
+    equipment = profile.get("equipment", "").strip()
+    available = planning.available_equipment(equipment, state["exercises"])
+    context.update(nutrition=_nutrition(state), schedule=calendar,
+                   constraints=dict(equipment=sorted(available) if equipment else [], minutes=limit,
+                                    profileMinutes=configured),
+                   todayWorkingSets=sum(w["completedSets"] for w in active if w["date"] == state["today"]))
+    by_move = {}
+    for row in _calendar_order([r for r in state["workouts"] if r.get("id") and r["date"] == state["today"]
+                                and not r.get("failed") and r.get("phase", "work") == "work"]):
+        key = (row["exerciseId"], bool(row.get("perSide")))
+        progress = by_move.setdefault(key, dict(name=row["name"], perSide=key[1], completedSets=0))
+        progress["completedSets"] += row["completedSets"]
+    context["todayProgress"] = list(by_move.values())
+    catalog = {exercise["id"]: exercise for exercise in state["exercises"]}
+    references = training_planner.lift_references(state, state["today"], active)
+    options = []
+    for row in candidates:
+        if row["date"] != target:
+            continue
+        exercise = catalog[row["exerciseId"]]
+        row = _verified_load(row, exercise, active, references.get(row["exerciseId"]))
+        item = _option(row, _latest_actual(active, row), recovery, seasoned, manual_fatigue)
+        item["equipment"] = exercise["equipment"]
+        item["equipmentAvailable"] = exercise["equipment"] in available if equipment else None
+        options.append(item)
     if parts:
         regions = _exercise_parts(state)
         options.sort(key=lambda option: min(parts.index(part) for part in regions[option["exerciseId"]] if part in parts))
-    started = {row["id"]: row for row in pending_today if row["completedSets"]}
     for item in options:
-        prior = started.get(item["recordId"])
-        if prior:
-            item.update(proposal={**item["planned"], "sets": prior["sets"] - prior["completedSets"]},
-                        reasons=["仅列出剩余组，已完成的记录保持不变。"], canApply=False)
+        if item["completedSets"]:
+            item.update(proposal=_remaining(item), reasons=[], canApply=False)
     _estimate_grouped_sets(options)
-    options = _time_limit(options, preferences["minutes"])
+    available_rows = options
+    options = _time_limit(available_rows, limit)
+    retained = {item["key"] for item in options}
+    deferred = [dict(key=item["key"], recordId=item["recordId"], name=item["name"], sets=item["remainingSets"])
+                for item in available_rows if item["key"] not in retained]
     regions = _exercise_parts(state)
-    for item in options:
-        if item["recordId"] in started:
-            item["canApply"] = False
+    for order, item in enumerate(options, 1):
+        item["order"] = order
+        item["editableFields"] = _editable(item)
         item["parts"] = [training_planner.BODY_PARTS[k] for k in regions[item["exerciseId"]]]
         item["restSeconds"] = _rest_seconds(item["proposal"])
     if method and method["active"] in ("interval","block") and not any(
@@ -488,6 +713,13 @@ def preview(state, selected, preferences=None):
     if method and upcoming:
         method = {**method, "reason":"保留日历计划，仅对新增动作应用方法。"+method["reason"]}
     for option in options:
+        option["changedFields"] = list(_changes(option, option["proposal"]))
+        option["canApply"] = bool(option["changedFields"])
+        if not option["canApply"]:
+            option["reasons"] = []
+        option["cue"] = _execution_hint(option)
+        if context.get("benchCue") and bench_feedback.eligible({**option["proposal"], "exerciseId": option["exerciseId"]}):
+            option["benchCue"] = context["benchCue"]
         if option.get("setGroup") is None:
             option["estimatedMinutes"] = _estimated_minutes(option["proposal"])
     session_reasons = []
@@ -497,48 +729,241 @@ def preview(state, selected, preferences=None):
         skipped = [training_planner.BODY_PARTS[part] for part in parts if part not in covered]
         if skipped:
             session_reasons.append(f"按器材和时长暂未排入{'、'.join(skipped)}。")
-    if manual_fatigue:
+    if manual_fatigue and any(item["canApply"] for item in options):
         session_reasons.append("本次疲劳较高，组数、重量或计时按较低档安排。")
-    if preferences["minutes"] is not None:
+    if limit is not None:
         session_reasons.append("总时长按动作、组间休息和换项估算。")
         if not options and candidates:
             session_reasons.append("可用时长不足以安排当前动作。")
+    if deferred:
+        session_reasons.append("未排入的动作暂缓，日历原计划保留。")
+    if calendar and calendar["conflict"]:
+        session_reasons.append("训练时间与日程冲突，请先在日程中核对可用时段。")
+    if calendar and calendar["status"] in ("skipped", "done"):
+        session_reasons.append("该日程已跳过或已勾选完成，练前请核对日程状态。")
+    if any(item["equipmentAvailable"] is False for item in options):
+        session_reasons.append("部分计划器械未列入档案，请先确认现场能否使用。")
+    gaps = []
+    for ok, label in ((context["goal"], "训练目标"), (equipment, "器械"), (limit, "可用时长"),
+                      (recovery["avgSleepHours"] is not None, "近期睡眠"),
+                      (preferences["fatigue"] or recovery["latestBodyFatigue"] or recovery["avgWorkoutFatigue"], "疲劳"),
+                      (context["nutrition"]["mealCount"], "今日饮食")):
+        if not ok:
+            gaps.append(label)
+    context["missing"] = gaps
     result = {"mode": state["mode"], "date": target, "items": options,
+              "deferred": deferred,
               "methodReference": reference, "canStart": bool(pending_today and target == state["today"]),
               "inProgress": any(w["completedSets"] for w in state["workouts"] if w["date"] == state["today"]), "readiness": recovery,
               "scheduleNote": note, "missing": missing, "context": context, "preferences": preferences, "method":method,
               "partOptions": PART_OPTIONS, "sessionReasons": session_reasons,
               "estimatedMinutes": sum(option["estimatedMinutes"] for option in options) if options else None}
-    return {**result, "token": _digest(result)}
+    # A new completed set, changed constraints or meal revision must invalidate
+    # an old draft even when the rounded number displayed is unchanged.
+    meals = [(row.get("id"), row.get("revision")) for row in state.get("meals", [])
+             if row["date"] == state["today"]]
+    source = [selected, state["today"], config, profile.get("trainingDays"), meals, database_revision]
+    return {**result, "token": _digest([result, source])}
 
 
-def apply(db, uid, store, selected, data):
-    """Apply only an explicitly selected, still-current server proposal in the caller's write transaction."""
-    if data.get("confirm") is not True:
-        raise ValueError("请明确确认要采纳的训练安排。")
+@contextmanager
+def _atomic(db):
+    # A failed write inside an already-open transaction must not leave half a
+    # session behind, even if a caller catches the validation error.
+    db.execute("SAVEPOINT next_training_change")
+    try:
+        yield
+    except Exception:
+        db.execute("ROLLBACK TO next_training_change")
+        raise
+    finally:
+        db.execute("RELEASE next_training_change")
+
+
+def _edited(item, changes):
+    from .store import TRAIN_NUMS
+
+    if not isinstance(changes, dict) or changes.keys() - set(item["editableFields"]):
+        raise ValueError("只能修改尚未执行的训练字段。")
+    proposal = dict(item["proposal"])
+    for field, value in changes.items():
+        if type(value) not in (int, float):
+            raise ValueError("调整训练量时请填写数字。")
+        bounds = TRAIN_NUMS.get(field, ("每组计时", .01, 86400))
+        proposal[field] = number(value, *bounds)
+    if "weight" in changes and proposal.get("weightUnknown"):
+        proposal["weightUnknown"] = False
+    if item["completedSets"] and proposal["sets"] > item["remainingSets"]:
+        raise ValueError("已开始的动作只能在剩余组数内调整。")
+    if "durationSeconds" in changes and "minutes" in proposal:
+        proposal["minutes"] = round(proposal["durationSeconds"] / 60, 2)
+    return proposal
+
+
+def _review_selection(draft, choices, edits, *, estimate=False):
+    changes = []
+    estimated = []
+    for item in draft["items"]:
+        if item["key"] not in choices:
+            if item["planned"]:
+                # Keeping the calendar entry means keeping its actual remaining
+                # dose, even if the unused suggestion would have been shorter.
+                kept = _remaining(item)
+                estimated.append({**item, "proposal": kept, "estimatedMinutes": _estimated_minutes(kept)})
+            continue
+        proposal = _edited(item, edits.get(item["key"], {}))
+        delta = _changes(item, proposal)
+        if not delta:
+            raise ValueError("这项安排没有变化，可直接沿用原计划。")
+        if item["completedSets"]:
+            # This is one legacy row containing both planned and performed
+            # sets. Never overwrite executed reps, load or completion status.
+            delta = {"sets": item["completedSets"] + proposal["sets"]}
+        before = None
+        if item["planned"]:
+            before = {}
+            for key in delta:
+                value = item["planned"].get(key)
+                # A browser serializes 40.0 as 40. Canonicalize before signing
+                # so a real JSON round trip does not invalidate the receipt.
+                before[key] = int(value) if isinstance(value, float) and value.is_integer() else value
+        changes.append((item, delta, before))
+        estimated.append({**item, "proposal": proposal, "estimatedMinutes": _estimated_minutes(proposal)})
+    if len(changes) != len(choices):
+        raise workout_sets.StaleWorkout("训练计划或恢复记录已更新，请重新查看下一练后确认。")
+    _estimate_grouped_sets(estimated)
+    limit = draft["context"]["constraints"]["minutes"]
+    minutes = sum(row["estimatedMinutes"] for row in estimated)
+    if estimate:
+        return dict(minutes=minutes, limit=limit, over=bool(limit and minutes > limit),
+                    sets=sum(r["proposal"]["sets"] for r in estimated),
+                    changes=len(changes), retained=len(estimated)-len(changes))
+    if limit and minutes > limit:
+        raise ValueError("调整后的训练超出可用时长，请减少组数或重新设置时间。")
+    return changes
+
+
+def _sync_pending(db, uid, day):
+    return diary_guard.changing(db, uid) or db.execute("""SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?
+        UNION ALL SELECT 1 FROM diary_decision WHERE user_id=? AND day=? AND state='queued'""",
+                      (uid, day, uid, day)).fetchone()
+
+
+def _grant_revision(db, uid):
+    # This digest is folded into the local receipt only. No account identifier,
+    # grant, personal notes or media are ever returned with a reversal.
+    return _digest([uid, diary_guard.stamp(db, uid)])
+
+
+def _selection(data):
+    if not isinstance(data, dict):
+        raise ValueError("请选择训练动作。")
     choices, token = data.get("items"), data.get("token")
-    if not isinstance(choices, list) or not 1 <= len(choices) <= 50 or any(not isinstance(item, str) for item in choices):
+    if (not isinstance(choices, list) or not 1 <= len(choices) <= 100
+            or any(not isinstance(item, str) or not re.fullmatch(r"[pe][0-9]{1,19}", item) for item in choices)):
         raise ValueError("请选择本次要采纳的动作。")
-    if len(set(choices)) != len(choices) or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
+    edits = data.get("edits", {})
+    if (len(set(choices)) != len(choices) or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token)
+            or not isinstance(edits, dict) or edits.keys() - set(choices)):
         raise ValueError("草案格式无效，请重新打开下一练。")
-    key = _request_key("下一练", data)
+    return choices, token, edits
+
+
+def review(db, uid, store, selected, data):
+    """Recompute only. Do not allocate a receipt or reserve a calendar slot."""
+    choices, token, edits = _selection(data)
+    if set(data) - {"token", "items", "preferences", "edits"}:
+        raise ValueError("请重新核对训练安排。")
+    draft = preview_for_db(db, uid, store, selected, data.get("preferences"))
+    if draft["token"] != token:
+        raise workout_sets.StaleWorkout("训练计划或恢复记录已更新，请重新查看下一练后确认。")
+    return _review_selection(draft, set(choices), edits, estimate=True)
+
+
+def apply(db, uid, store, selected, data, *, require_context=False):
+    """Only a verified server draft may change a plan in the caller's write transaction."""
+    if (not isinstance(data, dict) or data.get("confirm") is not True
+            or data.keys() - {"confirm", "token", "requestId", "items", "preferences", "edits"}):
+        raise ValueError("请明确确认要采纳的训练安排。")
+    choices, token, edits = _selection(data)
+    request = _digest([uid, _request_key("下一练", data)])
+    key = f"下一练/{request}"
     preferences = _preferences(data.get("preferences"))
-    selected_plan = {"date": selected, "items": sorted(choices), "token": token}
-    if any(preferences.values()):
-        selected_plan["preferences"] = preferences
-    signature = _digest(selected_plan)
-    existing = _previous_result(db, uid, key, signature)
+    signature = _digest([selected, sorted(choices), token, preferences, edits, _grant_revision(db, uid)])
+    try:
+        existing = _previous_result(db, uid, key, signature)
+    except ValueError as exc:
+        raise workout_sets.StaleWorkout("授权或确认内容已变化，请核对最新日历。") from exc
     if existing is not None:
+        current = db.execute("SELECT workout_id FROM next_training_undo WHERE user_id=? AND request_hash=? "
+                             "AND status='pending' AND expires>=?", (uid, request, int(time())))
+        if {row[0] for row in current} != set(existing["ids"]):
+            raise workout_sets.StaleWorkout("此前的安排已撤回或更新，请先核对训练日历。")
         return existing
-    draft = preview(store.state(db, uid, selected), selected, preferences)
-    eligible = {row["key"]: row for row in draft["items"] if row["canApply"]}
-    if draft["token"] != token or not set(choices) <= eligible.keys():
-        raise ValueError("训练计划或恢复记录已更新，请重新查看下一练后确认。")
-    ids = []
-    for choice in choices:
-        row = eligible[choice]
-        record = row.get("recordId")
-        data = {**row["proposal"], "date": draft["date"], "exerciseId": row["exerciseId"], "completedSets": 0}
-        saved = store.write(db, uid, "workouts", "PUT" if record is not None else "POST", record, data)
-        ids.append(saved["id"])
-    return _record_result(db, uid, key, signature, ids)
+    draft = preview_for_db(db, uid, store, selected, preferences)
+    if draft["token"] != token and not require_context:
+        # Offline callers may supply a draft built from the in-memory state.
+        # The HTTP route always requires database context and calendar version.
+        draft = preview(store.state(db, uid, selected), selected, preferences)
+    if draft["token"] != token:
+        raise workout_sets.StaleWorkout("训练计划或恢复记录已更新，请重新查看下一练后确认。")
+    if _sync_pending(db, uid, draft["date"]):
+        raise workout_sets.StaleWorkout("当天日记正在同步或待核对，请完成后再采纳。")
+    changes = _review_selection(draft, set(choices), edits)
+    at = int(time())
+    undo_token = {"request": request, "date": draft["date"], "at": at, "rows": []}
+    with _atomic(db):
+        ids = []
+        for item, delta, before in changes:
+            record = item["recordId"]
+            if record is None:
+                delta.update(date=draft["date"], exerciseId=item["exerciseId"], completedSets=0)
+            saved = store.write(db, uid, "workouts", "PUT" if record is not None else "POST", record, delta)
+            ids.append(saved["id"])
+            undo_token["rows"].append({"id": saved["id"], "before": before})
+        receipt = _digest([_grant_revision(db, uid), undo_token])
+        db.execute("DELETE FROM next_training_undo WHERE user_id=? AND expires<?", (uid, at))
+        db.executemany("INSERT INTO next_training_undo VALUES (?,?,?,?,?,'pending')",
+                       [(uid, request, rid, receipt, at + UNDO_SECONDS) for rid in ids])
+        return {**_record_result(db, uid, key, signature, ids), "undoToken": undo_token}
+
+
+def undo(db, uid, store, data):
+    """Revert only unchanged, unexecuted work, never a user's subsequent edits."""
+    if not isinstance(data, dict) or set(data) != {"confirm", "undoToken"} or data.get("confirm") is not True:
+        raise ValueError("请明确确认要撤回的训练安排。")
+    token = data["undoToken"]
+    if (not isinstance(token, dict) or not isinstance(token.get("request"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", token["request"])):
+        raise ValueError("无法核对撤回信息，请重新查看训练日历。")
+    request = token["request"]
+    rows = db.execute("SELECT workout_id,receipt,expires,status FROM next_training_undo "
+                      "WHERE user_id=? AND request_hash=?", (uid, request)).fetchall()
+    if not rows or _digest([_grant_revision(db, uid), token]) != rows[0]["receipt"]:
+        raise ValueError("无法核对撤回信息，请重新查看训练日历。")
+    if not token["at"] <= int(time()) <= rows[0]["expires"]:
+        raise workout_sets.StaleWorkout("已超过十五分钟，请到训练日历手动核对。")
+    statuses = {row["workout_id"]: row["status"] for row in rows}
+    if len(statuses) != len(token["rows"]):
+        raise workout_sets.StaleWorkout("撤回信息不完整，请重新查看训练日历。")
+    if not {"pending", "changed"}.intersection(statuses.values()):
+        restored = sum(status == "restored" for status in statuses.values())
+        return dict(ok=True, restored=restored, skipped=len(rows)-restored, repeated=True)
+    if _sync_pending(db, uid, token["date"]):
+        raise workout_sets.StaleWorkout("当天日记正在同步或待核对，请完成后再撤回。")
+    restored = 0
+    with _atomic(db):
+        for row in token["rows"]:
+            ident = row["id"]
+            if statuses.get(ident) != "pending":
+                continue
+            if row["before"] is None:
+                store.write(db, uid, "workouts", "DELETE", ident, {})
+            else:
+                store.write(db, uid, "workouts", "PUT", ident, row["before"])
+            db.execute("UPDATE next_training_undo SET status='restored' "
+                       "WHERE user_id=? AND request_hash=? AND workout_id=?", (uid, request, ident))
+            restored += 1
+        db.execute("UPDATE next_training_undo SET status='skipped' "
+                   "WHERE user_id=? AND request_hash=? AND status='changed'", (uid, request))
+    return dict(ok=True, restored=restored, skipped=len(rows)-restored, repeated=False)

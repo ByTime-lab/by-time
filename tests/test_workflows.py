@@ -85,7 +85,7 @@ class LocalApp(unittest.TestCase):
     def test_goals_and_profile_survive_restart(self):
         profile = {'name':'回归测试','age':32,'sex':'男','height':176,'weight':79,
                    'targetWeight':75,'goals':['提升力量','减脂'],'energyTarget':2300}
-        self.call('PUT', '/api/profile', profile)
+        self.call('PUT', '/api/profile', dict(profile,profileRevision=self.call('GET','/api/state')['profileRevision']))
         self.stop()
         self.start()
         saved = self.call('GET', '/api/state')['profile']
@@ -152,7 +152,10 @@ class LocalApp(unittest.TestCase):
         self.call('POST','/api/meals',{'date':d,'name':'周报校验',
                   'items':[{'foodId':rice['id'],'grams':100}]})
         report=self.call('GET','/api/weekly',date=d)
-        self.assertEqual((report['foodDays'],report['averageKcal']), (1,116))
+        self.assertEqual((report['foodDays'],report['validDays'],report['averageKcal']), (1,0,None))
+        self.call('PUT','/api/nutrition-day',{'date':d,'completed':True})
+        report=self.call('GET','/api/weekly',date=d)
+        self.assertEqual((report['foodDays'],report['validDays'],report['averageKcal']), (1,1,116))
         self.assertEqual(report['start'],'2025-08-04')
         exported=self.call('GET','/api/export')
         self.assertEqual(exported['mode'],'personal')

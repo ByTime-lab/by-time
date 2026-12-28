@@ -1,5 +1,6 @@
 """Opt-in Windows journal sync. All WebView calls stay on the main STA."""
 from concurrent.futures import Future, TimeoutError
+from datetime import datetime, timezone
 from contextlib import closing
 import json
 from threading import Thread
@@ -23,6 +24,7 @@ ERRORS = {
     "unavailable":"暂时无法连接私有日记，将自动重试。",
     "cancel":"已取消连接。",
     "manual":"请先处理手动同步的待确认批次。",
+    "renew":"站点需要重新授权，旧范围已暂停。",
     "browser":"等待浏览器连接，改动已留在本机。",
     "expired":"登录链接已过期，请重新生成。",
 }
@@ -251,6 +253,7 @@ class DesktopDiary:
         self.closed=self.personal=self.busy=False
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
         self.last_visible=0
+        self.checked_epoch=None
         self.report={}
         self.error=""
         self.choices={}
@@ -286,8 +289,11 @@ class DesktopDiary:
             db.execute("PRAGMA busy_timeout=75")
             self.grant=auto.grant(db)
             self.browser_binding=auto.browser_binding(db,self.grant)
+            self.policy=auto.pending_policy(db)
+            self.flags=auto.features(db)
             self.pending_changes=bool(self.grant and db.execute(
-                "SELECT 1 FROM diary_dirty WHERE user_id=2 LIMIT 1").fetchone())
+                "SELECT 1 FROM diary_dirty WHERE user_id=2 UNION ALL "
+                "SELECT 1 FROM diary_decision WHERE user_id=2 AND state='queued' LIMIT 1").fetchone())
             row=db.execute("SELECT checked,generation FROM diary_auto WHERE user_id=2").fetchone()
             self.seen=row["generation"] if row else 0
             self.checked=row["checked"] if row else None
@@ -358,13 +364,31 @@ class DesktopDiary:
             self.host.Invoke(Action(invoke))
         return result[0] if result else None
 
+    def connection_check(self, code):
+        """Evidence for this window only. Never test a remote connection on open."""
+        link=self.link
+        live=bool(link and link.ready and (not isinstance(link,BrowserTab) or
+                  monotonic()-link.last_seen<=50))
+        try:
+            age=(datetime.now(timezone.utc)-datetime.fromisoformat(self.checked)).total_seconds()
+            recent=0<=age<=POLL*2
+        except (ValueError, TypeError, OverflowError):
+            recent=False
+        verified=bool(self.grant and self.personal and live and code=="on" and recent and
+                      self.checked_epoch==self.epoch and
+                      self.report.get("checked")==self.checked and not self.report.get("again") and
+                      not any(self.report.get(k) for k in ("invalid","conflicts","holds","legacy","checkMeals")))
+        return dict(connected=live and code=="on",verified=verified,
+                    steps=bool(self.grant and "training" in self.grant["scopes"] and self.flags.get("trainingSteps")),
+                    clock=bool(self.grant and "schedule" in self.grant["scopes"] and self.flags.get("trainingClock")))
+
     def snapshot(self,detail=False):
+        if not self.personal:
+            return dict(code="paused",enabled=False)
         enabled=bool(self.grant)
         tab=self.link if isinstance(self.link,BrowserTab) else None
         pairing=bool(tab and tab.pairing)
-        if not self.personal:
-            code="paused"
-        elif pairing:
+        if pairing:
             code="browserGrant"
         elif self.proposal:
             code="grant"
@@ -376,7 +400,7 @@ class DesktopDiary:
             code="browser"
         elif self.busy or self.link and not self.link.ready:
             code="syncing"
-        elif self.pending_changes or self.choices:
+        elif self.policy or self.pending_changes or self.choices:
             code="queued"
         else:
             code="on"
@@ -386,9 +410,12 @@ class DesktopDiary:
             changes={k:len(v) for k,v in changes.items()}
         info=dict(enabled=enabled,code=code,status=ERRORS.get(code,""),checked=self.checked,
                   browser=bool(tab or self.browser_binding),canBrowser=self.relay is not None,
-                  generation=self.seen,count=len(conflicts),incoming=self.report.get("incoming",0),
+                  generation=self.seen,updating=bool(self.policy),count=len(conflicts),incoming=self.report.get("incoming",0),
                   outgoing=self.report.get("outgoing",0),**changes)
+        state=self.connection_check(code)
+        info["verified"]=state["verified"]
         if detail:
+            info["connectionCheck"]=state
             fields=self.proposal or self.grant or {}
             if pairing:
                 info.update(claimed=tab.awaiting,seconds=max(0,int(tab.until-monotonic())))
@@ -396,12 +423,14 @@ class DesktopDiary:
                         account=(fields.get("account") or (tab and tab.last_identity) or
                                  (self.bound["account"] if self.bound else ""))[:8].upper(),
                         device=fields.get("device","")[:8].upper(),scopes=fields.get("scopes",[]),
-                        first=fields.get("first"),conflicts=conflicts)
+                        first=fields.get("first"),policy=self.policy,conflicts=conflicts,
+                        editableRange=bool(self.flags.get("editableRange")),
+                        renewing=bool(self.proposal and self.grant),canConfirm=bool(self.flags.get("review")))
         return info
 
     def command(self,action,data):
         target=data.get("target","embedded")
-        if action in ("login","enable") and target not in ("copy","browser","embedded"):
+        if action in ("login","enable","renew") and target not in ("copy","browser","embedded"):
             raise ValueError("请选择登录方式。")
         if action=="mode":
             selected=data.get("mode")=="personal"
@@ -447,6 +476,39 @@ class DesktopDiary:
             self.proposal=proposal
             self.report={}
             return self.start_login(proposal["origin"],target)
+        elif action=="renew":
+            # Older servers only accept changes via an explicit new grant. Keep
+            # the original intact until the same owner approves the replacement.
+            if not self.grant or self.proposal or isinstance(self.link,BrowserTab) and self.link.pairing:
+                raise ValueError("请先完成当前连接。")
+            with closing(self.store.connect()) as db:
+                if auto.pending_policy(db) and self.error=="renew":
+                    updated=auto.pending_policy(db)
+                    if (data.get("confirm") is not True or data.get("device")!=self.grant["device"][:8].upper()
+                            or data.get("previous")!=auto.scope_of(self.grant) or
+                            data.get("first")!=updated["first"] or data.get("scopes")!=updated["scopes"]):
+                        raise ValueError("请重新核对授权范围。")
+                else:
+                    updated=auto.changed_policy(db,self.grant,data)
+                if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=2").fetchone():
+                    raise ValueError("请先处理上次同步的回执。")
+                if db.execute("SELECT 1 FROM diary_decision WHERE user_id=2 AND state='queued'").fetchone():
+                    raise ValueError("请先核对等待同步的分析。")
+            self.terminate()
+            self.proposal={**auto.new_grant(self.grant["origin"],**updated),"account":self.grant["account"],
+                           "replaces":self.grant}
+            return self.start_login(self.grant["origin"],target)
+        elif action=="policy":
+            if not self.grant or self.proposal or isinstance(self.link,BrowserTab) and self.link.pairing:
+                raise ValueError("请先完成当前连接。")
+            with auto.transaction(self.store) as db:
+                auto.queue_policy(db,self.grant,data)
+            self.reload_grant()
+            self.report={}
+            self.choices={}
+            self.next=0
+            if self.error not in ("login","account","scope"):
+                self.error=""
         elif action=="disable" and data.get("confirm") is True:
             previous=self.grant
             link=self.link
@@ -582,6 +644,12 @@ class DesktopDiary:
         if not self.proposal or not self.personal:
             raise auto.LinkError("cancel")
         with auto.transaction(self.store) as db:
+            if self.proposal.get("replaces"):
+                auto.require_current(db,self.proposal["replaces"])
+                if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=2 UNION ALL "
+                              "SELECT 1 FROM diary_decision WHERE user_id=2 AND state='queued'").fetchone():
+                    raise auto.LinkError("manual")
+                auto.disable(db)
             config=auto.bind(db,self.proposal,result)
             if isinstance(self.link,BrowserTab):
                 auto.bind_browser(db,config,self.link.binding)
@@ -630,11 +698,12 @@ class DesktopDiary:
                     revision=db.execute("SELECT revision FROM diary_auto WHERE user_id=2").fetchone()[0]
                     if not self.busy and revision!=self.revision:
                         self.revision=revision
-                        dirty=db.execute("SELECT 1 FROM diary_dirty WHERE user_id=2 LIMIT 1").fetchone()
+                        dirty=db.execute("SELECT 1 FROM diary_dirty WHERE user_id=2 UNION ALL "
+                                         "SELECT 1 FROM diary_decision WHERE user_id=2 AND state='queued' LIMIT 1").fetchone()
                         self.pending_changes=bool(dirty)
                         if dirty and not self.error and now<self.next:
                             self.next=now+SETTLE
-            if self.editing or self.busy or self.error in ("login","account","scope","cancel") or now<self.next:
+            if self.editing or self.busy or self.error in ("login","account","scope","cancel","renew") or now<self.next:
                 return
             if not self.local():
                 return
@@ -652,6 +721,7 @@ class DesktopDiary:
         epoch=self.epoch
         link=self.link
         config=self.grant
+        policy=self.policy
         choices,self.choices=self.choices,{}
         self.busy=True
         self.rerun=False
@@ -664,7 +734,7 @@ class DesktopDiary:
                 try:
                     if not active() or not self.local():
                         raise auto.LinkError("cancel")
-                    if self.editing:
+                    if self.editing or self.policy!=policy:
                         raise auto.LinkError("editing")
                     with closing(self.store.connect()) as db:
                         db.execute("PRAGMA busy_timeout=75")
@@ -676,7 +746,7 @@ class DesktopDiary:
             self.dispatch(send)
             try:
                 response=pending.result(timeout=38)
-                if self.editing:
+                if self.editing or self.policy!=policy:
                     # Keep the outbox. An editor opened mid-flight must see its
                     # original version until it closes or commits its own change.
                     raise auto.LinkError("editing")
@@ -690,7 +760,8 @@ class DesktopDiary:
             if code:
                 if code=="editing":
                     self.busy=False
-                    self.choices={**choices,**self.choices}
+                    if not self.policy:
+                        self.choices={**choices,**self.choices}
                     self.next=0
                     return
                 self.fail(code)
@@ -699,6 +770,7 @@ class DesktopDiary:
                 return
             self.busy=False
             self.report=report
+            self.checked_epoch=epoch
             self.error=""
             self.attempt=0
             self.next=monotonic()+(SETTLE if self.rerun or report["again"] else POLL)
@@ -709,7 +781,10 @@ class DesktopDiary:
 
         def perform():
             try:
-                report=auto.Cycle(self.store,config,transfer,choices=choices,active=active).run()
+                if policy:
+                    report=auto.apply_policy(self.store,config,policy,transfer,active)
+                else:
+                    report=auto.Cycle(self.store,config,transfer,choices=choices,active=active).run()
                 self.dispatch(lambda:finish(report))
             except auto.LinkError as e:
                 self.dispatch(lambda reason=str(e):finish({},reason))

@@ -166,6 +166,14 @@ class BrowserTab:
             if self.packet["request"]["action"] != "forget":
                 with closing(self.owner.store.connect()) as db:
                     auto.require_current(db, self.owner.grant)
+                    if (auto.pending_policy(db) and self.packet["request"]["action"]!="index"
+                            and self.packet["request"].get("args",{}).get("operation")!="policy"):
+                        future=self.pending[1]
+                        self.packet=self.pending=None
+                        self.wake.clear()
+                        if future and not future.done():
+                            future.set_exception(auto.LinkError("editing"))
+                        return {"code":"idle"}
                     if auto.browser_binding(db, self.owner.grant) != self.binding:
                         raise auto.LinkError("browser")
             return {"code":"request", "desktop":self.binding[1], **self.packet}
@@ -210,12 +218,26 @@ class BrowserTab:
             config = self.owner.proposal or self.owner.grant
             if kind in ("claim", "resume"):
                 auto.validate_access({**config,"account":self.last_identity}, msg.get("identity"), identity=True)
-                return {"code":"propose", "desktop":self.binding[1], "existing":bool(self.owner.grant),
-                        "device":config["device"], "first":config["first"], "scopes":config["scopes"]}
+                return {"code":"propose", "desktop":self.binding[1], "existing":bool(self.owner.grant and not self.owner.proposal),
+                        "device":config["device"], "first":config["first"], "scopes":config["scopes"],
+                        **({"pendingPolicy":self.owner.policy} if getattr(self.owner,"policy",None) and not self.owner.proposal else {})}
             if kind != "approve":
                 return {"code":"denied"}
             approved = msg.get("result")
-            auto.validate_access({**config, "account":self.last_identity}, approved)
+            expected={**config, "account":self.last_identity}
+            try:
+                auto.validate_access(expected, approved)
+            except auto.LinkError as error:
+                # A dropped reply can leave this tab one range ahead. Accept
+                # only the exact pending request, then probe before any rows.
+                if str(error)!="scope" or self.owner.proposal or not self.owner.policy:
+                    raise
+                with closing(self.owner.store.connect()) as db:
+                    auto.require_current(db,config)
+                    pending=auto.pending_policy(db)
+                    if not pending or pending!=self.owner.policy:
+                        raise
+                    auto.validate_access({**expected,**pending},approved)
             self.ready = True
             if self.owner.proposal:
                 self.owner.proposal["account"] = self.last_identity

@@ -372,6 +372,21 @@
   border-radius: 50%;
   background: var(--dim);
 }
+.bt-chart-bar.is-unknown {
+  height: 8px;
+  width: min(100%,8px);
+  justify-self: center;
+  border: 2px solid #edb876;
+  border-radius: 50%;
+  background: transparent;
+}
+.bt-review-stats .bt-partial,.bt-numbers .bt-partial,.bt-trends .bt-partial {
+  display: block;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 3px 0 0;
+  color: #edc28d;
+}
 .bt-chart-bar.is-zero {
   height: 3px;
 }

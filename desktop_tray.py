@@ -39,7 +39,7 @@ class WindowsTray:
                 try:
                     self.reminders.attach(self)
                 except Exception:
-                    logger.warning("未能启用托盘提醒。",exc_info=True)
+                    logger.warning("未能启用托盘提醒。")
         except Exception:
             self.dispose()
             raise
@@ -95,7 +95,7 @@ class WindowsTray:
             try:
                 self.companion.dispose()
             except Exception:
-                logger.warning("关闭桌宠时发生错误。", exc_info=True)
+                logger.warning("关闭桌宠时发生错误。")
         if self.icon is not None:
             self.icon.Dispose()
         self.menu.Dispose()
@@ -107,4 +107,4 @@ def attach_tray(window, companion=None, reminders=None):
 
         WindowsTray(window.native, Forms, companion, reminders).attach()
     except Exception:
-        logger.warning("未能打开步时系统托盘，窗口保持常规最小化和关闭。", exc_info=True)
+        logger.warning("未能打开步时系统托盘，窗口保持常规最小化和关闭。")

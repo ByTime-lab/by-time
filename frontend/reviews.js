@@ -17,20 +17,26 @@
       icon(training?'video':'camera')+'<span>'+(training?'卧推视频分析':'照片分析')+'</span></button>'+
       (training?'<button data-action="motion" data-rv-date="'+day+'">深蹲分析</button>':'')+
       (personal?'<button data-action="day-reviews" data-rv-date="'+day+'" data-rv-kind="'+kind+'">'+
-        '<span>'+Number(day.slice(5,7))+' 月 '+Number(day.slice(8))+' 日分析</span><b data-rv-badge></b> ›</button>':'')+'</div>';
+        icon('chat')+'<span>智能分析</span><b data-rv-badge></b> ›</button>':'')+'</div>'+
+      (personal?'<div class="ra-drafts" data-ra-drafts hidden></div>':'');
   }
   // Badge queries contain only the selected date. Reading does not authorize or contact the Site.
+  const badgeCalls=new WeakMap();
   async function badge(root){
     const b=root.querySelector('[data-rv-kind]');
     if(!b)return;
     try{
-      const day=await post('reviews',{date:b.dataset.rvDate});
-      if(!b.isConnected)return;
+      const date=b.dataset.rvDate,tag={};
+      badgeCalls.set(b,tag);
+      const day=await post('reviews',{date});
+      if(!b.isConnected||badgeCalls.get(b)!==tag||day.date!==date||b.dataset.rvDate!==date)return;
       const n=day.items.filter(r=>work(r)===(b.dataset.rvKind==='work')).length;
       b.querySelector('[data-rv-badge]').textContent=n||'';
       const training=b.dataset.rvKind==='work';
+      window.ByTimeReviewAssistant?.cards(root.querySelector('[data-ra-drafts]'),day,training);
       for(const row of root.querySelectorAll('[data-rv-row]')){
         row.querySelector('[data-rv-inline]')?.remove();
+        row.querySelector('[data-ra-cue]')?.remove();
         const ids=row.dataset.rvRow.split(',').map(Number);
         const linked=day.items.filter(v=>work(v)===training&&v.linked.some(id=>ids.includes(id)));
         const slot=row.querySelector(training?':scope > .bt-record-actions':':scope > footer');
@@ -39,6 +45,13 @@
         jump.type='button';jump.textContent='分析 '+linked.length;jump.className='rv-inline';
         Object.assign(jump.dataset,{action:'day-reviews',rvInline:ids.join(','),rvDate:day.date,rvSection:b.dataset.rvKind});
         slot.prepend(jump);
+        const detail=row.querySelector('.bt-rec-main');
+        const exercise=detail?.querySelector('strong')?.textContent.trim();
+        const cues=linked.filter(x=>x.state==='已记入'&&x.via==='编号').flatMap(x=>x.moves?.filter(w=>w.name===exercise&&w.description).map(w=>w.description)||[]);
+        if(detail&&cues.length){
+          const cue=document.createElement('small');cue.dataset.raCue='';
+          cue.textContent=[...new Set(cues)].join(' · ');detail.append(cue);
+        }
       }
     }catch{/* The button still exposes the local error on demand. */}
   }
@@ -61,7 +74,8 @@
           w.reps?w.reps+' 次'+(w.perSide?'每侧':''):'',w.seconds?w.seconds+' 秒':'',
           w.distanceM?w.distanceM+' 米':'',w.rpe?'强度 '+w.rpe+(w.rpeMax?' 至 '+w.rpeMax:'')+' 级':'',
           w.rir!=null?'余 '+w.rir+' 次':'',w.restSeconds?'休息 '+w.restSeconds+' 秒':'',w.failed?'未完成':''];
-        return '<div><b>'+esc(w.name)+'</b><span>'+details.filter(Boolean).map(esc).join(' · ')+'</span></div>';
+        return '<div><b>'+esc(w.name)+'</b><span>'+details.filter(Boolean).map(esc).join(' · ')+'</span>'+
+          (w.description?'<small data-ra-cue>'+esc(w.description)+'</small>':'')+'</div>';
       }).join('')+'</div>';
     }
     return '<div class="br-row"><strong>'+esc(r.name)+' · '+r.reps.length+' 次</strong><button data-rv-replay>选择原片回放</button></div>'+
@@ -70,57 +84,102 @@
       '<p>'+esc(r.view)+' · 片长 '+display(r.duration)+' 秒</p></details>';
   }
   function panel(data,r,i){
-    const kind=work(r)?'work':'meal', list=data.targets[kind], links=list.filter(t=>r.linked.includes(t.id));
+    const kind=work(r)?'work':'meal', links=data.targets[kind].filter(t=>r.linked.includes(t.id));
+    const list=data.targets[kind].filter(v=>r.candidates?.includes(v.id));
+    const bench=r.kind==='动作视频'&&r.name==='平板卧推';
+    const actual=bench ? data.targets.work.filter(v=>v.workingSets>0) : [];
+    const measured=actual.length>0 && actual.every(row=>row.volume!=null);
+    const timeline=bench?`<div class="br-highlight" data-rv-comparison>
+        视频中 ${r.reps.length} 次　·　当天卧推正式组 ${actual.reduce((n,w)=>n+w.workingSets,0)} 组
+        ${measured?' · '+display(actual.reduce((n,w)=>n+w.volume,0))+' 公斤':''}
+        ${r.via==='手动'?'':'<br>组序待核对，分析不增加实绩。'}</div>`:'';
+    const feedback=actual.length&&!r.unlinked?`<button type="button" data-rv-feedback>${r.suggestedSeconds?'核对下次停顿提示':'记录停顿反馈'}</button>`:'';
     const labels=links.length<=2?links.map(v=>v.label).join('、'):
       [...new Set(links.map(v=>v.name))].join('、')+' · '+links.length+' 条记录';
-    const link=links.length?(r.via==='同日匹配'?'同日匹配':'已关联')+' · '+labels:
-      (r.recordIds.length?(work(r)?'日记已记入，等待对应记录同步':'日记已记入。请在「同步日记」中核对照片估算餐食。'):'仅供复盘，未增加'+(work(r)?'训练量':'摄入'));
-    const pick=r.via!=='编号'&&list.length?'<details class="rv-picker"><summary>'+(r.via?'调整关联':'关联当天记录')+'</summary>'+
-      '<div class="br-row"><select aria-label="选择当天记录"><option value="">按日期匹配</option>'+list.map((v,j)=>
+    const link=r.unlinked?'已取消关联，可重新选择当天记录。':links.length?(r.via==='同日匹配'?'同日匹配':'已关联')+' · '+labels:
+      (r.recordIds.length?(work(r)?'日记已记入，等待对应记录同步':'已记入私有日记，尚未关联本机餐食。'):'仅供复盘，未增加'+(work(r)?'训练量':'摄入'));
+    const pick=!r.recordIds.length&&r.status!=='计划'&&list.length?'<details class="rv-picker"><summary>'+(r.via?'调整关联':'关联当天记录')+'</summary>'+
+      '<div class="br-row"><select aria-label="选择当天记录"><option value="">不关联</option>'+list.map((v,j)=>
         '<option value="'+v.id+'" '+(v.id===r.linked[0]&&r.via==='手动'?'selected':'')+'>'+ (j+1)+' · '+esc(v.label)+'</option>').join('')+
       '</select><button data-rv-link>确定</button></div></details>':'';
     return '<article data-rv-index="'+i+'"><div class="br-row"><strong>'+esc(r.kind)+'</strong><small>'+
       (r.source==='local'?'本机':'私有日记')+(r.status?' · '+esc(r.status):'')+' · '+esc(r.state)+'</small></div>'+
-      '<p>'+esc(r.summary)+'</p>'+describe(r)+(r.tip?'<p>'+esc(r.tip)+'</p>':'')+
-      '<p class="br-sub">'+esc(r.limits)+'</p><div class="rv-links"><p>'+esc(link)+'</p>'+pick+'</div>'+
+      (bench?timeline:'<p>'+esc(r.summary)+'</p>')+describe(r)+feedback+(r.tip?'<p>'+esc(r.tip)+'</p>':'')+
+      '<p class="br-sub">'+esc(r.limits)+'</p><div class="rv-links">'+
+      (r.state==='待确认'&&!links.length?'':'<p>'+esc(link)+'</p>')+pick+'</div>'+
+      window.ByTimeReviewAssistant.controls(data,r)+
       (r.source==='local'?'<button data-rv-delete>删除本机分析</button>':'')+'</article>';
   }
-  async function open(ctx,day,kind,focus){
+  async function open(ctx,day,kind,focus,preferred){
     if(ctx.mode!=='personal')return;
     const m=window.ByTimeFeatures.layer(kind==='work'?'训练分析':'餐食分析','当日复盘',
       '<div class="rv-day"><div class="br-row"><input type="date" aria-label="复盘日期" max="'+ctx.state.today+'" value="'+(day>ctx.state.today?ctx.state.today:day)+'">'+
-      '<button data-rv-load>刷新</button><button data-rv-settings>同步设置</button></div>'+
+      '<button data-rv-load>重读本机</button><button data-rv-sync hidden>立即同步</button><button data-rv-settings>同步设置</button></div>'+
       '<section aria-live="polite"></section><p class="br-sub"></p></div>');
+    m.dialog.classList.add('rv-reading','ra-dialog');
+    const helper=window.ByTimeReviewAssistant;
     const input=m.body.querySelector('input'),list=m.body.querySelector('section');
+    const prompt=helper.launcher(m,ctx,input,kind);
+    input.closest('.br-row').after(prompt);
+    const status=m.body.querySelector('.rv-day > p');
     let data, request=0;
     async function load(action='reviews',params={}){
+      if(ctx.isCurrent?.()===false||!m.dialog.isConnected)return;
+      const date=input.value;
+      if(!date||!input.checkValidity())return;
+      if(action!=='reviews'){
+        if(!data||data.date!==date)return m.error('日期已切换，请重新读取。');
+        params={...params,revision:data.revision};
+      }
       const seq=++request;
+      data=null;
       m.error('');list.textContent='正在读取本机记录…';
       try{
-        const v=await post(action,{date:input.value,...params});
-        if(!m.dialog.isConnected||seq!==request)return;
+        const v=await post(action,{date,...params});
+        if(!m.dialog.isConnected||seq!==request||ctx.isCurrent?.()===false||input.value!==date)return;
+        if(v.date!==date)throw Error('分析日期与所选日期不一致，请重新读取。');
         data=v;
+        m.body.querySelector('[data-rv-sync]').hidden=!v.auto||!window.pywebview?.api?.auto_diary;
         const ids=focus&&day===input.value?focus.split(',').map(Number):[];
-        const ordered=v.items.map((r,i)=>({r,i,priority:r.linked.some(id=>ids.includes(id))}));
-        ordered.sort((x,y)=>Number(y.priority)-Number(x.priority));
+        const ordered=v.items.map((r,i)=>({r,i,priority:r.id===preferred||r.linked.some(id=>ids.includes(id))}));
+        ordered.sort((x,y)=>Number(y.priority)-Number(x.priority)||Number(y.r.state==='待确认')-Number(x.r.state==='待确认'));
         list.innerHTML=ordered.map(({r,i})=>work(r)===(kind==='work')?panel(v,r,i):'').join('')||
           '<div class="rv-none">这一天还没有'+(kind==='work'?'训练':'餐食')+'分析。</div>';
-        m.body.querySelector('.rv-day > p').textContent=v.auto?'已开启分析同步 · 仅下载结构化结果。':
-          '在自动同步中授权「已保存分析」，或在同步日记中按日期下载。';
+        status.textContent=v.changing?'同步范围正在更新，连接后会重新读取。':v.auto?'只接收结构化结果，原片留在本机。':
+          v.first&&v.first>input.value?'日期早于同步起始日，可在同步设置中修改。':'在同步设置中勾选「分析草稿与结果」，也可手动交换日记包。';
+        if(v.decision?.state==='queued')status.textContent='已提交核对，等待私有日记回执。';
+        list.querySelectorAll('[data-rv-index]').forEach(box=>helper.bind(box,v,v.items[Number(box.dataset.rvIndex)],ctx,m,load));
         badge(document);
       }catch(e){if(seq===request){list.textContent='';m.error(e.message)}}
     }
-    input.onchange=()=>{if(input.value&&input.reportValidity())load()};
+    const refresh=()=>{if(m.dialog.open&&input.value&&input.checkValidity()&&!list.querySelector('.ra-editor'))load()};
+    window.addEventListener('bytime-diary-update',refresh);
+    m.dialog.addEventListener('close',()=>window.removeEventListener('bytime-diary-update',refresh),{once:true});
+    input.oninput=()=>{++request;data=null;list.replaceChildren();status.textContent='';helper.resetPrompt(prompt);};
+    input.onchange=()=>{if(input.value&&input.reportValidity()){helper.resetPrompt(prompt);load()}};
     m.body.onclick=e=>{
-      const b=e.target.closest('button');if(!b)return;
-      const box=b.closest('[data-rv-index]'),r=box&&data.items[Number(box.dataset.rvIndex)];
-      if(b.hasAttribute('data-rv-load'))load();
+      const b=e.target.closest('button');if(!b||!b.isConnected)return;
+      const box=b.closest('[data-rv-index]'),r=box&&data?.items[Number(box.dataset.rvIndex)];
+      if(b.hasAttribute('data-rv-load')){
+        if(list.querySelector('.ra-editor'))return m.error('请先完成核对或取消修改。');
+        load();
+      }
+      if(b.hasAttribute('data-rv-sync')){
+        if(list.querySelector('.ra-editor'))return m.error('请先完成核对或取消修改。');
+        if(data?.auto&&window.pywebview?.api?.auto_diary)window.ByTimeAutoDiary.sync().then(t=>ctx.toast(t)).catch(err=>m.error(err.message));
+      }
       if(b.hasAttribute('data-rv-settings')){
         m.finish();
         if(window.pywebview?.api?.auto_diary)window.ByTimeAutoDiary.open();
         else window.open('/diary.html','_blank','noopener,noreferrer');
       }
-      if(!r)return;
+      if(!r||box.querySelector('.ra-editor')||data.date!==input.value||ctx.isCurrent?.()===false)return;
+      if(b.hasAttribute('data-rv-feedback')){
+        const item=r.via==='手动' ? r.linked[0] : null;
+        window.ByTimeBenchFeedback.open(ctx,item,{fromDay:data.date,seconds:r.suggestedSeconds,
+          videoSource:{id:r.id,source:r.source,revision:data.revision,date:data.date,confirm:true}});
+        return;
+      }
       if(b.hasAttribute('data-rv-replay'))window.ByTimeBench.open(ctx,data.date,r);
       if(b.hasAttribute('data-rv-link'))load('review-link',{source:r.source,id:r.id,rowId:Number(box.querySelector('select').value)||null});
       if(b.hasAttribute('data-rv-delete')&&window.confirm('删除这份标点？训练记录和原片都会保留。'))load('review-delete',{source:r.source,id:r.id});

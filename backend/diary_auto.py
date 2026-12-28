@@ -9,7 +9,7 @@ import json
 import re
 from uuid import uuid4
 
-from . import diary_sync as sync, diary_records as records
+from . import diary_sync as sync, diary_records as records, daily_tasks
 from .diary_records import require
 from .diary_sync import digest, encode, EMPTY
 
@@ -23,6 +23,23 @@ CREATE TABLE IF NOT EXISTS diary_auto(
  device TEXT NOT NULL, first TEXT NOT NULL, scopes TEXT NOT NULL, checked TEXT, generation INTEGER NOT NULL DEFAULT 0,
  revision INTEGER NOT NULL DEFAULT 0
 );
+-- Capabilities belong to a live grant. A missing flag means unsupported.
+CREATE TABLE IF NOT EXISTS diary_features(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ features TEXT NOT NULL
+);
+-- Only the requested scope is queued. No cookies or browser tickets. Do
+-- not exchange journal rows until this computer has a matching receipt.
+CREATE TABLE IF NOT EXISTS diary_policy(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ first TEXT NOT NULL, scopes TEXT NOT NULL
+);
+-- One reviewed correction at a time. Deleting the device cancels it too.
+CREATE TABLE IF NOT EXISTS diary_decision(
+ user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, review_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL
+);
+UPDATE diary_decision SET payload='{}' WHERE state='stale' AND payload<>'{}';
 CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
@@ -128,6 +145,113 @@ def bind(db, proposed, approved):
     return grant(db)
 
 
+def scope_of(cfg):
+    return {k:cfg[k] for k in ("first","scopes")}
+
+
+def pending_policy(db):
+    row = db.execute("SELECT first,scopes FROM diary_policy WHERE user_id=?", (UID,)).fetchone()
+    if row:
+        return dict(first=row[0],scopes=json.loads(row[1]))
+
+
+def features(db):
+    row=db.execute("SELECT features FROM diary_features WHERE user_id=?", (UID,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def advertised(reply):
+    flags=reply.get("features")
+    if not isinstance(flags,dict):
+        return {}
+    return dict(editableRange=flags.get("editableSyncRange") is True,
+                trainingClock=flags.get("trainingClock") is True,
+                checkBatch=flags.get("checkBatch") is True,
+                trainingSteps=flags.get("trainingSteps") is True,
+                stepCorrections=flags.get("stepCorrections") is True,
+                assistant=flags.get("movementDescriptions") is True,
+                review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
+                perMeal=flags.get("reviewMealRelease")=="per-meal-device")
+
+
+def changed_policy(db, cfg, request):
+    """Pin the editor to its original grant, even on a legacy re-enrollment."""
+    require_current(db, cfg)
+    require(request.get("confirm") is True and request.get("previous")==scope_of(cfg)
+            and request.get("device")==cfg["device"][:8].upper(),
+            "同步范围已经变化，请重新打开设置核对。")
+    require(not pending_policy(db), "正在等待上次修改的回执，请连接私有日记。")
+    first,scopes = request.get("first"),request.get("scopes")
+    validate_policy(cfg["origin"], first, scopes)
+    scopes = sorted(scopes)
+    require((first,scopes)!=(cfg["first"],cfg["scopes"]), "请先修改起始日期或同步内容。")
+    return dict(first=first,scopes=scopes)
+
+
+def queue_policy(db, cfg, request):
+    pending=changed_policy(db,cfg,request)
+    require(features(db).get("editableRange"), "当前站点需要重新授权，请在登录页核对新范围。")
+    db.execute("INSERT INTO diary_policy VALUES(?,?,?)", (UID,pending["first"],encode(pending["scopes"])))
+
+
+def apply_policy(store, cfg, pending, transfer, active=lambda:True):
+    """Only change local filters on an exact acknowledgement from the same device."""
+    validate_policy(cfg["origin"], pending["first"], pending["scopes"])
+    target = {**cfg,**pending}
+    if not active():
+        raise LinkError("cancel")
+    with closing(store.connect()) as db:
+        require_current(db,cfg)
+        if pending_policy(db)!=pending:
+            raise LinkError("editing")
+    # Probe before sending even a changed scope. A lost receipt may mean
+    # that this device already has the new range on the other side.
+    probe=transfer(dict(action="index",device=cfg["device"],account=cfg["account"]))
+    validate_access(cfg,probe,identity=True)
+    if not all(probe.get(k)==target[k] for k in ("device","first","scopes")):
+        validate_access(cfg,probe)
+        if not advertised(probe).get("editableRange"):
+            # Do not resume with the old, possibly broader permissions.
+            with transaction(store) as db:
+                require_current(db,cfg)
+                if active() and pending_policy(db)==pending:
+                    db.execute("DELETE FROM diary_features WHERE user_id=?",(UID,))
+            raise LinkError("renew")
+        with closing(store.connect()) as db:
+            require_current(db,cfg)
+            if not active() or pending_policy(db)!=pending:
+                raise LinkError("editing")
+        reply = transfer(dict(action="upload",device=cfg["device"],account=cfg["account"],
+                              args=dict(operation="policy",confirm=True,previous=scope_of(cfg),**pending)))
+        validate_access(target,reply)
+        if reply.get("operation")!="policy":
+            raise LinkError("invalid")
+    with transaction(store) as db:
+        require_current(db,cfg)
+        if not active() or pending_policy(db)!=pending:
+            raise LinkError("editing")
+        first = target["first"]
+        changed = target["scopes"]!=cfg["scopes"]
+        # Invalidate only automatic batches that the new scope no longer
+        # covers. Retain stable row IDs and three-way merge baselines.
+        for row in db.execute("SELECT day FROM diary_outbox WHERE user_id=? AND json_extract(state,'$.auto')=? "
+                              "AND (day<? OR ?)",(UID,cfg["device"],first,changed)).fetchall():
+            abort_outbox(db,row[0])
+        db.execute("DELETE FROM diary_work_splits WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"training" not in target["scopes"]))
+        db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
+        db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
+                   "WHERE user_id=? AND day>=? AND (day<? OR ?)", (UID,first,cfg["first"],changed))
+        if changed:
+            db.execute("DELETE FROM diary_decision WHERE user_id=?",(UID,))
+        else:
+            db.execute("DELETE FROM diary_decision WHERE user_id=? AND day<?",(UID,first))
+        db.execute("UPDATE diary_auto SET first=?,scopes=?,checked=NULL,revision=revision+1 WHERE user_id=?",
+                   (first,encode(target["scopes"]),UID))
+        db.execute("DELETE FROM diary_policy WHERE user_id=?", (UID,))
+    return dict(again=True,conflicts=[],incoming=0,outgoing=0)
+
+
 def disable(db):
     # Manual file transfers have separate consent. Do not remove their receipts.
     db.execute("DELETE FROM diary_outbox WHERE user_id=? AND json_extract(state,'$.auto') IS NOT NULL", (UID,))
@@ -168,9 +292,149 @@ def require_current(db, cfg):
         raise LinkError("revoked")
 
 
-def split_plan(plan, cfg, choices):
+def _step_chains(db, plan):
+    """Collect both sides up to the next acknowledged prescription.
+
+    Even a deleted local row has a shared baseline. A previously synced
+    actual, on the other hand, is independent of its now-shared successor.
+    """
+    day = plan["date"]
+    links = dict(sync.step_links(db, UID, day))
+    local = {p["id"]: p for p in plan["pairs"] if p["kind"] == "work"}
+    if not local and not links:
+        return
+    remote = {p["remoteId"]: p for p in local.values()}
+    bases = {lid: (fingerprint, server_hash) for lid, fingerprint, server_hash in db.execute(
+        "SELECT local_id,fingerprint,server_hash FROM diary_base WHERE user_id=? AND day=? AND kind='work'",
+        (UID, day))}
+    links = {a:b for a,b in links.items() if a in local or b in local}
+    require(all(a in local and b in local for a,b in links.items()),
+            "有关联的训练余组尚未核对，请先检查本机记录。")
+    roots = set(links) - set(links.values())
+    visited = set()
+    for key, first in local.items():
+        if key not in bases and key not in roots:
+            continue
+        chain = [first]
+        while True:
+            current = chain[-1]
+            child = local.get(links.get(current["id"]))
+            cloud = current["cloud"]
+            if cloud and cloud["completedSets"] == cloud["sets"] == 1:
+                other = remote.get(digest(["remaining/1", day, current["remoteId"]])[:32])
+                if other and other["cloud"] and other["id"] not in bases:
+                    require(child is None or child is other)
+                    child = other
+            if not child:
+                break
+            require(child["id"] not in visited and child is not first and "group" not in child)
+            visited.add(child["id"])
+            chain.append(child)
+        if len(chain) > 1:
+            yield chain, bases.get(key)
+    require(set(links.values()) <= visited)
+
+
+def _continued_step(group, baseline):
+    """Return the unambiguous direction, requiring the original prescription on the shorter side."""
+    if not baseline:
+        return None
+    for index, step in enumerate(group):
+        if step["action"] == "same":
+            continue
+        if not index:
+            return None
+        for short, long, signature, action in (("local","cloud",baseline[0],"pull"),
+                                               ("cloud","local",baseline[1],"push")):
+            pending = step[short]
+            if not pending or pending["completedSets"] or pending.get("failed"):
+                continue
+            if any(p[short] for p in group[index+1:]):
+                continue
+            tail = [p[long] for p in group[index:]]
+            if not all(tail) or tail[0]["completedSets"] != 1:
+                continue
+            if any(w["sets"] != 1 or w["completedSets"] != 1 or w.get("failed") for w in tail[:-1]):
+                continue
+            if sum(w["sets"] for w in tail) != pending["sets"]:
+                continue
+            # Never discard a concurrent change to the weight, rest, or reps.
+            original = dict(pending, sets=index + pending["sets"])
+            if digest(original) != signature:
+                continue
+            last = tail[-1]
+            if last.get("failed") or (last["completedSets"] and last["sets"] != 1):
+                continue
+            if not last["completedSets"] and digest(dict(last,sets=original["sets"])) != signature:
+                continue
+            return action
+        # A later difference in progress must never decide the first
+        # disagreement between two already performed sets.
+        return None
+    return None
+
+
+def grouped_steps(db, plan, choices):
+    """Resolve an actual and its complete offline continuation as a unit."""
+    issues = []
+    for group, baseline in _step_chains(db, plan):
+        if all(p["action"] == "pull" for p in group):
+            continue
+        if not features(db).get("trainingSteps"):
+            issues.append(dict(date=plan["date"],kind="work",action="split",
+                 token=digest(["pending-steps", plan["version"], group]),
+                 local=[p["local"] for p in group if p["local"]],
+                 cloud=[p["cloud"] for p in group if p["cloud"]],
+                 label="当前日记暂不支持逐组同步，已暂停"))
+            for p in group:
+                p["action"]="defer"
+            continue
+        if all(p["action"] == "push" for p in group):
+            continue
+        settled = [a["id"] for a,b in zip(group,group[1:]) if a["cloud"] and b["cloud"] and
+                   a["cloud"]["completedSets"] == 1 and
+                   b["remoteId"] == digest(["remaining/1",plan["date"],a["remoteId"]])[:32]]
+        direction = _continued_step(group, baseline)
+        if all(p["action"] == "same" for p in group) or direction:
+            plan.setdefault("settledSteps", []).extend(settled)
+            for p in group:
+                if p["action"] != "same":
+                    p["action"] = direction
+            continue
+        ids = [[p["id"],p["remoteId"]] for p in group]
+        local = [p["local"] for p in group if p["local"]]
+        cloud = [p["cloud"] for p in group if p["cloud"]]
+        item = dict(date=plan["date"],kind="work",action="split",local=local,cloud=cloud,label="原计划和关联余组")
+        token = digest([plan["version"],ids,item])
+        choice = choices.get(token)
+        if choice == "local":
+            # A timed plan cannot be restored by deleting its performed
+            # rows one at a time. A legacy server must keep the conflict.
+            index = next((i for i, p in enumerate(group)
+                          if p["cloud"] and p["cloud"]["completedSets"] and
+                          (not p["local"] or not p["local"]["completedSets"])), None)
+            if index is not None:
+                affected = [p["remoteId"] for p in group[index:] if p["cloud"]]
+                if not features(db).get("stepCorrections"):
+                    item["label"] = "私有日记需更新后才能恢复本机版本"
+                    choice = None
+                else:
+                    plan.setdefault("stepCorrections", []).append(affected)
+        if choice not in ("local","cloud"):
+            issues.append({**item,"token":token})
+        else:
+            plan.setdefault("settledSteps",[]).extend(settled)
+        for p in group:
+            if choice in ("local","cloud") and p["action"] == "same" and settled:
+                continue
+            p["action"] = "push" if choice == "local" else "pull" if choice == "cloud" else "defer"
+    return issues
+
+
+def split_plan(plan, cfg, choices, db):
     """Keep unresolved pairs on their old baseline, even on partially synced days."""
-    options, conflicts = {}, []
+    options = {}
+    conflicts = grouped_steps(db,plan,choices) if "training" in cfg["scopes"] else []
     for item in sync.summary([plan], cfg, 0)["changes"]:
         if item["action"] not in ("overlap", "conflict", "delete"):
             continue
@@ -185,8 +449,17 @@ def split_plan(plan, cfg, choices):
                 options[key] = chosen
             else:
                 conflicts.append({**item, "token":token})
+    # A day's completion flag depends on all meal rows. A partial sync
+    # cannot decide that flag until the user has resolved the meal conflict.
+    if any(c["kind"]=="slot" and c["id"]=="training" for c in conflicts):
+        plan = {**plan, "trainingTimeHeld": True}
+    defer_meals=any(c["kind"]=="meal" for c in conflicts)
     kept = []
     for p in plan["pairs"]:
+        if p["action"]=="defer":
+            continue
+        if defer_meals and p["kind"] in ("meal","complete","menu"):
+            continue
         key = p.get("group") or sync.choice_key(plan,p)
         if key not in options and ("group" in p or p["action"] in ("conflict","delete")):
             continue
@@ -211,6 +484,7 @@ def abort_outbox(db, day):
 def remember_pushes(db, day, state):
     # A save may race with a successful upload. If so, the version just sent
     # (not the newer local edit) is the new common ancestor, for pushes only.
+    sync.consume_step_links(db,UID,day,state)
     keys = {(op["kind"],op["id"]) for op in state["pushes"]}
     for kind,lid,rid,signature,protected in state["bases"]:
         if (kind,rid) not in keys:
@@ -239,6 +513,7 @@ class Cycle:
         self.incoming = self.outgoing = 0
         self.again = False
         self.latest = {}
+        self.flags = {}
 
     def guard(self):
         if not self.active():
@@ -249,6 +524,8 @@ class Cycle:
         self.guard()
         with transaction(self.store) as db:
             require_current(db, self.cfg)
+            if pending_policy(db):
+                raise LinkError("editing")
             yield db
             self.guard()
 
@@ -257,6 +534,8 @@ class Cycle:
         self.guard()
         with closing(self.store.connect()) as db:
             require_current(db, self.cfg)
+            if pending_policy(db):
+                raise LinkError("editing")
         r = self.transport(dict(action=action, device=self.cfg["device"], account=self.cfg["account"], **params))
         self.guard()
         validate_access(self.cfg, r)
@@ -267,6 +546,8 @@ class Cycle:
         versions, cursor = {}, ""
         while True:
             body = self.request("index", **({"after":cursor} if cursor else {}))
+            if not cursor:
+                self.flags = advertised(body)
             rows, more = body.get("versions"), body.get("more")
             require(isinstance(rows,list) and len(rows)<=512 and type(more) is bool and (not more or len(rows)==512))
             for item in rows:
@@ -285,7 +566,7 @@ class Cycle:
             dirty = {r[0] for r in db.execute("SELECT day FROM diary_dirty WHERE user_id=?", (UID,))}
             existing = {r["day"]:r for r in db.execute(
                 "SELECT * FROM diary_head WHERE user_id=? AND day>=?", (UID,first))}
-            profile = digest([self.cfg["scopes"],False])
+            profile = sync.sync_scope(one(self.cfg,first),assistant=self.flags.get("assistant"))
             subset = {k for s in self.cfg["scopes"] for k in records.SCOPES[s]}
             dates = set(versions) | dates_with_records(db,self.cfg) | dirty
             dates.update(day for day,kind in db.execute(
@@ -319,21 +600,72 @@ class Cycle:
                 self.holds.append(day)
                 return True
             rows,hidden = sync.local(self.store,db,UID,state["config"])
-            changed = sync.local_digest(rows.get(day,{}),hidden,day)!=state["localHash"]
-            if changed and self.latest.get(day,0)==state["version"]:
-                # A stale packet must not be sent after an offline edit.
+            changed = (sync.local_digest(rows.get(day,{}),hidden,day)!=state["localHash"]
+                       or self.latest.get(day,0)!=state["version"])
+            if not changed:
+                packet = sync.outgoing(self.store,db,UID,pending["batch"],True)
+        if changed:
+            # Never resend an obsolete payload to recover its receipt.
+            # If all pushed IDs and values are present in the read-back,
+            # only those exact values become the prior shared baseline.
+            remote=None
+            if state["pushes"] and self.latest.get(day,0)>state["version"]:
+                probe=None
+                if self.flags.get("checkBatch") and any(op["kind"]=="work" for op in state["pushes"]):
+                    require(DEVICE.fullmatch(pending["batch"]) and type(state["version"]) is int and state["version"]>=0)
+                    probe=dict(batch=pending["batch"],version=state["version"])
+                remote,_,applied=self.download(day,probe)
+            with self.locked() as db:
+                row=db.execute("SELECT batch FROM diary_outbox WHERE user_id=? AND day=?",(UID,day)).fetchone()
+                if not row or row[0]!=pending["batch"]:
+                    self.again=True
+                    return True
+                if remote is not None:
+                    cfg=one(self.cfg,day)
+                    sync.compare(self.store,db,UID,{**cfg,"bundle":remote})
+                    cloud,=remote["days"]
+                    values={(x["kind"],x["id"]):x["value"] for x in cloud["records"]}
+                    hidden={(x["kind"],x["id"]) for x in cloud.get("hidden",[])}
+                    if (cloud["version"]>state["version"] and not cloud.get("warnings") and
+                            (applied or all((p["kind"],p["id"]) not in hidden and
+                                digest(values.get((p["kind"],p["id"])))==digest(p["value"])
+                                for p in state["pushes"]))):
+                        remember_pushes(db,day,state)
                 abort_outbox(db,day)
-                return False
-            packet = sync.outgoing(self.store,db,UID,pending["batch"],True,check_fresh=False)
+            return False
         self.send(day, packet)
         # Force another comparison in case previous replies were lost during resolution.
         return False
 
-    def send(self, day, packet):
+    def send(self, day, packet, *, releases=None):
         if not packet["days"]:
             return
         require(len(packet["days"])==1 and packet["days"][0]["date"]==day and not packet["analysis"])
-        result = self.request("upload",args=packet).get("result")
+        extra={}
+        if "training" in self.cfg["scopes"]:
+            with self.locked() as db:
+                pending=db.execute("SELECT state FROM diary_outbox WHERE batch=? AND day=? AND user_id=?",
+                                   (packet["batch"],day,UID)).fetchone()
+                require(pending)
+                state=json.loads(pending[0])
+                if state.get("stepCorrections"):
+                    require(self.flags.get("stepCorrections"))
+                    submitted = {c["id"]: c["value"] for c in packet["days"][0]["changes"] if c["kind"] == "work"}
+                    seen = set()
+                    for ids in state["stepCorrections"]:
+                        require(0 < len(ids) <= 100 and ids[0] in submitted and not (submitted[ids[0]] or {}).get("completedSets"))
+                        for i,key in enumerate(ids):
+                            require(key not in seen and key in submitted)
+                            if i:
+                                require(submitted[key] is None and key == digest(["remaining/1",day,ids[i-1]])[:32])
+                            seen.add(key)
+                    extra["stepCorrections"] = state["stepCorrections"]
+                if state.get("workSplits"):
+                    require(self.flags.get("trainingSteps"),"私有日记暂不支持关联余组，已保留本机记录。")
+                    expected=sync._linked_steps(db,UID,day,packet["days"][0]["changes"],state["bases"],state.get("settledSteps",()))
+                    require(expected and expected==state["workSplits"])
+                    extra["workSplits"]=expected
+        result = self.request("upload",args=packet,**extra).get("result")
         require(isinstance(result,dict) and result.get("batch")==packet["batch"] and
                 isinstance(result.get("receipts"),list) and len(result["receipts"])==1)
         receipt = result["receipts"][0]
@@ -346,6 +678,8 @@ class Cycle:
                 return
             state = json.loads(row[0])
             require(state.get("auto")==self.cfg["device"])
+            clock_changed = ("trainingTimeHeld" in state and state["trainingTimeHeld"] !=
+                             daily_tasks.training_time_held(db,UID,day))
             status = sync.acknowledge(self.store, db, UID, result)
             if status["stale"]:
                 if receipt["status"]=="ok" and state["pushes"] and receipt["version"]==state["version"]+1:
@@ -353,18 +687,53 @@ class Cycle:
                 abort_outbox(db,day)
                 self.again=True
                 return
-            self.incoming += len(state["pulls"])
+            if sync.needs_workout_readback(state):
+                state["partial"]=True
+                self.again=True
+            accepted=0
+            if releases:
+                # Only an authenticated, current download has this side channel.
+                # It never enters export packets, manual receipts, or the outbox.
+                from . import diary_assistant
+                accepted,held=diary_assistant.receive_releases(self.store,db,day,releases)
+                if held and day not in self.check_meals:
+                    self.check_meals.append(day)
+                cfg=one(self.cfg,day)
+                rows,hidden=sync.local(self.store,db,UID,cfg)
+                fingerprint=EMPTY if held or state.get("partial") else sync.local_digest(rows.get(day,{}),hidden,day)
+                db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?", (fingerprint,UID,day))
+            self.incoming += len(state["pulls"])+accepted
             self.outgoing += len(state["pushes"])
-            if state["pulls"] or "reviews" in state:
+            if state["pulls"] or "reviews" in state or accepted or clock_changed:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             mark_ready(db,day)
+
+    def download(self, day, probe=None):
+        cfg=one(self.cfg,day)
+        args={**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
+        extra={"assistant":1} if self.flags.get("assistant") and "reviews" in cfg["scopes"] else {}
+        if extra and self.flags.get("perMeal") and "meals" in cfg["scopes"]:
+            extra["reviewMeals"]=1
+        if probe:
+            extra["checkBatch"]=probe
+        reply=self.request("download",args=args,**extra)
+        applied=probe is not None and reply.get("applied")==probe and type(reply["applied"]["version"]) is int
+        data=reply.get("result")
+        approvals=[]
+        if isinstance(data,dict) and isinstance(data.get("days"),list):
+            for cloud in data["days"]:
+                if not isinstance(cloud,dict) or "releasedMeals" not in cloud:
+                    continue
+                require(extra.get("reviewMeals")==1 and len(data["days"])==1)
+                from . import diary_assistant
+                approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day)
+        return data,approvals,applied
 
     def process(self, day):
         cfg = one(self.cfg,day)
         if self.resume(day):
             return
-        args = {**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
-        data = self.request("download",args=args).get("result")
+        data,releases,_ = self.download(day)
         with self.locked() as db:
             if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID,day)).fetchone():
                 self.holds.append(day)
@@ -373,8 +742,12 @@ class Cycle:
             if not plans:
                 mark_ready(db,day)
                 return
-            plan,options,issues = split_plan(plans[0],config,self.choices)
+            plan,options,issues = split_plan(plans[0],config,self.choices,db)
             self.conflicts.extend(issues)
+            # Even if no other operation can commit, an unresolved or
+            # ambiguous clock must retire the stale local reminder now.
+            if plan.get("trainingTimeHeld") and sync.hold_training(db,UID,day,True):
+                db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             if "legacy-meals" in plan["warnings"]:
                 self.legacy.append(day)
             if "check-meals" in plan["warnings"]:
@@ -382,11 +755,34 @@ class Cycle:
             if (issues or "check-meals" in plan["warnings"]) and "reviews" not in plan and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID,day))
                 return
-            packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"])
-        self.send(day,packet)
+            if releases:
+                # A lost receipt before the protected pull must trigger
+                # a new owner-checked read, not silently mark this day up to date.
+                plan["releaseRead"]=True
+                if any(i["kind"]=="meal" for i in issues):
+                    releases=[]
+            packet = sync.stage(self.store,db,UID,config,[plan],options,device=self.cfg["device"],
+                                assistant=self.flags.get("assistant",False),training_steps=self.flags.get("trainingSteps",False))
+        self.send(day,packet,releases=releases)
 
     def run(self):
+        # Only a fresh owner/device/scope-checked read may unlock writes.
         self.latest = self.index()
+        with self.locked() as db:
+            previous=features(db)
+            if previous!=self.flags:
+                if self.flags.get("trainingClock") and not previous.get("trainingClock") and "schedule" in self.cfg["scopes"]:
+                    db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
+                               "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
+                if self.flags.get("perMeal") and not previous.get("perMeal") and {"meals","reviews"}<=set(self.cfg["scopes"]):
+                    # Re-evaluate protected rows once after an upgrade, even if
+                    # ordinary snapshots already have the current version.
+                    db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_reviews "
+                               "WHERE user_id=? AND source='diary' AND day>=?", (UID,self.cfg["first"]))
+                db.execute("INSERT OR REPLACE INTO diary_features VALUES(?,?)",(UID,encode(self.flags)))
+        if "reviews" in self.cfg["scopes"]:
+            from . import diary_assistant
+            diary_assistant.deliver(self)
         for day in self.candidates(self.latest):
             self.guard()
             try:

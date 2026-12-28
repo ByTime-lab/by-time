@@ -65,6 +65,7 @@ class TrainingPlannerTests(unittest.TestCase):
         self.assertEqual(self.recommendation()["settings"],good)
 
     def test_dated_recovery_changes_dose_excluding_attempts_and_future_inputs(self):
+        self.today -= timedelta(days=2)  # 分析日后的记录也必须已经实际发生。
         self.setting({"split":"custom","customDays":[["chest"],["chest"],["chest"]],"goal":"bench","specialtyExerciseId":4})
         for offset, load in ((-8,80),(-6,90),(-4,100)):
             self.workout(4,offset,load,effort=6)

@@ -61,7 +61,9 @@ class BrowserTest(TestCase):
         h={"Origin":ORIGIN,"Content-Type":"application/json","X-ByTime":"browser-1",
            "Sec-Fetch-Site":"cross-site","Sec-Fetch-Mode":"cors",**(headers or {})}
         with closing(HTTPConnection("127.0.0.1",self.port,timeout=5)) as c:
-            c.request(method,path,json.dumps(data or {}),headers=h)
+            # A browser preflight carries no payload. Sending a second packet
+            # after the server has answered can provoke a TCP reset on Windows.
+            c.request(method,path,None if data is None else json.dumps(data),headers=h)
             res=c.getresponse()
             return res.status,dict(res.getheaders()),res.read()
 
@@ -255,3 +257,45 @@ class BrowserTest(TestCase):
             self.assertEqual(op.call_count,2)
             self.pc.command("cancel",{})
         self.assertIsNone(auto.grant(self.db))
+
+    def test_change_range_by_explicit_regrant_on_older_server(self):
+        from datetime import timedelta
+        self.enroll()
+        prior=auto.grant(self.db)
+        earlier=(date.today()-timedelta(days=11)).isoformat()
+        change=dict(device=prior["device"][:8].upper(),previous=auto.scope_of(prior),
+                    first=earlier,scopes=["meals"],confirm=True,target="copy")
+        with self.assertRaises(ValueError):
+            self.pc.command("renew",dict(change,confirm=False))
+        self.pc.command("renew",change)
+        self.pc.command("cancel",{})
+        self.assertEqual(auto.grant(self.db),prior)
+        data=self.pc.command("renew",change)
+        self.assertEqual(data["code"],"browserGrant")
+        proposal=self.send("claim",ticket=data["loginUrl"].split(".")[-1],identity=ACCESS)
+        self.assertFalse(proposal["existing"])
+        self.assertEqual(proposal["scopes"],["meals"])
+        self.assertNotEqual(prior["device"],proposal["device"])
+        self.assertEqual(auto.grant(self.db),prior)
+        approved={**ACCESS,"device":proposal["device"],"scopes":["meals"],"first":earlier}
+        self.assertEqual(self.send("approve",result=approved)["code"],"connected")
+        self.assertEqual(auto.grant(self.db)["first"],earlier)
+        self.assertEqual(auto.grant(self.db)["scopes"],["meals"])
+        self.assertEqual(auto.grant(self.db)["account"],prior["account"])
+
+    def test_reconnect_after_applied_policy_loses_reply(self):
+        self.enroll()
+        config=auto.grant(self.db)
+        with self.db:
+            self.db.execute("INSERT INTO diary_policy VALUES(2,?,?)",(TODAY,'["training"]'))
+        self.pc.reload_grant()
+        invitation=self.pc.command("login",dict(target="copy"))
+        tab=secrets.token_hex(32)
+        proposal=self.send("claim",ticket=invitation["loginUrl"].split(".")[-1],identity=ACCESS,tab=tab)
+        self.assertTrue(proposal["existing"])
+        self.assertEqual(proposal["pendingPolicy"]["scopes"],["training"])
+        out=self.send("approve",tab=tab,result={**self.result,"scopes":["training"]})
+        self.assertEqual(out["code"],"connected")
+        # Pairing is not the grant receipt. Probe first before any exchange.
+        self.assertEqual(auto.grant(self.db),config)
+        self.assertTrue(auto.pending_policy(self.db))

@@ -12,18 +12,27 @@
   const part=(v,total)=>total>0?Math.max(0,Math.min(100,100*v/total)):0;
   const date=d=>new Date(d+'T12:00:00');
   const shortDate=d=>(d.getMonth()+1)+'月'+d.getDate()+'日';
-  const stamp=s=>Date.parse(s+'T00:00:00Z')/86400000;
   const toast=t=>{clearTimeout(noticeTimer);$('#shell-toast').textContent=t;noticeTimer=setTimeout(()=>$('#shell-toast').textContent='',2600)};
   const api=async(path,options={},owner=mode)=>{
     const url=new URL('/api/'+path.replace(/^\/?api\//,'').replace(/^\//,''),location.origin);
     url.searchParams.set('mode',owner);
     let r;try{r=await fetch(url,{cache:'no-store',...options,headers:{'Content-Type':'application/json',...options.headers}})}catch{throw Error('无法连接本地服务，请检查服务是否已启动。')}
-    const result=await r.json().catch(()=>({}));if(!r.ok)throw Error(result.error||'未能读取或保存记录，请重试。');return result;
+    const result=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(Error(result.error||'未能读取或保存记录，请重试。'),{status:r.status});return result;
   };
   const currentView=()=>state?.profile?.viewMode==='goal'?'goal':'record';
   const context=()=>{
-    const owner=mode;
-    return {state,mode,api:(path,options)=>api(path,options,owner),refresh,navigate,setMode,viewMode:currentView(),toast};
+    const owner=mode,generation=profileGeneration;
+    const isCurrent=()=>owner===mode&&generation===profileGeneration;
+    const request=async(path,options)=>{
+      if(!isCurrent())throw Error('档案已变更，请重新打开。');
+      const data=await api(path,options,owner);
+      if(!isCurrent())throw Error('档案已变更，请重新打开。');
+      return data;
+    };
+    // Keep the version the user actually saw. Re-reading at confirmation
+    // could make a stale editor overwrite new sets after a sync.
+    const workoutGuard=Object.freeze({journalVersion:state?.journalVersion,workoutRevision:state?.workoutRevision});
+    return {state,mode,isCurrent,workoutGuard,api:request,refresh,navigate,setMode,viewMode:currentView(),toast};
   };
   let switching=false;
   async function switchView(value){
@@ -32,15 +41,39 @@
     if(currentView()===view){navigate('home');return}
     switching=true;
     const buttons=[...document.querySelectorAll('[data-view-mode]')];buttons.forEach(b=>b.disabled=true);
-    try{await api('profile',{method:'PUT',body:JSON.stringify({viewMode:view})});await refresh();navigate('home');window.scrollTo(0,0)}
+    try{await api('profile',{method:'PUT',body:JSON.stringify({viewMode:view,profileRevision:state.profileRevision})});await refresh();navigate('home');window.scrollTo(0,0)}
     catch(e){toast(e.message)}finally{switching=false;buttons.forEach(b=>b.disabled=false)}
   }
-  async function refresh(){const call=++revision;const next=await api('state');if(call===revision){state=next;render();return next}}
+  let changingProfile=false,profileGeneration=0;
+  async function fetchProfile(owner){
+    const next=await api('state',{},owner);
+    if(next.mode!==owner)throw Error('档案不一致，请重新读取。');
+    return next;
+  }
+  async function refresh(){
+    if(changingProfile)return;
+    const owner=mode,call=++revision,next=await fetchProfile(owner);
+    if(call===revision&&owner===mode){state=next;render();return next}
+  }
   async function setMode(v){
-    const prev=mode,next=v==='personal'?'personal':'demo';
-    if(next!==prev&&document.querySelector('dialog.tp-dialog[open]'))window.ByTimeFeatures?.close();
-    mode=next;
-    try{await refresh();save('bytime-mode',mode)}catch(e){mode=prev;throw e}
+    const target=v==='personal'?'personal':'demo';
+    if(target===mode||changingProfile)return;
+    changingProfile=true;++revision;
+    const main=$('#content');
+    main.inert=true;
+    main.setAttribute('aria-busy','true');
+    try{
+      const next=await fetchProfile(target);
+      window.ByTimeFeatures?.close();
+      window.ByTimeShare?.close();
+      window.ByTimeMealEditor?.dismissReceipt?.();
+      window.ByTimeNextTraining?.dismissReceipt?.();
+      ++profileGeneration;mode=target;state=next;
+      save('bytime-mode',mode);toast('');
+      render();
+    }finally{
+      main.inert=false;main.removeAttribute('aria-busy');changingProfile=false;
+    }
   }
   function nav(){const current=route(),links=Object.entries(pages).map(([key,[label,,glyph]])=>'<a class="nav-link" href="#'+key+'"'+(key===current?' aria-current="page"':'')+'>'+icon(glyph,20)+'<span>'+label+'</span></a>').join('');$('#desktop-nav').innerHTML=links;$('#mobile-nav').innerHTML=links;$('#crumb-name').textContent=pages[current][0];document.title=pages[current][1]+' · 步时'}
   function theme(){const light=document.documentElement.dataset.theme==='light',label=light?'切换深色外观':'切换浅色外观',svg=icon(light?'moon':'sun',18);$('.theme-action').innerHTML=svg+label;$('.mobile-theme').innerHTML=svg;$('.mobile-theme').setAttribute('aria-label',label);document.querySelector('meta[name="theme-color"]').content=light?'#f5f6f2':'#111312'}
@@ -76,15 +109,15 @@
     let caption;
     if(!hasMeals)caption='今天还没有饮食记录';
     else if(!hasEstimate)caption='已记菜品，补充食材和分量后可计算能量';
-    else if(partial)caption=summary.missingMacros?.length?'已记热量，部分营养素待补充':'已计入可计算部分，还有食材待补充';
+    else if(partial)caption=summary.completeByNutrient?.kcal?'已记热量，部分营养素待补充':'已计入可计算部分，还有食材待补充';
     else if(target==null)caption=automatic?'补全个人档案后可估算':'尚未设置能量目标';
     else if(automatic)caption='按档案估算，仅作配餐参考';
     else if(difference===0)caption='已达到今日目标';
     else caption=(difference>0?'超出目标':'距目标还差')+' <b>'+n(Math.abs(difference),1)+'</b> 千卡';
     const macros=[['蛋白质','protein'],['碳水','carbs'],['脂肪','fat']].map(([label,key])=>
       '<div><div class="macro-top">'+label+'</div><div class="macro-amount">'+
-      (hasEstimate&&!summary.missingMacros?.includes(key)?n(summary[key],1):'—')+'<small><span class="macro-target"> / '+(s.dailyTargets&&s.dailyTargets[key]==null?'—':n(s.dailyTargets?.[key]??profile[key+'Target'],1))+'</span> 克</small></div><div class="bar"><span style="width:'+
-      part(summary.missingMacros?.includes(key)?0:summary[key],s.dailyTargets?s.dailyTargets[key]:profile[key+'Target'])+'%"></span></div></div>').join('');
+      (summary.known?.[key]!=null?(summary.completeByNutrient?.[key]?'':'已知 ')+n(summary.known[key],1):'—')+'<small><span class="macro-target"> / '+(s.dailyTargets&&s.dailyTargets[key]==null?'—':n(s.dailyTargets?.[key]??profile[key+'Target'],1))+'</span> 克</small></div><div class="bar"><span style="width:'+
+      part(summary.known?.[key]??0,s.dailyTargets?s.dailyTargets[key]:profile[key+'Target'])+'%"></span></div></div>').join('');
     return '<section class="dash-card energy-card entry-card">'+cardHead('flame','能量摄入',entryButton('meal','记饮食'))+
       gauge(value,target,automatic)+'<p class="energy-difference'+(!partial&&difference>0?' above':'')+'">'+caption+
       '</p><div class="macro-grid">'+macros+'</div>'+pendingEnergy(s)+'</section>';
@@ -95,12 +128,12 @@
     const toggle=rows.find(w=>!w.done&&!w.failed)||rows.findLast(w=>w.done&&!w.failed)||workout;
     const id=Number(toggle.id);
     const timed=workout.measure==='seconds', activity=workout.measure==='activity';
-    let weight=activity?(workout.distanceMeters?n(workout.distanceMeters,2)+' 米':workout.phase==='mobility'?'活动度':'活动'):workout.weight==null?'未记录重量':
+    let weight=activity?(workout.distanceMeters?n(workout.distanceMeters,2)+' 米':workout.phase==='mobility'?'活动度':'活动'):workout.weightUnknown||workout.weight==null?'未记录重量':
       workout.weight===0&&workout.notes?.startsWith('空杆')?'空杆，重量待补':n(workout.weight,2)+' 公斤';
     const amount=timed?n(workout.durationSeconds,2)+' 秒':n(workout.reps)+' 次';
     let sets=activity?(workout.distanceMeters?n(workout.sets)+' 组':'仅记动作'):(workout.completedSets?workout.completedSets+' / ':'')+n(workout.sets)+' 组 × '+amount+(workout.perSide?'／侧':'');
     if(grouped){
-      const logged=rows.filter(w=>!w.failed&&w.measure!=='activity'&&w.weight!=null);
+      const logged=rows.filter(w=>!w.failed&&w.measure!=='activity'&&!w.weightUnknown&&w.weight!=null);
       const working=logged.filter(w=>w.phase==='work');
       const weights=(working.length?working:logged).flatMap(w=>!w.done&&w.targets?.weight?[w.weight,...w.targets.weight]:[w.weight]);
       if(weights.length){
@@ -132,15 +165,12 @@
       +'<div class="work-progress"><div class="work-bottom"><span>训练完成度</span><strong>'+pct+'%</strong></div><div class="bar"><span style="width:'+pct+'%"></span></div></div></section>';
   }
   const quick=(name,label,sub,i)=>'<button type="button" class="quick-btn" data-action="'+name+'"><span class="quick-icon">'+icon(i,22)+'</span><span class="quick-copy"><strong>'+label+'</strong><small>'+sub+'</small></span><span class="quick-go">'+icon('chevron',14)+'</span></button>';
-  function trend(s){const end=stamp(s.today),start=end-period+1,records=s.metrics.filter(m=>m.weight!=null&&stamp(m.date)>=start&&stamp(m.date)<=end).sort((a,b)=>a.date.localeCompare(b.date));
-    const last=records.at(-1),change=last&&records.length>1?Math.round((last.weight-records[0].weight)*100)/100:null,buttons='<div class="range-set" role="group" aria-label="体重趋势时间范围">'+[7,30].map(k=>'<button type="button" data-range="'+k+'" aria-pressed="'+(k===period)+'">'+(k===7?'近七天':'近三十天')+'</button>').join('')+'</div>';
-    let chart='<div class="chart-empty">记录体重后，即可在这里查看变化。</div>';
-    if(last){const vals=records.map(m=>m.weight),min=Math.min(...vals),max=Math.max(...vals),spread=Math.max(.4,max-min),center=(min+max)/2;
-      const points=records.map(r=>[+(5+990*(stamp(r.date)-start)/(period-1)).toFixed(2),+(55-83*(r.weight-center)/spread).toFixed(2)]);
-      const path='M '+points.map(p=>p.join(' ')).join(' L '),[x,y]=points.at(-1);
-      const dates=[0,1,2,3].map(t=>new Date((start+Math.round((period-1)*t/3))*86400000));
-      chart='<div class="chart-wrap"><svg class="trend-svg" preserveAspectRatio="none" viewBox="0 0 1000 110" role="img" aria-label="最近'+period+'天，共'+records.length+'条体重记录"><defs><linearGradient id="chart-wash" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop offset="0" stop-color="var(--lime)" stop-opacity=".17"/><stop offset="1" stop-color="var(--lime)" stop-opacity="0"/></linearGradient></defs>'+[17,51,85].map(v=>'<path class="grid-line" d="M 0 '+v+' H 1000"/>').join('')+'<path d="'+path+' V 110 H '+points[0][0]+' Z" fill="url(#chart-wash)"/><path class="chart-line" d="'+path+'"/><svg x="'+(x-5)+'" y="'+(y-5)+'" width="10" height="10" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid meet"><circle cx="5" cy="5" r="3.4" fill="var(--lime)" stroke="var(--surface)" stroke-width="1.5"/></svg></svg><div class="chart-axis">'+dates.map(d=>'<span>'+(d.getUTCMonth()+1)+'月'+d.getUTCDate()+'日</span>').join('')+'</div></div>'}
-    return '<section class="dash-card trend-card">'+cardHead('chart','体重趋势',buttons)+'<div class="trend-meta"><div class="trend-value">'+(last?n(last.weight,2):'—')+'<small>公斤</small></div>'+(change!==null?'<span class="delta">'+(change<0?'↘':change>0?'↗':'')+' '+(change<0?'−':change>0?'+':'')+n(Math.abs(change),2)+' 公斤</span>':'')+'</div>'+chart+'</section>'
+  function trend(s){
+    const buttons='<div class="range-set" role="group" aria-label="体重趋势时间范围">'+
+      [7,30].map(k=>'<button type="button" data-range="'+k+'" aria-pressed="'+(k===period)+'">'+
+        (k===7?'近七天':'近三十天')+'</button>').join('')+'</div>';
+    return '<section class="dash-card trend-card">'+cardHead('chart','体重趋势',buttons)+
+      window.ByTimeWeight.plot(s.metrics,s.today,period)+'</section>';
   }
   function todaysReadings(s){
     const latest={};
@@ -152,11 +182,11 @@
     }
     return Object.fromEntries(Object.entries(latest).map(([key,row])=>[key,row[key]]));
   }
-  function auxiliary(s){const recovery=todaysReadings(s),recent=s.workouts.filter(w=>w.completedSets>0&&!w.failed&&(w.phase??'work')==='work'&&w.date<=s.today&&w.weight>0).sort((a,b)=>b.date.localeCompare(a.date)||b.e1rm-a.e1rm)[0];return '<div class="aux-row"><section class="dash-card aux-card">'+cardHead('heart','恢复记录','<button type="button" class="quiet-button" data-action="metrics">记录</button>')+'<div class="aux-info"><div><b class="aux-num">'+(recovery?.sleep!=null?n(recovery.sleep,1):'—')+'</b><span class="aux-unit">小时睡眠</span></div><span class="aux-note">'+(recovery?.fatigue!=null?'疲劳感 '+n(recovery.fatigue)+' / 10':'暂无疲劳记录')+'</span></div></section><section class="dash-card aux-card">'+cardHead('medal','近期表现','<button class="quiet-button" type="button" data-route="training">查看</button>')+'<div class="aux-info"><div><b class="aux-num">'+(recent?n(recent.weight,1):'—')+'</b><span class="aux-unit">公斤</span></div><span class="aux-note">'+(recent?esc(recent.name)+' · '+n(recent.reps)+' 次':'暂无负重记录')+'</span></div></section></div>'}
+  function auxiliary(s){const recovery=todaysReadings(s),recent=s.workouts.filter(w=>w.completedSets>0&&!w.failed&&(w.phase??'work')==='work'&&w.date<=s.today&&w.weight>0).sort((a,b)=>b.date.localeCompare(a.date)||b.e1rm-a.e1rm)[0];return '<div class="aux-row"><section class="dash-card aux-card">'+cardHead('heart','恢复记录','<button type="button" class="quiet-button" data-action="metrics">记录</button>')+'<div class="aux-info"><div><b class="aux-num">'+(recovery?.sleep!=null?n(recovery.sleep,2):'—')+'</b><span class="aux-unit">小时睡眠</span></div><span class="aux-note">'+(recovery?.fatigue!=null?'疲劳感 '+n(recovery.fatigue)+' / 10':'暂无疲劳记录')+'</span></div></section><section class="dash-card aux-card">'+cardHead('medal','近期表现','<button class="quiet-button" type="button" data-route="training">查看</button>')+'<div class="aux-info"><div><b class="aux-num">'+(recent?n(recent.weight,1):'—')+'</b><span class="aux-unit">公斤</span></div><span class="aux-note">'+(recent?esc(recent.name)+' · '+n(recent.reps)+' 次':'暂无负重记录')+'</span></div></section></div>'}
   function vitalCard(key,glyph,label,value){
     const measured=typeof value==='number'&&Number.isFinite(value)&&value>0;
     return '<section class="dash-card aux-card" data-vital="'+key+'">'+cardHead(glyph,label)+
-      '<div class="aux-info"><div><b class="aux-num">'+(measured?n(value,1):'—')+
+      '<div class="aux-info"><div><b class="aux-num">'+(measured?n(value,2):'—')+
       '</b><span class="aux-unit">次／分</span></div><span class="aux-note">'+
       (measured?'今日身体记录':'暂无数据')+'</span></div></section>';
   }
@@ -189,6 +219,7 @@
       return intro(s,'目标规划','')+'<section class="goal-direction"><h2>'+esc(s.profile.goals?.join(' · ')||'待设置目标')+'</h2><button class="fx-btn fx-secondary" data-action="goal-settings">管理目标</button></section>'+coachLoop()+markup;
     }
     return '<div class="daily-head">'+intro(s,'今日总览','')+'</div>'+window.ByTimeDaily.render(context())+
+      (window.ByTimeReviewAssistant?.home(s)||'')+
       '<div class="daily-focus">'+energy(s)+training(s)+'</div>'+
       '<div class="daily-stats">'+trend(s)+'<div class="daily-vitals">'+auxiliary(s)+vitalSigns(s)+'</div></div>'+
       '<div class="daily-tools">'+window.ByTimeCompanion.card(s)+'<div><div class="quick-grid">'+quick('photo','拍照记饮食','','camera')+quick('recipe','识别菜谱','','nutrition')+
@@ -200,7 +231,7 @@
     document.querySelectorAll('[data-view-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.viewMode===ctx.viewMode)));
     const oldList=$('.training-card .work-list'),lastOffset=oldList?.scrollTop;
     const main=$('#content'),key=route();main.onclick=null;main.className=key==='home'?(ctx.viewMode==='goal'?'goal-view':'home-view'):'feature-view';
-    if(key==='home'){main.innerHTML=home(state);if(ctx.viewMode==='goal'){document.title='目标规划 · 步时';window.ByTimeTraining?.bindRecommendations(main,ctx)}else window.ByTimeDaily.bind(main,ctx,coachLoop())}
+    if(key==='home'){main.innerHTML=home(state);if(ctx.viewMode==='goal'){document.title='目标规划 · 步时';window.ByTimeTraining?.bindRecommendations(main,ctx)}else {window.ByTimeDaily.bind(main,ctx,coachLoop());window.ByTimeWeight.bind(main,ctx)}}
     else if(key==='nutrition'&&window.ByTimeNutrition)window.ByTimeNutrition.render(main,ctx);
     else if(key==='training'&&window.ByTimeTraining)window.ByTimeTraining.render('training',main,ctx);
     else {
@@ -208,6 +239,7 @@
       if(key==='insights'){
         window.ByTimePerformance?.mount(main,ctx);
         window.ByTimeBodyHeatmap?.mount(main,ctx);
+        window.ByTimeActivityTrends?.mount(main,ctx);
       }
       if(key==='profile')window.ByTimeTrainingPlanner?.profile(main,ctx);
     }
@@ -256,7 +288,7 @@
     }
     if(action==='bench-video'){window.ByTimeBench.open(ctx,b.dataset.rvDate);return}
     if(action==='motion'&&b.dataset.rvDate){window.ByTimeSquat.open({...ctx,entryDate:b.dataset.rvDate});return}
-    if(action==='day-reviews'){window.ByTimeReviews.open(ctx,b.dataset.rvDate,b.dataset.rvKind||b.dataset.rvSection,b.dataset.rvInline);return}
+    if(action==='day-reviews'){window.ByTimeReviews.open(ctx,b.dataset.rvDate,b.dataset.rvKind||b.dataset.rvSection,b.dataset.rvInline,b.dataset.raId);return}
     if(action==='photo-review'){window.ByTimeFeatures.open('photo',{...ctx,entryDate:b.dataset.rvDate});return}
     if(action==='companion'){window.ByTimeCompanion.open(ctx);return}
     if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}
@@ -290,7 +322,7 @@
       navigate(b.dataset.journalRoute);return;
     }
 
-    if(b.dataset.range){period=Number(b.dataset.range)===7?7:30;$('.trend-card').outerHTML=trend(state);document.querySelector('[data-range="'+period+'"]').focus({preventScroll:true});return}
+    if(b.dataset.range){period=Number(b.dataset.range)===7?7:30;$('.trend-card').outerHTML=trend(state);window.ByTimeWeight.bind($('.trend-card'),ctx);document.querySelector('[data-range="'+period+'"]').focus({preventScroll:true});return}
     if(b.dataset.workEdit){
       window.ByTimeTraining?.open('edit-workout',ctx,Number(b.dataset.workEdit));
       return;

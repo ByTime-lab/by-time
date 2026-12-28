@@ -8,21 +8,38 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
   await wait(()=>js('!!document.querySelector(".bs-card:not([hidden])")'),'每日卡片未生成');
   const contains=value=>js('document.querySelector(".bs-card").textContent.includes('+JSON.stringify(value)+')');
   assert.ok(await contains('杠铃深蹲'));
-  assert.ok(await contains('饮食'));
+  assert.equal(await contains('饮食'),false);
+  assert.equal(await contains('体重变化'),false);
+  assert.equal(await js("!!document.querySelector('[data-native-share]')"),false);
+  await click('dialog [value=nutrition]');
+  await wait(()=>contains('饮食'),'饮食汇总未显示');
+  await click('dialog [value=weight]');
+  await wait(()=>contains('体重变化'),'体重变化未显示');
   await click('dialog [value=weight]');
   assert.equal(await contains('体重变化'),false);
   await click('dialog [value=load]');
-  assert.ok(await contains('动作负重变化'));
+  await wait(()=>contains('动作负重变化'),'负重变化未显示');
   assert.match(await js('document.querySelector(".bs-card").textContent'),/杠铃深蹲 · 80 公斤 → 80 公斤/);
+  await click('.bs-picks summary');
+  await click('.bs-picks input:nth-of-type(1)');
+  const picked=()=>js("[...document.querySelectorAll('.bs-picks input:checked')].map(el=>el.value)");
+  assert.equal((await picked()).length,1);
+  assert.equal(await contains('杠铃深蹲'),false);
   await fill('[name=share-period]','week');
   await wait(()=>contains('这一周'),'每周范围未生效');
-  assert.ok(await contains('饮食与训练趋势'));
+  assert.equal((await picked()).length,1);
+  assert.equal(await contains('杠铃深蹲'),false);
+  assert.equal(await contains('饮食与训练趋势'),false);
+  await click('dialog [value=trend]');
+  await wait(()=>contains('饮食与训练趋势'),'趋势未显示');
   await view(390,844);
   await language('手机分享卡');
   await shot('share-mobile');
   await fill('[name=share-period]','year');
   await wait(()=>contains('这一年'),'年度范围未生效');
   await language('年度分享卡');
+  assert.equal((await picked()).length,1);
+  assert.equal(await contains('杠铃深蹲'),false);
   await js(`(()=>{
     const allocate=URL.createObjectURL.bind(URL);
     URL.createObjectURL=(value)=>{window.__downloadBlob=value;return allocate(value)};
@@ -33,9 +50,24 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
     };
   })()`);
   await click('[data-share-download]');
-  assert.match(await js('window.__downloadName'),/\.png$/);
+  assert.equal(await js('window.__downloadName'),'步时-分享卡.png');
   assert.equal(await js('window.__downloadBlob.type'),'image/png');
   assert.deepEqual(await js('window.__downloadBlob.slice(0,8).arrayBuffer().then(x=>Array.from(new Uint8Array(x)))'),[137,80,78,71,13,10,26,10]);
+  await click('dialog [data-close]');
+  await js(`(()=>{
+    const local=window.fetch;
+    window.fetch=(url,...rest)=>{
+      const target=new URL(url,location.href);
+      if(target.pathname==='/api/report')target.searchParams.delete('view');
+      return local(target,...rest)
+    };
+    window.restoreTestFetch=()=>window.fetch=local
+  })()`);
+  await click('[data-share-period="day"]');
+  await wait(()=>js("document.querySelector('.bs-feedback').innerText.includes('请更新')"),'旧版完整报告不应当作卡片');
+  assert.equal(await js("!!document.querySelector('.bs-card canvas')"),false);
+  assert.equal(await js("document.querySelector('[data-share-copy]').disabled"),true);
+  await js("window.restoreTestFetch();true");
   await click('dialog [data-close]');
   await click('[data-notebook-export]');
   const output=()=>js('document.querySelector("dialog textarea").value');

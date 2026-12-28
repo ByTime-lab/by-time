@@ -64,6 +64,8 @@ class NextMealTests(unittest.TestCase):
         self.assertEqual(before, self.db.total_changes)
         self.assertEqual(draft["mealName"], "晚餐")
         self.assertEqual(draft["intake"]["pending"], 2)
+        self.assertTrue(draft["provisional"])
+        self.assertEqual(len(draft["incompleteIds"]), 1)
         self.assertEqual(set(draft["intake"]["amountSources"]), {"weighed", "photo"})
         sources = draft["intake"]["amountSources"]
         self.assertEqual(sources["weighed"]["kcal"], 143)

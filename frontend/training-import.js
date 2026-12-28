@@ -349,7 +349,7 @@
       updateSummary();
       let committed=false, failure='';
       try{
-        const saved=await ctx.api('workout-import/apply',{method:'POST',body:JSON.stringify({...payload,requestId})});
+        const saved=await ctx.api('workout-import/apply',{method:'POST',body:JSON.stringify({...payload,requestId,...ctx.workoutGuard})});
         committed=true;
         if(dialog.dialog.isConnected){
           dialog.finish();

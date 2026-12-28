@@ -169,6 +169,7 @@
     $('stats').replaceChildren(...Object.entries(counts).map(([k,v])=>node('span',actions[k]+' '+v)),
       node('span','已匹配 '+data.matching),node('span','跳过 '+data.excluded));
     if(data.reviewDays?.length)list.prepend(node('p','更新 '+data.reviewDays.length+' 天的分析副本，仅供回看，不计入训练或餐食。'));
+    if(data.heldTraining?.length)list.prepend(node('p',data.heldTraining.join('、')+' 的训练时段不唯一。确认同步后暂停这些日期的训练提醒，保留各动作记录。','warn'));
     if(data.heldMeals?.length)list.prepend(node('p','已暂缓 '+data.heldMeals.join('、')+' 的部分餐食。请勾选已核对的照片估算餐食后重新比对，避免重复。','warn'));
     if(data.legacyMeals?.length)list.prepend(node("p","已跳过 "+data.legacyMeals.join("、")+" 的餐食。私有日记已有旧版合计，核对并移除旧合计后才能同步逐餐明细。","warn"));
     $('recipient').textContent='接收方　'+site+' · '+short(identity.account)+'。用于更新个人日记与计划。仅在两边确认后完成。';
@@ -265,13 +266,13 @@
     const prompts=[
       ['动作视频','只统计完整动作，逐次标注原片中的下放、最低点、推起结束时间。写明机位限制、可见证据和改进提示。重量和主观强度以我的自述为准。'],
       ['餐食照片','分餐拆出食材和重量，标明称量、价格换算或目测。区分生熟重，单列米饭和调料，估算热量与蛋白质、碳水和脂肪。'],
-      ['训练内容','核对实际完成的动作、组次、重量和主观强度。分别列出热身、正式组、失败尝试和未完成计划。']
+      ['训练内容','核对实际完成的动作、组次、重量和主观强度，每项附一句动作说明。分别列出热身、正式组、失败尝试和未完成计划。']
     ];
     for(const [label,detail] of prompts){
       const action=node('button',label);
       action.type='button';
       action.onclick=async()=>{
-        const instruction='@步时 请分析这份'+label+'。'+detail+'先核对日期、已有日记与分析，保存分析，暂不新增训练或饮食记录。';
+        const instruction='@步时 请分析这份'+label+'。'+detail+'先核对日期、已有日记与分析，用步时的保存分析工具存为草稿，暂不新增训练或饮食记录。';
         try{
           await navigator.clipboard.writeText(instruction);
           status.textContent='已复制'+label+'指令。请在步时对话中粘贴。';

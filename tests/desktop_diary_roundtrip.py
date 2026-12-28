@@ -50,9 +50,9 @@ class BuiltSite(Intercepted):
             r=self.exchange(url=str(request.Uri),method=str(request.Method),headers=headers,body=payload)
             mime, body, status=r["type"],b64decode(r["data"]),r["status"]
             if status >= 400:
-                self.errors.append((status,str(request.Uri),body[:80]))
+                self.errors.append(("unexpected response",status))
         except Exception as e:
-            self.errors.append(str(e))
+            self.errors.append(("request failed",type(e).__name__))
         event.Response = sender.Environment.CreateWebResourceResponse(
             MemoryStream(Array[Byte](body)), status, "OK", "Content-Type: "+mime+"\r\nCache-Control: no-store")
 
@@ -97,9 +97,10 @@ def main(tmp):
                     if state and fn(state):
                         return state
                     if state and state.get("status"):
-                        raise AssertionError(state)
+                        raise AssertionError(state.get("code"))
                     sleep(.15)
-                raise AssertionError((state,BuiltSite.starts,BuiltSite.kinds))
+                details={k:state.get(k) for k in ("code","verified","holds","count","checkMeals","invalid","legacy")}
+                raise AssertionError((details,BuiltSite.starts,BuiltSite.kinds,client(".ad-proof"),client(".ad-proof[hidden]")))
 
             def client(selector):
                 return window.evaluate_js("Boolean(document.querySelector("+json.dumps(selector)+"))")
@@ -119,6 +120,18 @@ def main(tmp):
                 window.evaluate_js("document.querySelector('#ad-form').requestSubmit()")
                 wait(lambda s:s["incoming"]==1 and s["enabled"])
                 assert BuiltSite.starts==[True]
+                # Hidden WebView2 suppresses visibility-based polling. Reopen as
+                # a user would after completing consent in another window.
+                wait(lambda s:s.get("verified"))
+                window.evaluate_js("document.querySelector('.ad-dialog [data-close]').click()")
+                wait(lambda _:not client(".ad-dialog[open]"))
+                window.evaluate_js("document.querySelector('[data-auto-row] button').click()")
+                wait(lambda s:s.get("verified") and client(".ad-dialog[open] .ad-proof:not([hidden])"))
+                window.evaluate_js("document.querySelector('.ad-proof summary').click()")
+                wait(lambda s:s.get("verified") and client('[data-proof="diary"][data-ok=true]'))
+                details=window.evaluate_js("document.querySelector('.ad-proof').innerText")
+                assert "内置窗口" in details and "手机推送" in details and "状态未知" in details
+                assert "尚未验证" in details and "复制只读检查指令" in details and ORIGIN not in details
                 window.evaluate_js("document.querySelector('.ad-dialog [data-close]').click()")
                 with closing(store.connect()) as db, db:
                     from backend import diary_sync

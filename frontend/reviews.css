@@ -122,3 +122,85 @@
 @media(max-width:530px){
   .bt-record-actions:has(.rv-inline){flex-wrap:wrap}
 }
+
+/* Structured drafts are kept separate from totals until the diary confirms. */
+.ra-home,.ra-start,.ra-choices,.ra-actions,.ra-editor,.ra-names,.ra-grid,.ra-local details{min-width:0}
+.ra-home,.ra-actions,.ra-choices{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.ra-home[hidden],.ra-drafts[hidden],.ra-local textarea[hidden]{display:none!important}
+.ra-home{padding:8px 13px;background:var(--olive);color:var(--text);border-radius:12px;margin:10px 0;font-size:14px}
+.ra-home button,.ra-more{padding:8px 12px;color:var(--lime);background:var(--inset);border:0;cursor:pointer;font-weight:650;border-radius:8px}
+.ra-home small{margin-left:auto;color:var(--muted)}
+.ra-drafts{display:grid;gap:6px;margin:0;min-width:0}
+.ra-card{display:grid;grid-template-columns:minmax(105px,1fr) minmax(0,2fr) auto;gap:16px;align-items:center;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--lime);border-radius:12px;padding:12px 15px;cursor:pointer}
+.ra-card:hover{border-color:var(--lime)}
+.ra-card b{display:block;font-size:14px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.ra-card .rv-macros div{background:var(--inset)}
+.ra-card small,.ra-sample{color:var(--muted);font-size:13px;line-height:1.8}
+.ra-forward,.ra-ok{color:var(--lime);font-weight:650}
+.ra-dialog.fx-dialog{width:min(734px,96vw)}
+.ra-dialog article{position:relative}
+.ra-start{border-block:1px solid var(--line);display:grid;gap:9px;padding:12px 0}
+.ra-choices button,.ra-start [data-ra-chat]{color:var(--lime)!important;background:var(--olive)!important}
+.ra-choices label{display:inline-flex;gap:8px;align-items:center;font-size:.9rem}
+.ra-dialog small,.ra-local small{display:block;color:var(--muted);font-size:13px;line-height:1.65}
+.ra-local{font-size:13px;border-top:1px solid var(--line);padding-top:9px;overflow-wrap:anywhere}
+.ra-local summary,.ra-editor summary{cursor:pointer;color:var(--lime);padding:4px 0}
+.ra-local [data-ra-context]{max-height:118px;overflow:auto}
+.ra-local textarea,.ra-start textarea{width:100%;max-width:100%;font:inherit;padding:8px;background:var(--inset);color:var(--text);border:1px solid var(--line);border-radius:9px}
+[data-ra-note]:empty{display:none}
+[data-ra-cue]{display:block;color:var(--muted);line-height:1.6;width:100%;font-size:13px}
+.ra-actions{justify-content:flex-end}
+.ra-actions small{margin-right:auto}
+.ra-actions button:disabled{opacity:.52}
+.ra-active>:not(:first-child):not(.ra-editor){display:none}
+.ra-editor,.ra-editor fieldset{display:grid;gap:10px;min-width:0;margin:0;border:0;padding:0}
+.ra-editor fieldset{border-top:1px solid var(--line);padding:9px 0 4px}
+.ra-editor legend{padding-right:10px;color:var(--lime);font-size:13px}
+.ra-names,.ra-grid{display:grid;gap:8px;grid-template-columns:minmax(96px,1fr) minmax(0,3fr)}
+.ra-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,98px),1fr))}
+.ra-editor label{display:grid;gap:4px;color:var(--muted);font-size:13px;align-content:end;min-width:0;overflow-wrap:anywhere}
+.ra-editor label:has([type=checkbox]){display:flex;align-items:center}
+.ra-editor input:not([type=checkbox]),.ra-editor select,.ra-start select{font:inherit;color:var(--text);background:var(--fx-bg);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:0;width:100%;min-height:40px;font-size:15px}
+.ra-editor input[type=checkbox]{accent-color:var(--lime)}
+.ra-start select{width:auto}
+.ra-editor [data-ra-output]{font-size:14px;line-height:1.6}
+.ra-editor [data-ra-output]:empty{display:none}
+.ra-editor .ra-actions{position:sticky;bottom:-1px;background:var(--fx-input);padding-block:7px}
+@media(max-width:740px){
+  .ra-card{grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:10px}
+  .ra-card .rv-macros,.ra-card .ra-sample{grid-column:1/-1;grid-row:2}
+  .ra-card .rv-macros b{font-size:13px}
+  .ra-card .rv-macros div{padding:6px 9px}
+  .ra-dialog.fx-dialog{width:100%;max-width:100%}
+  .ra-editor .ra-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ra-editor .ra-names{grid-template-columns:88px minmax(0,1fr)}
+  .ra-editor .ra-actions .fx-btn{flex:1}
+}
+.rv-day:has(.ra-active)>.ra-start,.rv-day:has(.ra-active) [data-rv-index]:not(.ra-active),
+.rv-day:has(.ra-active)>.br-sub,.rv-day:has(.ra-active) [data-rv-load],.rv-day:has(.ra-active) [data-rv-settings]{display:none}
+.ra-editor>p{padding-bottom:3px}
+.ra-after{display:flex;gap:3px 13px;flex-wrap:wrap;margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.ra-after strong{width:100%;color:var(--lime)}
+.ra-after span{white-space:nowrap}
+.ra-after b{font-weight:600}
+.br-feedback{display:grid;gap:14px;min-width:0}
+.br-feedback [hidden],.br-dialog [hidden]{display:none!important}
+.br-feedback .fx-note:empty{display:none}
+.br-feedback :is(select,input){min-width:0}
+.br-feedback fieldset{display:flex;flex-wrap:wrap;gap:5px;padding:0;margin:0;min-width:0;border:0}
+.br-feedback fieldset label,.br-next,.br-feedback footer,.br-cue{display:flex;align-items:center;gap:7px}
+.br-feedback fieldset label{min-height:42px;flex:auto;justify-content:center;background:var(--inset);border:1px solid var(--line);border-radius:9px;cursor:pointer}
+.br-feedback label{font-size:14px}
+.br-feedback input{accent-color:var(--lime)}
+.br-feedback legend{margin-bottom:6px;font-size:13px}
+.br-feedback footer{justify-content:flex-end;flex-wrap:wrap}
+.br-cue{padding:6px 10px;background:var(--inset);border-radius:10px;border-inline-start:3px solid var(--lime);
+  justify-content:space-between;flex-wrap:wrap;color:var(--text);font-size:14px;margin:7px 0}
+.br-cue button{min-height:40px;background:transparent;border:0;color:var(--lime);font-size:12px;cursor:pointer}
+.bt-record-actions:has([data-bt=bench-feedback]){flex-wrap:wrap}
+.br-feedback .fx-field select{max-width:100%}
+.br-warning{font-size:13px;line-height:1.5;color:var(--muted)}
+.br-times.br-unsplit{grid-template-columns:auto 1fr;display:grid;gap:8px}
+.br-times.br-unsplit span:last-child{white-space:normal;text-align:right;line-height:1.5}
+.br-highlight{padding:9px 10px;background:var(--inset);border-radius:8px;font-size:13px;line-height:1.65}
+.br-dialog [data-br-confirm]{color:var(--lime);border:1px solid var(--line);min-height:42px;background:var(--inset);padding-inline:12px;border-radius:8px}

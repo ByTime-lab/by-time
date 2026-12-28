@@ -84,8 +84,11 @@ def samples(data):
 
 
 def preview(store, db, uid, data):
+    from . import diary_guard, metric_changes
     rows, duplicates = samples(data)
-    saved = {m['date']:m for m in store.records(db,uid,'metrics',min(x['date'] for x in rows),max(x['date'] for x in rows))}
+    relevant = {x['date'] for x in rows}
+    existing = store.records(db, uid, 'metrics', min(relevant), max(relevant))
+    saved = {m['date']:m for m in metric_changes.decorate(db, uid, [m for m in existing if m['date'] in relevant])}
     outstanding = []
     for x in rows:
         found = db.execute('SELECT 1 FROM device_receipts WHERE user_id=? AND fingerprint=?',
@@ -95,12 +98,18 @@ def preview(store, db, uid, data):
             duplicates += 1
         else:
             outstanding.append({**x,'old':old})
-    return dict(rows=outstanding,fields=fields(),duplicates=duplicates,token=digest([uid,outstanding,duplicates]))
+    # Equal values are not proof that a user is still editing the same
+    # reading. Reject a late preview after replacement or reauthorization.
+    marks = [(d, saved[d]['metricIdentity'], saved[d]['metricVersion']) for d in sorted(saved)]
+    return dict(rows=outstanding,fields=fields(),duplicates=duplicates,
+                token=digest([uid, diary_guard.stamp(db,uid), marks, outstanding, duplicates]))
 
 
 def apply(store, db, uid, data):
     if data.get('confirm') is not True or type(data.get('overwrite',False)) is not bool:
         raise ValueError('请先核对本次健康数据。')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     batch = preview(store,db,uid,data.get('file'))
     if data.get('token') != batch['token']:
         raise ValueError('健康记录已变化，请重新预览。')

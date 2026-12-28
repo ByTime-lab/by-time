@@ -1,6 +1,6 @@
 import unittest
 
-from backend.reports import build_report
+from backend.reports import build_report, card_report, load_card
 
 
 def workout(name, exercise_id, day, weight, actual):
@@ -68,10 +68,61 @@ class Reports(unittest.TestCase):
     def test_year_rollup_uses_calendar_months_and_validates_span(self):
         result=build_report(self.state,"2026-01-01","2026-12-31","year")
         self.assertEqual(len(result["trend"]),12)
-        self.assertEqual(result["trend"][0]["kcal"],422)
+        self.assertIsNone(result["trend"][0]["kcal"])
+        self.assertEqual(result["summary"]["validDays"],0)
+        self.state["completedMealDays"]=["2026-01-05","2026-01-06"]
+        result=build_report(self.state,"2026-01-01","2026-12-31","year")
+        self.assertEqual(result["trend"][0]["kcal"],635)
+        self.assertEqual(result["summary"]["validDays"],1)
+        self.assertEqual(result["trend"][0]["validDays"],1)
         self.assertIsNone(result["trend"][1]["kcal"])
         self.assertEqual(result["summary"]["energyDays"],2)
         with self.assertRaises(ValueError):
             build_report(self.state,"2026-02-01","2026-01-01")
         with self.assertRaises(ValueError):
             build_report(self.state,"2025-01-01","2026-02-01")
+
+
+    def test_card_projection_does_not_reuse_personal_notebook_details(self):
+        self.state['meals'][0].update(name='隐藏餐名')
+        self.state['workouts'][0].update(name='隐藏动作名',notes='隐藏备注',effort=9)
+        self.state['workouts'].append(dict(workout("用户自定义标题",100004,"2026-01-06",12,3),
+                                            notes="隐私内容",effort=9,videoTiming={"raw":"原片路径"}))
+        self.state['workouts'].append(workout("仅有安排",100005,"2026-01-06",90,0))
+        result=card_report(self.state,'2026-01-01','2026-01-07','week')
+        self.assertNotIn('dishes',result)
+        self.assertIn('自定义动作',[m['name'] for m in result['movements']])
+        self.assertNotIn(100005,[m['exerciseId'] for m in result['movements']])
+        self.assertTrue(all(m['effort'] is None for m in result['movements']))
+        self.assertNotRegex(str(result),'隐藏|小炒|鸡蛋面|用户自定义标题|隐私内容|仅有安排|原片路径|清蒸鱼')
+        self.assertEqual(result['days'][4]['meals'],1)
+        self.assertEqual(self.state['meals'][0]['name'],'隐藏餐名')
+        self.assertEqual(self.state['workouts'][0]['name'],'隐藏动作名')
+        self.assertEqual(result['summary']['sets'],sum(row['completedSets'] for row in self.state['workouts']))
+
+
+    def test_card_sections_require_explicit_fields_before_reading(self):
+        from unittest.mock import Mock
+        store = Mock()
+        store.records.return_value = self.state["workouts"]
+        db = Mock()
+        db.execute.side_effect = AssertionError("展示训练不能读取体重或饮食")
+        result = load_card(store,db,2,"2026-01-05","2026-01-06","day","training")
+        store.records.assert_called_once_with(db,2,"workouts","2026-01-05","2026-01-06")
+        self.assertFalse(result["improvements"] or result["loadChanges"])
+        self.assertEqual(result["weight"]["count"],0)
+        self.assertFalse(result["summary"]["meals"])
+        with self.assertRaises(ValueError):
+            load_card(store,db,2,"2026-01-05","2026-01-06","day","notes,profile")
+
+
+    def test_unmeasured_prior_day_cannot_support_an_all_time_record(self):
+        result = self.state["workouts"]
+        partial = workout("深蹲",1,"2026-01-04",0,1)
+        result.append({**partial, "weightUnknown":True})
+        card = card_report(self.state,"2026-01-06","2026-01-06")
+        self.assertFalse(card["improvements"])
+        # The two endpoints themselves remain measured and comparable.
+        self.assertEqual(card["loadChanges"][0]["delta"],1)
+        result[-1].update(weight=68, weightUnknown=False)
+        self.assertEqual(card_report(self.state,"2026-01-06","2026-01-06")["improvements"][0]["delta"],1)

@@ -344,12 +344,13 @@ def apply_batch(db, uid, data, store, validate_day):
     if existing:
         if existing["signature"] != signature:
             raise ValueError("导入内容已改变，请重新预览后确认。")
-        return {"ok": True, "created": 0, "ids": json.loads(existing["record_ids"]), "alreadyImported": True}
+        return {"ok": True, "created": 0, "ids": workout_sets.proof(db, uid, "import", request_key, json.loads(existing["record_ids"])), "alreadyImported": True}
     for row in workouts:
         if "newExercise" in row:
             row["exerciseId"] = exercise_catalog.register(db, uid, row.pop("newExercise"), EXERCISES, ALIAS_KEYS)
     catalog = store.exercise_map(db, uid)
     prepared = [prepare_workout(row, catalog=catalog) for row in workouts]
     ids = _store_prescriptions(db, uid, store, prepared, individual)
+    workout_sets.proof(db, uid, "import", request_key, ids, save=True)
     db.execute("INSERT INTO workout_imports VALUES (?,?,?,?)", (uid, request_key, signature, json.dumps(ids)))
     return {"ok": True, "created": len(ids), "ids": ids}

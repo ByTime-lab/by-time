@@ -1,0 +1,536 @@
+// Transport-free adapter for an already signed-in host. Capabilities are
+// objects scoped to one account. Drop the object on logout or account change.
+import {classify,localFood,sameFood} from './diary-intent.mjs';
+
+const messages = {
+  saved:'私有日记已写入并核对。', recovered:'回读已核对这条记录。', same:'已有相同记录，没有再记一笔。',
+  clarify:'请先核对要处理的那条记录。', unsupported:'当前连接缺少所需工具。',
+  authorization:'当前授权不足或已变化，请重新核对。', conflict:'记录已变化，请先核对最新内容。',
+  rejected:'日记未接受请求，请核对原记录。', pending:'尚未核实写入结果，请先重查。', failed:'读取失败，请稍后重查。',
+  preview:'只读草案。', read:'已读取私有日记。', handoff:'等待核对，不会自动写入。'
+};
+export const result = (status,info={}) => Object.freeze({...info,status,message:messages[status],desktop:'unverified'});
+const validVersion = v => Number.isSafeInteger(v) && v>=0;
+const validId = id => typeof id==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id);
+export const validDate = date => typeof date==='string' && /^\d{4}-\d\d-\d\d$/.test(date)
+  && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date);
+const cleanName = s => typeof s==='string' && /^[\p{Script=Han}（）()·、 ，%0-9]{1,80}$/u.test(s)
+  && !/(?:\d{6}|密码|密钥|账户|电话|地址|身份证|验证码|口令|手机号|账号)/.test(s.normalize('NFKC'));
+const gram = g => Number.isFinite(g)&&g>=.01&&g<=10000&&Math.abs(Math.round(g*100)-g*100)<1e-6;
+const item = ({name,grams,foodId}) => ({name,grams,...(foodId!==undefined?{foodId}:{})});
+const isItem = v => localFood(v?.name) && cleanName(v.name) && gram(v.grams)
+  && (v.foodId===undefined || sameFood(v.foodId,v.name));
+const matches = (a,b) => a?.name===b.name && a.grams===b.grams && (b.foodId===undefined||a.foodId===b.foodId);
+const sameItems = (a,b) => Array.isArray(a)&&a.length===b.length&&a.every((v,i)=>matches(v,b[i]));
+const sameMeal = (a,b) => a?.slot===b.slot && sameItems(a.items,b.items) && a.source===b.source;
+const slots = new Set(['早餐','午餐','晚餐','加餐','其他']);
+const writable = new Set(['log_day','update_meals','correct','schedule','step','save_analysis','resolve_analysis']);
+const readable = new Set(['connect','history','profile','nutrition','next_plan','diet_plan','estimate_meal','analyses']);
+const macros = ['kcal','protein','carbs','fat'];
+const nutrients = [...macros,'fiber'];
+const nutrient = value => value===null || Number.isFinite(value)&&value>=0&&value<=10000000;
+const summary = day => Object.fromEntries(macros.map(k=>{
+  const value=day.nutrition?.totals?.[k];
+  return [k,nutrient(value)?value:null];
+}));
+// Never interpret values supplied by a host exception, including accessors.
+const issues=new WeakMap();
+const maybe = err => issues.get(err)??'failed';
+export {maybe as issueCode};
+class DiaryIssue extends Error {
+  constructor(code) { super(messages[code]); this.code=code; issues.set(this,code); }
+}
+function requireValid(ok,code='failed') { if (!ok) throw new DiaryIssue(code); }
+const object = v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+// Tool envelopes may carry a transport status as well as a typed result.
+// Do not accept unknown or contradictory denial codes as a successful call.
+const success=new Set(['ok','success','200','201','202','204']);
+const domainStatus={
+  step:new Set(['待办','完成']),
+  diet_plan:new Set(['ready','completed','unknown_allergen','target_missing','intake_missing','target_reached','no_match'])
+};
+function accepted(response,name) {
+  requireValid(object(response));
+  const normalized=v=>String(v).trim().toLowerCase();
+  requireValid(!response.isError&&!response.error&&!response.errors?.length &&
+    ['ok','success','authorized','allowed'].every(k=>!(k in response)||response[k]===true),'rejected');
+  for(const k of ['code','statusCode','errorCode','status']){
+    if(response[k]===undefined||response[k]===null)continue;
+    const value=response[k];
+    requireValid((typeof value==='string'||typeof value==='number')&&
+      (success.has(normalized(value))||k==='status'&&domainStatus[name]?.has(value)),'rejected');
+  }
+}
+
+// Keep tool output inside the authenticated session. Nothing below opens a
+// service, stores a prompt, reconstructs credentials or trusts returned links.
+// A single session may expose several adapters. Serialise all mutations
+// through re-read, including a retry following a lost response.
+export const writing=new WeakSet();
+// Only compare like-for-like identifiers when a host exposes them. A missing
+// field is never evidence of identity. Never log it or return it to the model.
+const subjects=new WeakMap();
+const revoked=new WeakMap();
+function retire(access,generation){
+  let closed=revoked.get(access);
+  if(!closed)revoked.set(access,closed=new Set());
+  closed.add(generation);
+}
+const identifiers=['account','accountId','subject','userId','diaryAccount'];
+function checkFlags(envelope){
+  requireValid(object(envelope),'failed');
+  for(const key of ['authorized','allowed','connected','diaryConnected'])
+    requireValid(!(key in envelope)||envelope[key]===true,'authorization');
+  for(const key of ['revoked','expired','disconnected'])
+    requireValid(!(key in envelope)||envelope[key]===false,'authorization');
+  for(const key of ['stale','truncated','partial','unsynced'])
+    requireValid(!(key in envelope)||envelope[key]===false,'conflict');
+}
+function checkSubject(access,generation,envelope) {
+  let binding=subjects.get(access);
+  if(!binding||binding.generation!==generation){
+    if(binding)retire(access,binding.generation);
+    binding={generation,values:new Map()};
+    subjects.set(access,binding);
+  }
+  for(const key of identifiers){
+    if(!Object.hasOwn(envelope,key))continue;
+    const id=envelope[key];
+    requireValid((typeof id==='string'&&id.trim().length>0&&id.length<=128)||Number.isSafeInteger(id),'authorization');
+    requireValid(!binding.values.has(key)||binding.values.get(key)===id,'authorization');
+    binding.values.set(key,id);
+  }
+}
+export function diarySession({getAccess,invoke}) {
+  const access=getAccess();
+  requireValid(access&&Array.isArray(access.tools),'authorization');
+  const generation=access.generation;
+  const accountKeys=identifiers.filter(k=>Object.hasOwn(access,k));
+  const initialTools=new Set(access.tools);
+  const initialWrite=access.write instanceof Set ? new Set(access.write) : new Set();
+  const used=new Map();
+  function assertScope(envelope) {
+    // Explicit logout invalidates all outstanding drafts under this grant.
+    // Granting access again requires a fresh object or a fresh generation.
+    if(getAccess()!==access||access.generation!==generation)retire(access,generation);
+    requireValid(!revoked.get(access)?.has(generation),'authorization');
+    try {checkFlags(access)}
+    catch(e){if(maybe(e)==='authorization')retire(access,generation);throw e}
+    requireValid(Array.isArray(access.tools)
+      && accountKeys.every(k=>Object.hasOwn(access,k))
+      && identifiers.every(k=>!Object.hasOwn(access,k)||accountKeys.includes(k)),'authorization');
+    // A decision assembled from several reads is no longer authorized if
+    // one of those sources disappears while a later call is in flight.
+    for(const [tool,write] of used){
+      requireValid(Array.prototype.includes.call(access.tools,tool),'authorization');
+      if(write)requireValid(access.write instanceof Set && Set.prototype.has.call(access.write,tool),'authorization');
+    }
+    checkSubject(access,generation,access);
+    if(envelope!==undefined){
+      checkFlags(envelope);
+      checkSubject(access,generation,envelope);
+    }
+  }
+  assertScope();
+  function allow(name,write=false) {
+    assertScope();
+    const tool='bytime_'+name;
+    requireValid((write?writable:readable).has(name)&&initialTools.has(tool)
+      && Array.prototype.includes.call(access.tools,tool),'unsupported');
+    if(write) requireValid(initialWrite.has(tool)&&access.write instanceof Set
+      && Set.prototype.has.call(access.write,tool),'authorization');
+    return tool;
+  }
+  // Validate every object in the copy before a client can use even one
+  // measurement or ingredient. A denied child invalidates the whole reply.
+  function checkSnapshot(value){
+    let count=0;
+    const branch=new WeakSet();
+    function visit(v,depth){
+      if(v===null||typeof v!=='object')return;
+      requireValid(depth<=48 && ++count<=250000 && !branch.has(v),'conflict');
+      branch.add(v);
+      if(Array.isArray(v)){
+        requireValid(Reflect.ownKeys(v).length===v.length+1,'conflict');
+        for(let i=0;i<v.length;i++){
+          requireValid(Object.hasOwn(v,i),'conflict');
+          visit(v[i],depth+1);
+        }
+      }else{
+        requireValid(Object.getPrototypeOf(v)===Object.prototype,'conflict');
+        checkFlags(v);
+        checkSubject(access,generation,v);
+        for(const child of Object.values(v))visit(child,depth+1);
+      }
+      branch.delete(v);
+    }
+    visit(value,0);
+    assertScope();
+  }
+  async function call(name,args={},write=false) {
+    const tool=allow(name,write);
+    used.set(tool,write);
+    const input=structuredClone(args);
+    allow(name,write);
+    let raw;
+    try { raw=await invoke(tool,input,access); }
+    catch { allow(name,write); throw new DiaryIssue('failed'); }
+    allow(name,write);
+    accepted(raw,name);
+    requireValid(!('content' in raw) || raw.structuredContent,'failed');
+    const value=raw.structuredContent??raw;
+    if(value!==raw)accepted(value,name);
+    assertScope(raw);
+    if(value!==raw)assertScope(value);
+    // Validate the immutable-in-practice snapshot after copying, not only a
+    // transient object returned by a host that may reuse a response buffer.
+    const snap=structuredClone(value);
+    accepted(snap,name);
+    checkSnapshot(snap);
+    if(name==='history'&&Array.isArray(snap.daily)){
+      for(const day of snap.daily){
+        requireValid(object(day),'conflict');
+        for(const key of ['tasks','workouts','meals','benchmarks']){
+          if(Array.isArray(day[key]))for(const record of day[key]){
+            requireValid(object(record),'conflict');
+            requireValid(!Object.hasOwn(record,'date')||record.date===day.date,'conflict');
+            if(key==='tasks'){
+              checkSlot(record);
+              if(record.meal){
+                requireValid(!Object.hasOwn(record.meal,'date')||record.meal.date===day.date,'conflict');
+              }
+              for(const rows of [record.movements,record.meal?.items]){
+                if(rows===undefined)continue;
+                requireValid(Array.isArray(rows),'conflict');
+                for(const detail of rows){
+                  requireValid(object(detail)&&(!Object.hasOwn(detail,'date')||detail.date===day.date),'conflict');
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return snap;
+  }
+  async function connect() {
+    const c=await call('connect');
+    requireValid(c.diaryConnected===true,'authorization');
+    requireValid(validDate(c.today)&&c.timezone==='Asia/Shanghai','unsupported');
+    return c.today;
+  }
+  async function day(date,{confirmMealAbsence=false}={}) {
+    requireValid(validDate(date),'clarify');
+    const r=await call('history',{end:date,days:1,details:true});
+    requireValid(r.from===date&&r.to===date&&r.truncated===false&&Array.isArray(r.daily)&&r.daily.length<=1);
+    requireValid(!Object.hasOwn(r,'daysWithRecords')||r.daysWithRecords===r.daily.length,'conflict');
+    const d=r.daily[0];
+    requireValid(!r.daily.length||object(d),'conflict');
+    let v=d?.version;
+    if(!d) {
+      // A day with analyses or prior deletions may have a nonzero version.
+      const n=await call('nutrition',{date,details:false});
+      requireValid(n.date===date&&Array.isArray(n.meals)&&!n.meals.length,'conflict');
+      v=n.version;
+      if(v>0) {
+        const check=await call('history',{end:date,days:1,details:true});
+        requireValid(check.from===date&&check.to===date&&check.truncated===false&&
+          Array.isArray(check.daily)&&!check.daily.length&&
+          (!Object.hasOwn(check,'daysWithRecords')||check.daysWithRecords===0),'conflict');
+      }
+    }
+    requireValid(validVersion(v)&&(!d||d.date===date));
+    if(d)requireValid(v>0&&['meals','workouts','recovery','tasks','benchmarks','targets','training','reportedSessions']
+      .some(k=>d[k]!=null),'conflict');
+    const copy={date,version:v,meals:[],tasks:[],workouts:[],recovery:{},...d};
+    requireValid(object(copy.recovery)&&(!d?.training||Array.isArray(d.workouts)),'conflict');
+    // Detailed history legitimately omits both meals and nutrition on days
+    // with only training or recovery. Verify a missing meal list just before
+    // adding a meal or confirming removal, without extending training reads.
+    if(confirmMealAbsence&&d&&!Object.hasOwn(d,'meals')){
+      const n=await call('nutrition',{date,details:false});
+      requireValid(n.date===date&&n.version===v&&Array.isArray(n.meals)&&!n.meals.length,'conflict');
+    }
+    const allIds=new Set(['recovery','targets','mealsComplete']);
+    for(const k of ['meals','tasks','workouts','benchmarks']){
+      const rows=copy[k]??[];
+      requireValid(Array.isArray(rows));
+      for(const row of rows){
+        requireValid(validId(row?.id)&&!allIds.has(row.id),'conflict');
+        allIds.add(row.id);
+      }
+    }
+    requireValid((copy.nutrition?.meals??0)===copy.meals.length&&
+      (!copy.meals.length||Number.isFinite(copy.nutrition?.totals?.kcal)||copy.nutrition?.totals?.kcal===null));
+    if(copy.meals.length) {
+      requireValid(nutrients.every(k=>!Object.hasOwn(copy.nutrition.totals,k)||nutrient(copy.nutrition.totals[k])));
+      for(const k of nutrients){
+        const amounts=copy.meals.map(x=>x.totals?.[k]);
+        requireValid(amounts.every(n=>n==null||nutrient(n)),'conflict');
+        if(!Object.hasOwn(copy.nutrition.totals,k))continue;
+        const total=copy.nutrition.totals[k];
+        if(amounts.every(Number.isFinite))
+          requireValid(total!==null&&Math.abs(amounts.reduce((a,b)=>a+b,0)-total)<.011,'conflict');
+        else requireValid(total===null,'conflict');
+      }
+      const b=copy.breakdown;
+      if(b) requireValid(b.date===date&&b.version===v&&b.dayNutrients?.every(n=>
+        !nutrients.includes(n.key)||n.total===copy.nutrition.totals?.[n.key]),'conflict');
+    }
+    return copy;
+  }
+  return {allow,call,connect,day,access,generation,assertScope};
+}
+
+// Desktop slot rows are reminder clocks. The diary stores an adopted menu
+// or a training plan separately, with meal or movement details. A clock
+// alone neither consumes a meal nor identifies a workout to complete.
+const mealClocks=new Map([['breakfast','早餐'],['lunch','午餐'],['dinner','晚餐']]);
+const clockKinds=new Map([['training','训练'],['bed','就寝'],['measure','其他'],['recovery','其他']]);
+function checkSlot(task){
+  const key=task.slotKey;
+  if(key!==undefined){
+    const type=mealClocks.has(key)?'用餐':clockKinds.get(key);
+    requireValid(type!==undefined&&task.type===type,'conflict');
+  }
+  if(task.slotStatus!==undefined)
+    requireValid(['planned','active','skipped','done'].includes(task.slotStatus),'conflict');
+  if(task.meal!==undefined)requireValid(task.type==='用餐'&&slots.has(task.meal?.slot)&&
+    (key===undefined||mealClocks.get(key)===task.meal.slot),'conflict');
+  if(task.movements!==undefined)requireValid(task.type==='训练'&&Array.isArray(task.movements)&&
+    task.movements.length>0,'conflict');
+}
+export function hasPendingMeal(tasks,slot){
+  return tasks.some(t=>{
+    checkSlot(t);
+    return t.status==='待办'&&t.meal?.slot===slot;
+  });
+}
+export function hasPendingTraining(tasks,match){
+  return tasks.some(t=>{
+    checkSlot(t);
+    return t.status==='待办'&&t.type==='训练'&&t.movements?.some(match);
+  });
+}
+export function sameReminderClock(t,plan){
+  checkSlot(t);
+  if(t.type!==plan.type||t.meal||t.movements||t.end!==undefined||
+     t.slotStatus!==undefined&&t.slotStatus!=='planned')return false;
+  return plan.type==='训练'?t.slotKey==='training':plan.type==='用餐'&&mealClocks.has(t.slotKey)&&
+    mealClocks.get(t.slotKey)===plan.meal?.slot;
+}
+
+function mealIntent(d,intent,extra) {
+  const {slot,name,grams}=intent;
+  if (!cleanName(name)||!gram(grams)) return result('clarify');
+  if (intent.intent==='meal') {
+    if (!slots.has(slot)) return result('clarify');
+    const period=d.meals.filter(m=>m.slot===slot);
+    if (!extra) {
+      const exact=period.filter(m=>m.items?.length===1&&m.items[0].name===name&&m.items[0].grams===grams);
+      if(period.length===1&&exact.length===1&&exact[0].items.every(isItem)&&!exact[0].portionGrams&&!exact[0].cookedGrams&&!exact[0].dishes) return result('same',{id:exact[0].id,date:d.date,version:d.version,totals:summary(d)});
+      if(period.length)return result('clarify');
+    }
+    // A distinct extra portion only makes sense as an addition if there
+    // already is an actual. Do not bypass an unfulfilled meal plan.
+    if(hasPendingMeal(d.tasks,slot)&&!period.length)return result('clarify');
+    return {op:'add',input:{slot,items:[{name,grams}]}};
+  }
+  const hits=[];
+  for(const m of d.meals) if(!slot || m.slot===slot) {
+    m.items?.forEach((it,index)=>{if(it.name===name)hits.push({m,index});});
+  }
+  if (hits.length!==1) return result('clarify',{count:hits.length});
+  const {m,index}=hits[0];
+  if (m.taskId!==undefined||m.dishes||m.nutrients||m.portionGrams!==undefined||m.cookedGrams!==undefined||
+      !slots.has(m.slot)||!m.items.every(isItem)||m.items.length>35||
+      (m.source!==undefined&&!['实测','标签','估算','照片估算'].includes(m.source))) return result('clarify');
+  if (m.items[index].grams===grams) return result('same',{date:d.date,version:d.version,id:m.id,totals:summary(d)});
+  // The batch endpoint preserves description and time on the server.
+  const original={slot:m.slot,items:m.items.map(item),...(m.source?{source:m.source}:{})};
+  const input=structuredClone(original);
+  input.items[index].grams=grams;
+  return {op:'change',id:m.id,input,original};
+}
+
+function command(d,edit,extra) {
+  const {date,version}=d;
+  const {id,input,op}=edit;
+  if (op==='sleep') return ['log_day',{date,recovery:input}];
+  if (op==='remove') return ['correct',{date,id,version,action:'撤销'}];
+  if (op==='change') return ['update_meals',{date,version,updates:[{id,meal:input}]}];
+  return ['log_day',{date,meals:[input],...(extra?{occurrence:extra}:{})}];
+}
+
+// Tool responses may reorder object keys without changing any diary field.
+function equal(a,b) {
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  return Object.keys(a).length===Object.keys(b).length&&
+    Object.keys(a).every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+}
+const otherFields=['tasks','workouts','benchmarks','targets','reportedSessions'];
+function unchangedOthers(before,after,edit,id) {
+  const ignore=edit.op==='sleep'?undefined:id;
+  const elsewhere=d=>d.meals.filter(m=>m.id!==ignore);
+  if(!equal(elsewhere(before),elsewhere(after)))return false;
+  if(!otherFields.every(k=>equal(before[k],after[k])))return false;
+  const expected={...before.recovery,...(edit.op==='sleep'?edit.input:{})};
+  return Object.keys(expected).length===Object.keys(after.recovery).length&&
+    Object.entries(expected).every(([key,value])=>equal(value,after.recovery[key]));
+}
+
+function confirmed(d,after,edit,ack) {
+  const {op,input}=edit;
+  if (ack&&(!Array.isArray(ack.ids)||ack.ids.length!==1||!validId(ack.ids[0])||
+      (op==='sleep'&&ack.ids[0]!=='recovery')||(op==='remove'&&ack.ids[0]!==edit.id))) return null;
+  if (op==='sleep') {
+    return Object.entries(input).every(([k,v])=>after.recovery[k]===v) ? 'recovery' : null;
+  }
+  if(op==='remove') return !after.meals.some(m=>m.id===edit.id) ? edit.id : null;
+  const rows=after.meals.filter(m=>op==='change'?m.id===edit.id:!d.meals.some(old=>old.id===m.id));
+  if(rows.length!==1||!sameMeal(rows[0],input))return null;
+  const row=rows[0];
+  if(!Object.entries(edit.totals).every(([key,value])=>row.totals?.[key]===value))return null;
+  if(op==='change'){
+    const original=d.meals.find(m=>m.id===edit.id);
+    if(!original||!['description','time','taskId','dishes','nutrients','cookedGrams','portionGrams']
+      .every(k=>equal(row[k],original[k])))return null;
+  }
+  if(ack&&(!Array.isArray(ack.ids)||!ack.ids.includes(rows[0].id)))return null;
+  return rows[0].id;
+}
+
+const sameSnapshot = (left,right) => left.date===right.date&&left.version===right.version&&
+  ['meals','recovery','nutrition','training',...otherFields].every(k=>equal(left[k],right[k]));
+
+export function createDiary(host) {
+  const receipts=new WeakMap(),extras=new WeakMap();
+  async function withWrite(work){
+    const s=diarySession(host);
+    if(writing.has(s.access))return result('conflict');
+    writing.add(s.access);
+    try{return await work(s)}
+    finally{writing.delete(s.access)}
+  }
+  const safe = async fn => {try{return await fn()}catch(err){return result(maybe(err))}};
+  const bind = (status,info,state) => {
+    const receipt=result(status,info);
+    receipts.set(receipt,state);
+    return receipt;
+  };
+  async function finish(s,state,ack,error) {
+    const {before,edit}=state;
+    const {date,version}=before;
+    const pending=()=>bind('pending',{date},{...state,ack});
+    let after;
+    try { after=await s.day(date,{confirmMealAbsence:edit.op==='remove'}); }
+    catch (err) { return ['authorization','conflict'].includes(maybe(err))?result(maybe(err)):pending(); }
+    if(ack&&typeof ack.duplicate!=='boolean')return result('conflict',{date});
+    if(after.version===version) return pending();
+    // A later change may have overwritten the proposed edit. Do not infer
+    // success from a previous operation ID, an HTTP response or a stale view.
+    if(after.version!==version+1||ack&&(ack.date!==date||ack.version!==after.version||
+        ack.currentVersion!==undefined&&ack.currentVersion!==after.version))return result('conflict',{date});
+    const id=confirmed(before,after,edit,ack);
+    if(!unchangedOthers(before,after,edit,id))return result('conflict',{date});
+    if(!id)return result('conflict',{date});
+    const status=error||ack?.duplicate?'recovered':'saved';
+    const info={date,version:after.version,id,totals:summary(after)};
+    if(ack?.duplicate===false&&['add','change'].includes(edit.op)){
+      // Keep only the affected meal with this in-memory receipt. Never send
+      // its description, time or extra metadata back as part of an undo.
+      return bind(status,info,{access:s.access,generation:s.generation,date,version:after.version,id,edit,
+        savedMeal:after.meals.find(m=>m.id===id)});
+    }
+    return result(status,info);
+  }
+  async function commit(s,state) {
+    const [name,args]=state.request;
+    s.allow(name,true);
+    let ack;
+    try {ack=await s.call(name,args,true);}
+    catch(err) {
+      if(['authorization','unsupported','rejected'].includes(maybe(err)))return result(maybe(err));
+      return finish(s,state,null,true);
+    }
+    return finish(s,state,ack,false);
+  }
+  async function prepare(s,d,edit,extra) {
+    if(edit.status)return edit;
+    const request=command(d,edit,extra);
+    s.allow(request[0],true);
+    if(['change','add'].includes(edit.op)) {
+      const estimation=await s.call('estimate_meal',{items:edit.input.items});
+      if (!Number.isFinite(estimation.totals?.kcal)||
+          !nutrients.every(k=>!Object.hasOwn(estimation.totals,k)||nutrient(estimation.totals[k]))||
+          !sameItems(estimation.items,edit.input.items)||
+          !estimation.items.every(x=>isItem(x)&&Number.isSafeInteger(x.foodId))) return result('clarify');
+      edit.totals=Object.fromEntries(nutrients.filter(k=>Number.isFinite(estimation.totals[k]))
+        .map(k=>[k,estimation.totals[k]]));
+      edit.input.items=estimation.items.map(item);
+    }
+    // Older log_day tools lack an expected version. Keep this read next
+    // to the write and verify the receipt, including the resulting row IDs.
+    if(request[0]==='log_day'||request[0]==='update_meals') {
+      const last=await s.day(d.date,{confirmMealAbsence:edit.op==='add'});
+      if(!sameSnapshot(last,d))return result('conflict');
+    }
+    return commit(s,{access:s.access,generation:s.generation,before:d,edit,request});
+  }
+  function extra() {
+    const event=Object.freeze({});
+    const access=host.getAccess();
+    extras.set(event,{access,generation:access?.generation,id:crypto.randomUUID()});
+    return event;
+  }
+  const said = (text,opts={}) => safe(async()=>{
+    const intent=classify(text);
+    if(!intent.direct)return result('handoff',{intent:intent.intent});
+    return withWrite(async s=>{
+      let event;
+      if(opts.extra!==undefined) {
+        event=extras.get(opts.extra);
+        if(!event||event.access!==s.access||event.generation!==s.generation||intent.intent!=='meal'||event.used)return result('clarify');
+        event.used=true;
+      }
+      const date=await s.connect();
+      const d=await s.day(date);
+      if(intent.intent==='sleep') {
+        const input={bedtime:intent.bedtime,wakeTime:intent.wakeTime};
+        if (d.recovery.bedtime||d.recovery.wakeTime||d.recovery.sleepHours!=null)
+          return result(Object.keys(input).every(k=>input[k]===d.recovery[k])?'same':'clarify');
+        return prepare(s,d,{op:'sleep',input});
+      }
+      return prepare(s,d,mealIntent(d,intent,event?.id),event?.id);
+    });
+  });
+  const undo = receipt => safe(()=>withWrite(async s=>{
+    const state=receipts.get(receipt);
+    if(!state||receipt.status!=='saved'||!state.id)return result('clarify');
+    requireValid(s.access===state.access&&s.generation===state.generation,'authorization');
+    await s.connect();
+    const d=await s.day(state.date);
+    const m=d.meals.find(x=>x.id===state.id);
+    if (receipts.get(receipt)!==state||d.version!==state.version||!equal(m,state.savedMeal))return result('conflict');
+    s.allow(state.edit.op==='add'?'correct':'update_meals',true);
+    receipts.delete(receipt);
+    const edit=state.edit.op==='add'?{op:'remove',id:m.id}:
+      {op:'change',id:m.id,input:state.edit.original,original:state.edit.input};
+    return prepare(s,d,edit);
+  }));
+  const retry = receipt => safe(()=>withWrite(async s=>{
+    const state=receipts.get(receipt);
+    if(!state||receipt.status!=='pending')return result('clarify');
+    requireValid(s.access===state.access&&s.generation===state.generation,'authorization');
+    await s.connect();
+    const d=await s.day(state.before.date,{confirmMealAbsence:state.edit.op==='add'});
+    if(receipts.get(receipt)!==state)return result('clarify');
+    s.allow(state.request[0],true);
+    receipts.delete(receipt);
+    if(d.version!==state.before.version||state.ack)return finish(s,state,state.ack,true);
+    if(!sameSnapshot(d,state.before))return result('conflict');
+    return commit(s,state);
+  }));
+  return {said,undo,retry,extra};
+}

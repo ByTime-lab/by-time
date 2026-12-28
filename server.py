@@ -1,7 +1,7 @@
 """运行：python server.py [--port 8765] [--db database/bytime.sqlite3]"""
 from argparse import ArgumentParser
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
@@ -15,12 +15,12 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from backend import body_heatmap, canteen, diary_sync, meal_plans
+from backend import bench_feedback, body_heatmap, canteen, diary_guard, diary_sync, meal_changes, meal_plans
 from backend import fitnessmedia
 from backend.coach import reply, weekly
 from backend.formulas import parse_meal
 from backend.store import Store, Missing, FOODS, DISH_REFERENCES, day
-from backend import daily_tasks, local_agenda, companion, meal_preview, recipe_text
+from backend import daily_tasks, local_agenda, companion, meal_preview, metric_changes, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
 
@@ -38,6 +38,78 @@ class Problem(Exception):
         self.status,self.message=status,message
 
 
+def query_integer(value, label):
+    # int() includes invalid input in its exception, sometimes including pasted personal data.
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,15}",value):
+        raise Problem(400,label+"格式有误。")
+    return int(value)
+
+
+def workout_form(store,db,uid,data,*,receipt=None):
+    """Validate form ownership and the ledger in the caller's write transaction."""
+    markers={"journalVersion","workoutRevision"}
+    if not (markers & data.keys()) and not diary_guard.stamp(db,uid):
+        return data,False
+    stale="训练或日记授权已变更，请刷新后重新核对。"
+    revision=data.get("workoutRevision")
+    if (data.get("journalVersion")!=diary_guard.journal_version(db,uid)
+            or not isinstance(revision,str) or not re.fullmatch("[0-9a-f]{64}",revision)):
+        raise workout_sets.StaleWorkout(stale)
+    if revision!=workout_sets.revision(db,uid,store.records(db,uid,"workouts")):
+        # A response may have been lost after commit. Only an existing receipt
+        # can proceed to the service's signature and current-row proof checks.
+        key=data.get("requestId")
+        if not receipt or not isinstance(key,str) or not re.fullmatch("[a-zA-Z0-9_-]{8,80}",key):
+            raise workout_sets.StaleWorkout(stale)
+        if receipt=="squat":
+            key=next_training._request_key("深蹲节奏",data)
+        if not db.execute("SELECT 1 FROM workout_imports WHERE user_id=? AND request_key=?",(uid,key)).fetchone():
+            raise workout_sets.StaleWorkout(stale)
+    return {k:v for k,v in data.items() if k not in markers},True
+
+
+def profile_form(db,uid,data):
+    fields=dict(data)
+    if fields.pop("profileRevision",None)!=diary_guard.profile_revision(db,uid):
+        raise Problem(409,"档案、目标或授权已变化，请刷新后重新核对。")
+    return fields
+
+
+def plan_preconditions(db,uid):
+    return {"profileRevision":diary_guard.profile_revision(db,uid),
+            "planRevision":diary_guard.profile_revision(db,uid,planning=True)}
+
+
+def planned_workout(row,catalog):
+    allowed={"date","exerciseId","name","role","reason","notes","setRole","targets",
+             "completedSets","done","failed",*next_training.PLAN_FIELDS}
+    if (not isinstance(row,dict) or row.keys()-allowed or row.get("done",False) is not False
+            or row.get("failed",False) is not False or type(row.get("completedSets",0)) is not int
+            or row.get("completedSets",0)!=0):
+        raise ValueError("计划只能包含待练安排，实做或失败尝试请单独记录。")
+    ident=row.get("exerciseId")
+    if (type(ident) is not int or ident not in catalog
+            or "name" in row and row["name"]!=catalog[ident]["name"]):
+        raise ValueError("请从动作库核对计划中的动作。")
+    entry={k:v for k,v in row.items() if k not in ("name","role","reason")}
+    if ("reason" in row and row.get("weight")==0 and "weightUnknown" not in row
+            and workout_sets._needs_weight(catalog[ident],row.get("measure","reps"))):
+        entry["weightUnknown"]=True
+    return {**entry,"date":day(row.get("date")),"done":False,"completedSets":0}
+
+
+def check_import(data):
+    fields={"exerciseId","newExercise","sets","reps","weight","rest","durationSeconds","distanceMeters","phase",
+            "measure","perSide","notes","failed","setRole","targets","completedSets","effort"}
+    # Legacy clients can post rows from /preview verbatim. These preview-only
+    # labels are ignored by the writer and never become part of a receipt.
+    metadata={"name","line","text","phaseSource","invalid","warning"}
+    rows=data.get("rows")
+    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId"}
+            or not isinstance(rows,list) or any(not isinstance(row,dict) or row.keys()-fields-metadata for row in rows)):
+        raise ValueError("请重新打开训练导入预览。")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version="ByTime/1.0"
     sys_version=""
@@ -46,6 +118,11 @@ class Handler(BaseHTTPRequestHandler):
         self.store=store
         self.cache_dir=cache_dir
         super().__init__(*args,**kwargs)
+
+    def log_message(self, format, *args):
+        # BaseHTTPRequestHandler also logs malformed URLs outside do_GET.
+        # Avoid recording its arguments or the caller's local file paths.
+        pass
 
     def log_request(self, code="-", size="-"):
         # Request targets can contain dates, measurements and search strings.
@@ -338,6 +415,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route == "bench-feedback" and method == "POST":
+                    data = self.data()
+                    db.execute("BEGIN IMMEDIATE")
+                    feedback = bench_feedback.change(self.store, db, uid, data)
+                    db.commit();self.json_out(200, feedback);return
                 if route == "workout-step" and method == "POST":
                     data = self.data()
                     db.execute("BEGIN IMMEDIATE")
@@ -367,11 +449,15 @@ class Handler(BaseHTTPRequestHandler):
                     plan=training_planner.recommend(state,selected)
                     preview=training_plan_model.preview(db,uid,selected,plan,state,engine=q.get("engine"))
                     self.json_out(200,{key:value for key,value in preview.items() if not key.startswith("_")});return
+                if route=="activity-trends" and method=="GET":
+                    from backend import activity_trends
+                    db.execute("BEGIN")
+                    self.json_out(200,activity_trends.report(self.store,db,uid,selected,q.get("days","7")));return
                 if route=="body-heatmap" and method=="GET":
-                    span=int(q.get("days","7"))
+                    span=query_integer(q.get("days","7"),"天数")
                     end=min(selected,date.today().isoformat())
                     start=body_heatmap.period_start(end,span)
-                    exercise=int(q["exercise"]) if "exercise" in q else None
+                    exercise=query_integer(q["exercise"],"动作编号") if "exercise" in q else None
                     if exercise is not None and exercise not in {e["id"] for e in self.store.exercises(db,uid)}:
                         raise Problem(400,"请选择当前档案中的动作。")
                     rows=self.store.records(db,uid,"workouts",first=start,last=end)
@@ -392,6 +478,11 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="GET":
                     db.execute("BEGIN")
+                    if route=="report" and q.get("view")=="card":
+                        from backend.reports import load_card
+                        result=load_card(self.store,db,uid,q.get("from",selected),q.get("to",selected),
+                                         q.get("bucket","day"),q.get("fields","training"))
+                        self.json_out(200,result);return
                     if route=="companion":
                         today=date.today().isoformat()
                         local={"today":today, "profile":self.store.read_profile(db,uid),
@@ -403,16 +494,20 @@ class Handler(BaseHTTPRequestHandler):
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
                         self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot")));return
                     if route=="next-training":
-                        self.json_out(200,next_training.preview(self.store.state(db,uid,selected),selected));return
+                        self.json_out(200,next_training.preview_for_db(db,uid,self.store,selected));return
                     if route=="training-planner":
-                        self.json_out(200,training_planner.recommend(self.store.state(db,uid,selected),selected));return
+                        result=training_planner.recommend(self.store.state(db,uid,selected),selected)
+                        self.json_out(200,{**result,**plan_preconditions(db,uid)});return
                     if route=="model":
                         self.json_out(200,modelservice.settings(db,uid));return
                     if route=="energy":
-                        span=int(q.get("days","7"))
+                        span=query_integer(q.get("days","7"),"天数")
                         if not 1<=span<=90:raise Problem(400,"趋势范围应为一至九十天。")
-                        rows=self.store.records(db,uid,"meals",last=selected)
-                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span)});return
+                        start=max("1900-01-01",(date.fromisoformat(selected)-timedelta(days=span-1)).isoformat())
+                        rows=self.store.records(db,uid,"meals",first=start,last=selected)
+                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span),
+                                           "profileRevision":diary_guard.profile_revision(db,uid),
+                                           "mealSnapshot":meal_changes.snapshot(db,uid)});return
                     if route in ("meals","workouts","metrics"):
                         self.json_out(200,{"items":self.store.records(db,uid,route,q.get("date",q.get("from")),q.get("date",q.get("to")))})
                         return
@@ -423,9 +518,16 @@ class Handler(BaseHTTPRequestHandler):
                         raise Problem(404,"未找到这项内容。")
                     state=self.store.state(db,uid,selected)
                     if route == "state":
+                        from backend.workout_summary import calendar_totals
+                        state["trainingCalendar"] = calendar_totals(state)
                         state["companion"] = companion.summarize(state)
+                        state["metrics"] = metric_changes.decorate(db,uid,state["metrics"])
+                        state["journalVersion"] = diary_guard.journal_version(db,uid)
+                        state["profileRevision"] = diary_guard.profile_revision(db,uid)
                         local_agenda.attach(db,uid,state)
+                        state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
+                        state["benchFeedback"] = bench_feedback.state(db,uid,state["workouts"],state["today"])
                     if route=="report":
                         from backend.reports import build_report
                         self.json_out(200,build_report(state,q.get("from",selected),q.get("to",selected),q.get("bucket","day")));return
@@ -433,7 +535,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,modelservice.bind_review(db,uid,journal.review(state)));return
                     if route=="plan":
                         draft = training_planner.recommend(state,selected)["draft"]
-                        self.json_out(200,draft);return
+                        self.json_out(200,{**draft,**plan_preconditions(db,uid),"currentEnergy":state["profile"]["energyTarget"]});return
                     models=modelservice.settings(db,uid)
                     state["ai"].update(configured=models["configured"],photo=models.get("visionConfigured",False),
                                        visionConfigured=models.get("visionConfigured",False))
@@ -449,7 +551,7 @@ class Handler(BaseHTTPRequestHandler):
                 data=self.data()
                 if method == "PUT" and route == "daily-task":
                     db.execute("BEGIN IMMEDIATE")
-                    result = daily_tasks.update(db,uid,selected,data)
+                    result = local_agenda.update_task(db,uid,selected,data)
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="meal-plans":
                     db.execute("BEGIN IMMEDIATE")
@@ -460,16 +562,37 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,canteen.weigh(data,price));return
                 if method=="POST" and route=="meals/photo-draft":
                     self.json_out(200,meal_preview.photo_draft(data));return
+                if method=="POST" and route=="metrics/change":
+                    if set(data)!={"method","rec","data"}:
+                        raise Problem(400,"请重新打开身体记录。")
+                    db.execute("BEGIN IMMEDIATE")
+                    result=metric_changes.change(self.store,db,uid,data["method"],data["rec"],data["data"])
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="meals/preview":
-                    self.json_out(200,meal_preview.estimate(data));return
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_preview.for_day(self.store,db,uid,data));return
+                if method=="POST" and route=="meals/receipt":
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_changes.check_receipt(db,uid,data));return
+                if method=="POST" and route=="meals/undo":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_changes.change(self.store,db,uid,"UNDO",None,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="recipes/parse":
                     self.json_out(200,recipe_text.parse_recipe(data.get("text"), FOODS, DISH_REFERENCES.values()));return
                 if method=="POST" and route=="next-training/parse":
                     self.json_out(200,next_training.parse_preferences(data.get("text")));return
                 if method=="POST" and route=="next-training/preview":
                     db.execute("BEGIN")
-                    result=next_training.preview(self.store.state(db,uid,selected),selected,data.get("preferences"))
+                    result=next_training.preview_for_db(db,uid,self.store,selected,data.get("preferences"))
                     self.json_out(200,result);return
+                if method=="POST" and route=="next-training/review":
+                    db.execute("BEGIN")
+                    self.json_out(200,next_training.review(db,uid,self.store,selected,data));return
+                if method=="POST" and route=="next-training/undo":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=next_training.undo(db,uid,self.store,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="training-planner/preview":
                     db.execute("BEGIN")
                     result=training_planner.preview(self.store.state(db,uid,selected),selected,data)
@@ -480,13 +603,21 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route in ("next-training/apply","training-video/confirm"):
                     db.execute("BEGIN IMMEDIATE")
-                    result=(next_training.apply(db,uid,self.store,selected,data) if route=="next-training/apply"
-                            else next_training.confirm_squat(db,uid,self.store,data))
+                    if route=="next-training/apply":
+                        result=next_training.apply(db,uid,self.store,selected,data,require_context=True)
+                    else:
+                        data,_=workout_form(self.store,db,uid,data,receipt="squat")
+                        timing=data.get("videoTiming")
+                        if (data.keys()-{"date","confirm","exerciseId","reps","weight","effort","fatigue","videoTiming","requestId"}
+                                or not isinstance(timing,dict) or set(timing)!={"source","segments"}):
+                            raise Problem(400,"请只提交已核对的深蹲次数和节奏。")
+                        result=next_training.confirm_squat(db,uid,self.store,data)
                     db.commit();self.json_out(200,result);return
                 if method=="PUT" and route=="training-planner":
                     db.execute("BEGIN IMMEDIATE")
-                    self.store.write(db,uid,"profile","PUT",None,{"trainingPlanner":data})
+                    self.store.write(db,uid,"profile","PUT",None,{"trainingPlanner":profile_form(db,uid,data)})
                     result=training_planner.recommend(self.store.state(db,uid,selected),selected)
+                    result.update(plan_preconditions(db,uid))
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="training-planner/model-generate":
                     db.execute("BEGIN")
@@ -499,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,workout_import.parse_preview(data.get("text"),data.get("kind"),self.store.exercises(db,uid)));return
                 if method=="POST" and route=="workout-import/apply":
                     db.execute("BEGIN IMMEDIATE")
+                    data,_=workout_form(self.store,db,uid,data,receipt="import")
+                    check_import(data)
                     output=workout_import.apply_batch(db,uid,data,self.store,day)
                     db.commit();self.json_out(200,output);return
                 if route=="model" and method in ("PUT","DELETE"):
@@ -516,6 +649,9 @@ class Handler(BaseHTTPRequestHandler):
                     d=day(data.get("date"))
                     if type(data.get("completed")) is not bool:raise Problem(400,"请确认这天的餐食是否记完。")
                     db.execute("BEGIN IMMEDIATE")
+                    if (("dayRevision" in data or diary_guard.stamp(db,uid)) and
+                            data.get("dayRevision") != meal_changes.day_revision(db,uid,d)):
+                        raise Problem(409,meal_changes.CHANGED)
                     if data["completed"]:
                         if d>date.today().isoformat():raise Problem(400,"未来日期不能标记为已记完。")
                         if not db.execute("SELECT 1 FROM meals WHERE user_id=? AND date=?",(uid,d)).fetchone():raise Problem(400,"请先记录当天的餐食。")
@@ -524,22 +660,32 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("DELETE FROM meal_days WHERE user_id=? AND date=?",(uid,d))
                     db.commit();self.json_out(200,{"ok":True});return
                 if route=="plan/apply" and method=="POST":
+                    db.execute("BEGIN IMMEDIATE")
+                    data,_=workout_form(self.store,db,uid,data)
+                    if data.pop("planRevision",None)!=diary_guard.profile_revision(db,uid,planning=True):
+                        raise Problem(409,"训练依据、档案或目标已变化，请刷新后重新核对。")
+                    if data.keys()-{"confirm","energyTarget","workouts"}:
+                        raise Problem(400,"请重新核对计划。")
                     if data.get("confirm") is not True:raise Problem(400,"请确认需要采用的建议。")
                     workouts=data.get("workouts",[])
                     if not isinstance(workouts,list) or len(workouts)>50:raise Problem(400,"单次最多采用五十项动作安排。")
                     if not workouts and data.get("energyTarget") is None:raise Problem(400,"请先选择一项要采用的建议。")
-                    db.execute("BEGIN IMMEDIATE")
+                    catalog=self.store.exercise_map(db,uid)
                     applied=0
                     if data.get("energyTarget") is not None:
+                        # Recompute in this transaction, not from browser-supplied profile values.
+                        today=date.today().isoformat()
+                        proposal=training_planner.recommend(self.store.state(db,uid,today),today)["draft"]
+                        if type(data["energyTarget"]) is not int or proposal.get("energyTarget")!=data["energyTarget"]:
+                            raise Problem(400,"请采用当前显示的能量建议，或在档案中手动设置。")
                         self.store.write(db,uid,"profile","PUT",None,{"energyTarget":data["energyTarget"]})
                         journal.write_target(db,uid,date.today().isoformat(),self.store.read_profile(db,uid)["energyTarget"],"已采纳建议")
                     existing={(w["date"],w["exerciseId"]) for w in self.store.records(db,uid,"workouts")}
-                    for w in workouts:
-                        if not isinstance(w,dict):raise Problem(400,"动作草案格式无效。")
-                        k=(day(w.get("date")),w.get("exerciseId"))
-                        if type(k[1]) is not int:raise Problem(400,"请从动作库选择动作。")
+                    for draft in workouts:
+                        w=planned_workout(draft,catalog)
+                        k=(w["date"],w["exerciseId"])
                         if k in existing:continue
-                        self.store.write(db,uid,"workouts","POST",None,{**w,"done":False,"completedSets":0})
+                        self.store.write(db,uid,"workouts","POST",None,w)
                         existing.add(k);applied+=1
                     db.commit();self.json_out(200,{"ok":True,"created":applied,"skipped":len(workouts)-applied});return
                 if method=="POST" and route in ("parse","coach"):
@@ -560,23 +706,36 @@ class Handler(BaseHTTPRequestHandler):
                     or (kind!="profile" and (method=="POST")!=(rec is None))):
                     raise Problem(405,"操作方式不受支持。")
                 db.execute("BEGIN IMMEDIATE")
-                result=self.store.write(db,uid,kind,method,int(rec) if rec else None,data)
+                if kind=="meals":
+                    result=meal_changes.change(self.store,db,uid,method,int(rec) if rec else None,data)
+                elif kind=="metrics":
+                    result=metric_changes.legacy(self.store,db,uid,method,int(rec) if rec else None,data)
+                elif kind=="workouts":
+                    data,versioned=workout_form(self.store,db,uid,data)
+                    result=self.store.single_workout(db,uid,method,int(rec) if rec else None,data,versioned=versioned)
+                else:
+                    result=self.store.write(db,uid,kind,method,int(rec) if rec else None,profile_form(db,uid,data))
                 db.commit()
                 self.json_out(200,result)
         except Problem as exc:
             self.json_out(exc.status,{"error":exc.message})
         except Missing as exc:
             self.json_out(404,{"error":str(exc)})
-        except workout_sets.StaleWorkout as exc:
+        except (workout_sets.StaleWorkout,meal_changes.StaleMeal,metric_changes.StaleMetric) as exc:
             self.json_out(409,{"error":str(exc)})
         except (ValueError,OverflowError) as exc:
             msg=str(exc)
-            self.json_out(400,{"error":msg if any("\u4e00"<=c<="\u9fff" for c in msg) else "提交内容无效。"})
+            # Platform exceptions may contain the field itself. Keep only short
+            # application messages and never reflect filenames, URLs or quotes.
+            safe=(type(exc) is ValueError and len(msg)<=160
+                  and re.match(r"^[\u4e00-\u9fff]",msg)
+                  and not re.search(r"[\x00-\x1f'\"「」/\\@]",msg))
+            self.json_out(400,{"error":msg if safe else "提交内容无效，请核对填写的数值和单位。"})
         except (ConnectionResetError,BrokenPipeError):
             pass
         except Exception:
-            import traceback
-            traceback.print_exc(file=sys.stderr)
+            # A traceback can include diary text, local paths or a rejected secret.
+            print("本机服务请求异常，已隐藏请求内容。",file=sys.stderr)
             self.json_out(500,{"error":"本地服务暂时无法完成此操作。"})
 
     do_GET=do_POST=do_PUT=do_DELETE=do_HEAD=run
@@ -604,6 +763,10 @@ def main():
 class LocalHTTPServer(ThreadingHTTPServer):
     # The dashboard opens several local stylesheet/script connections together.
     request_queue_size = 64
+
+    def handle_error(self, request, client_address):
+        # Failures before the application handler runs can include request text.
+        print("本机连接处理失败，已隐藏请求内容。",file=sys.stderr)
 
 
 if __name__=="__main__":

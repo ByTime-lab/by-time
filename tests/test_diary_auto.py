@@ -24,6 +24,8 @@ class Journal:
     """Versioned, synthetic second store. The private Site has a separate real-worker suite."""
     def __init__(self, config):
         self.policy = {**SITE, **config}
+        self.features = dict(editableSyncRange=True,movementDescriptions=True,
+                             reviewConfirmation=True,reviewMealRelease="per-meal-device")
         self.days = {}
         self.seen = {}
         self.calls = []
@@ -48,8 +50,13 @@ class Journal:
         if q["action"] == "index":
             versions = [dict(day=d, version=r["version"]) for d,r in sorted(self.days.items())
                         if d >= self.policy["first"] and d > q.get("after","") and r["version"]]
-            return {**self.policy, "versions":versions[:512], "more":len(versions)>512}
+            return {**self.policy, "features":self.features, "versions":versions[:512], "more":len(versions)>512}
         args = q["args"]
+        if args.get("operation")=="policy":
+            assert q["action"]=="upload" and args["confirm"] is True
+            assert auto.scope_of(self.policy) in (args["previous"],auto.scope_of(args))
+            self.policy.update(auto.scope_of(args))
+            return {**self.policy, "operation":"policy"}
         day = args["first"]
         assert not args["analysis"] and day == args["last"] and self.policy["first"] <= day
         assert args["scopes"] == self.policy["scopes"]
@@ -100,6 +107,180 @@ class Automatic(TestCase):
     def dirty(self):
         return [r[0] for r in self.db.execute("SELECT day FROM diary_dirty ORDER BY day")]
 
+    def policy(self,first,**fields):
+        return self.pc.command("policy",{**dict(first=first,scopes=self.config["scopes"],confirm=True,
+            detail=True,device=self.config["device"][:8].upper(),previous=auto.scope_of(self.config)),**fields})
+
+    def finish_policy(self,transport=None):
+        auto.apply_policy(self.store,self.config,auto.pending_policy(self.db),transport or self.server)
+        self.pc.reload_grant()
+        self.config=self.pc.grant
+
+    def training_slot(self):
+        from backend import daily_tasks
+        state=self.store.state(self.db,2,TODAY)
+        agenda=daily_tasks.timeline(self.db,2,state)
+        return next(t for t in agenda["items"] if t["key"]=="training")
+
+    def test_ambiguous_clock_is_not_an_executable_schedule(self):
+        from backend import reminders, schedule, local_agenda, activity_trends
+        from datetime import datetime
+        self.bind("schedule")
+        self.write("workouts",exerciseId=1,sets=2,reps=4,weight=27,done=False)
+        with self.db:
+            schedule.save(self.db,2,dict(notifyTraining=True))
+        self.server.change("slot","training",dict(clock="14:35",status="planned"))
+        self.cycle()
+        slot=self.training_slot()
+        self.assertEqual(slot["time"],"14:35")
+        now=datetime.fromisoformat(TODAY+"T14:20")
+        with self.db:
+            event=reminders.claim(self.store,self.db,2,now,"test")
+            self.assertEqual(event["task"],"training")
+            reminders.change(self.store,self.db,2,dict(event,action="later"),now)
+        previous=self.row()["generation"]
+        self.server.change("slot","training",None)
+        self.server.records()["hidden"]=[dict(kind="slot",id="training")]
+        self.assertFalse(self.cycle()["outgoing"])
+        self.assertGreater(self.row()["generation"],previous)
+        held=self.training_slot()
+        self.assertTrue(held.get("timeHeld"))
+        self.assertFalse(held["customTime"])
+        self.assertFalse(held["manual"])
+        self.assertNotEqual(held["revision"],slot["revision"])
+        self.assertIsNone(activity_trends.report(self.store,self.db,2,TODAY,7)["rows"][-1]["task"]["clock"])
+        self.assertFalse([e for e in reminders.events(self.store,self.db,2,now) if e["task"]=="training"])
+        with self.assertRaisesRegex(ValueError,"核对"), self.db:
+            local_agenda.update_task(self.db,2,TODAY,dict(task="training",revision=held["revision"],clock="14:45"))
+        self.assertEqual(self.cycle()["outgoing"],0)
+        self.assertEqual(self.training_slot()["revision"],held["revision"])
+        del self.server.records()["hidden"]
+        self.server.change("slot","training",dict(clock="14:35",status="planned"))
+        self.cycle()
+        restored=self.training_slot()
+        self.assertFalse(restored.get("timeHeld"))
+        self.assertEqual(restored["time"],"14:35")
+        self.assertNotEqual(restored["revision"],slot["revision"])
+        with self.db:
+            with self.assertRaises(ValueError):
+                reminders.change(self.store,self.db,2,dict(event,action="dismiss"),now)
+            current=reminders.claim(self.store,self.db,2,now,"test")
+            self.assertEqual(current["at"],TODAY+"T14:20")
+            self.assertIsNone(reminders.claim(self.store,self.db,2,now,"web"))
+
+    def test_unresolved_training_clock_pauses_both_candidates_and_releases_on_decision(self):
+        from backend import daily_tasks
+        self.bind("schedule")
+        self.server.change("slot","training",dict(clock="13:25"))
+        self.cycle()
+        with self.db:
+            daily_tasks.update(self.db,2,TODAY,dict(task="training",clock="14:30"))
+        self.server.change("slot","training",dict(clock="15:30"))
+        item,=self.cycle()["conflicts"]
+        self.assertTrue(self.training_slot().get("timeHeld"))
+        self.assertEqual(self.server.records()["records"]["slot","training"]["clock"],"15:30")
+        self.assertFalse(self.cycle(choices={item["token"]:"cloud"})["conflicts"])
+        self.assertFalse(self.training_slot().get("timeHeld"))
+        self.assertEqual(self.training_slot()["time"],"15:30")
+
+    def test_capability_upgrade_rereads_scheduled_day_even_without_a_version_change(self):
+        self.bind("schedule")
+        self.server.change("slot","breakfast",dict(clock="08:45"))
+        self.cycle()
+        self.server.apply(self.server.records(),"slot","training",dict(clock="17:07"))
+        self.server.features.update(trainingClock=True)
+        self.assertEqual(self.cycle()["incoming"],1)
+        self.assertEqual(self.training_slot()["time"],"17:07")
+        self.server.calls.clear()
+        self.cycle()
+        self.assertEqual([q["action"] for q in self.server.calls],["index"])
+
+    def test_overlap_does_not_clear_completed_before_resolution(self):
+        self.bind("meals")
+        self.write("meals",name="午餐",items=[dict(foodId=1,grams=115)])
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO meal_days(user_id,date) VALUES(2,?)",(TODAY,))
+        self.server.change("meal","other",dict(slot="午餐",
+            dishes=[dict(name="米饭",items=[dict(foodId=1,grams=104)])]))
+        self.server.change("complete","all",True)
+        result=self.cycle()
+        self.assertEqual(len(result["conflicts"]),1)
+        self.assertTrue(self.db.execute("SELECT 1 FROM meal_days WHERE user_id=2 AND date=?",(TODAY,)).fetchone())
+        self.assertIn(("complete","all"),self.server.records()["records"])
+        self.assertEqual(result["outgoing"],0)
+        self.assertEqual(result["incoming"],0)
+
+    def test_photo_meal_aliases_never_allow_unverified_duplicate(self):
+        self.bind("meals")
+        self.write("meals",name="午饭",dishes=[dict(name="米饭",items=[dict(foodId=1,grams=115)],amountSource="photo")])
+        self.server.change("meal","other",dict(slot="午餐",
+            dishes=[dict(name="米饭",items=[dict(foodId=1,grams=104)])]))
+        first=self.cycle()
+        self.assertEqual(first["checkMeals"],[TODAY])
+        self.assertEqual(len(self.store.records(self.db,2,"meals")),1)
+        self.assertFalse(first["incoming"] or first["outgoing"])
+
+    def test_policy_widen_narrow_reopen_rechecks_hidden_changes(self):
+        self.bind("recovery")
+        old=self.config.copy()
+        self.write(day=BEFORE,weight=80)
+        self.cycle()
+        self.assertNotIn(BEFORE,self.server.days)
+        state=self.policy(BEFORE,scopes=["reviews","recovery"])
+        self.assertEqual(state["policy"]["first"],BEFORE)
+        self.assertEqual(state["first"],EARLIER)
+        with self.assertRaisesRegex(auto.LinkError,"editing"):
+            self.cycle()
+        self.finish_policy()
+        self.assertEqual(self.config["device"],old["device"])
+        self.assertEqual(self.config["scopes"],["recovery","reviews"])
+        self.assertEqual(self.cycle()["outgoing"],1)
+        self.assertEqual(self.server.records(BEFORE)["records"]["metric","weightKg"],80)
+        self.policy(TODAY)
+        self.finish_policy()
+        self.assertTrue(self.db.execute("SELECT 1 FROM diary_base WHERE day=?",(BEFORE,)).fetchone())
+        self.write(day=BEFORE,weight=84)
+        self.assertNotIn(BEFORE,self.dirty())
+        self.assertEqual(self.cycle()["outgoing"],0)
+        self.policy(BEFORE)
+        self.finish_policy()
+        self.assertEqual(self.cycle()["outgoing"],1)
+        self.assertEqual(self.server.records(BEFORE)["records"]["metric","weightKg"],84)
+        self.assertEqual(self.cycle()["outgoing"],0)
+
+    def test_policy_durable_exact_receipt_and_keeps_browser(self):
+        self.bind("training")
+        self.cycle()
+        with self.db:
+            auto.bind_browser(self.db,self.config,("a"*64,"b"*64))
+        for fields in [dict(confirm=False),dict(device="invalid"),dict(previous={}),dict(scopes=[]),
+                       dict(scopes=["personal"]),dict(scopes=["meals"]*2)]:
+            with self.assertRaises(ValueError):
+                self.policy(BEFORE,**fields)
+        for bad in ["2026-02-30","1899-01-01","2999-12-01",None]:
+            with self.assertRaises(ValueError):
+                self.policy(bad)
+        self.policy(BEFORE)
+        def lost(q):
+            result=self.server(q)
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return result
+        with self.assertRaisesRegex(auto.LinkError,"offline"):
+            self.finish_policy(lost)
+        self.assertEqual(auto.grant(self.db),self.config)
+        self.pc=DesktopDiary(self.store,self.folder,"http://127.0.0.1:1/")
+        self.assertEqual(self.pc.policy["first"],BEFORE)
+        with self.assertRaisesRegex(auto.LinkError,"account"):
+            self.finish_policy(lambda q:dict(self.server(q),account="a"*64))
+        self.finish_policy()
+        self.assertIsNone(self.pc.policy)
+        self.assertEqual(self.pc.browser_binding,("a"*64,"b"*64))
+        self.assertEqual(self.config["first"],BEFORE)
+        with self.db:
+            auto.disable(self.db)
+        self.assertIsNone(auto.pending_policy(self.db))
+
     def test_read_only_reviews_refresh_without_creating_ledger_rows(self):
         self.bind("reviews", "training")
         cloud = self.server.records()
@@ -119,6 +300,55 @@ class Automatic(TestCase):
         self.assertFalse(view())
         self.assertEqual(self.row()["generation"], 2)
         self.assertNotIn("测试卧推", json.dumps(self.server.calls, ensure_ascii=False))
+
+    def test_old_snapshot_gets_descriptions_once_without_mutating_ledger(self):
+        self.bind("reviews", "training")
+        record = dict(id="old", kind="训练内容", state="待确认", recordIds=[], summary="卧推", limits="训练记录",
+                      status="已训练", moves=[dict(name="卧推", sets=2, reps=3)])
+        cloud = self.server.records()
+        cloud.update(version=7,reviews=[record])
+        self.cycle()
+        # Simulate the last installed version with legacy, read-only projections.
+        old = sync.digest([self.config["scopes"],False])
+        with self.db:
+            self.db.execute("UPDATE diary_head SET scope=? WHERE user_id=2",(old,))
+        record["moves"][0]["description"]="手腕保持稳定"
+        self.server.calls.clear()
+        self.cycle()
+        self.cycle()
+        calls=[r for r in self.server.calls if r["action"]=="download"]
+        self.assertEqual([r["assistant"] for r in calls],[1])
+        self.assertIn("手腕保持稳定",self.db.execute("SELECT data FROM diary_reviews").fetchone()[0])
+        self.assertFalse(self.store.records(self.db,2,"workouts"))
+
+    def test_original_site_accepts_only_the_original_read_only_request(self):
+        self.bind("reviews","meals")
+        self.server.features=None
+        self.server.records().update(version=1,reviews=[])
+        self.cycle()
+        self.assertTrue(self.row()["checked"])
+        self.assertNotIn("assistant",next(r for r in self.server.calls if r["action"]=="download"))
+        self.assertFalse(self.pc.command("open",{})["editableRange"])
+        with self.assertRaisesRegex(ValueError,"重新授权"):
+            self.policy(BEFORE)
+        self.assertIsNone(auto.pending_policy(self.db))
+
+    def test_lost_ack_and_local_edit_never_retransmit_original_value(self):
+        self.bind("training")
+        rid=self.write("workouts",exerciseId=4,sets=1,reps=7,weight=67,done=True)
+        def lost(q):
+            r=self.server(q)
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return r
+        with self.assertRaises(auto.LinkError):
+            self.cycle(lost)
+        self.write("workouts",record=rid,exerciseId=4,sets=1,reps=7,weight=69,done=True)
+        self.server.calls.clear()
+        self.cycle()
+        self.assertEqual([w["kg"] for w in self.server.records()["records"].values()],[69])
+        self.assertNotIn('"kg": 67',json.dumps(self.server.calls))
+        self.assertEqual(self.server.calls[1]["action"],"download")
 
     def test_enroll_restricts_scope_origin_account_and_first(self):
         self.assertIsNone(self.row())
@@ -149,7 +379,7 @@ class Automatic(TestCase):
         self.assertTrue(valid_navigation("https://auth.openai.com/signin",ORIGIN))
         self.assertTrue(valid_navigation(ORIGIN+"/signin-with-chatgpt",ORIGIN))
         for other in ["file:///C:/","javascript:alert(1)","http://chatgpt.com","https://x.chatgpt.site/",
-                      "https://auth.openai.com.invalid","https://user:pass@chatgpt.com"]:
+                      "https://auth.openai.com.invalid","https://"+"user"+":"+"pass"+"@chatgpt.com"]:
             self.assertFalse(valid_navigation(other,ORIGIN))
         self.assertIsNone(unpack_message(url,url,url,'[]'))
         self.assertIsNone(unpack_message(url,url,url,'{"version":"wrong"}'))
@@ -321,6 +551,38 @@ class Automatic(TestCase):
             self.cycle(lambda q:{**self.server(q),"account":"5"*64})
         self.assertEqual(self.server.calls[-1]["action"],"index")
 
+    def test_last_checked_alone_never_proves_a_live_clean_sync(self):
+        from types import SimpleNamespace
+        self.bind("schedule","training")
+        self.server.features.update(trainingClock=True,trainingSteps=True)
+        self.pc.report=self.cycle()
+        self.pc.reload_grant()
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.pc.link=SimpleNamespace(ready=True,close=lambda:None)
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.pc.checked_epoch=self.pc.epoch
+        info=self.pc.snapshot(True)
+        self.assertEqual(info["connectionCheck"],dict(verified=True,connected=True,steps=True,clock=True))
+        self.assertNotIn("connectionCheck",self.pc.snapshot())
+        self.assertTrue(self.pc.snapshot()["verified"])
+        self.assertNotIn("dot",str(info).lower())
+        for flag in ("busy","pending_changes","policy","choices"):
+            with self.subTest(flag=flag),patch.object(self.pc,flag,True):
+                self.assertFalse(self.pc.snapshot()["verified"])
+        for key in ("invalid","conflicts","holds","legacy","checkMeals","again"):
+            with self.subTest(key=key),patch.dict(self.pc.report,{key:True if key=="again" else [TODAY]}):
+                self.assertFalse(self.pc.snapshot(True)["verified"])
+        for invalid in ("2001-02-03T00:00:00+00:00","2200-02-03T00:00:00+00:00","",None):
+            with patch.object(self.pc,"checked",invalid),patch.dict(self.pc.report,checked=invalid):
+                self.assertFalse(self.pc.snapshot(True)["verified"])
+        self.pc.terminate()
+        self.pc.link=SimpleNamespace(ready=True,close=lambda:None)
+        self.assertTrue(self.pc.snapshot(True)["connectionCheck"]["connected"])
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.pc.command("mode",{"mode":"demo"})
+        self.assertEqual(self.pc.snapshot(True),{"enabled":False,"code":"paused"})
+        self.assertEqual(self.pc.snapshot(),self.pc.snapshot(True))
+
     def test_no_auth_popup_after_login_expiry_and_local_pause(self):
         self.bind()
         self.pc.local=lambda: True
@@ -391,3 +653,194 @@ class Automatic(TestCase):
         self.server.change("metric","weightKg",59,EARLIER)
         self.assertEqual(self.cycle()["incoming"],1)
         self.assertEqual(self.store.records(self.db,2,"metrics")[0]["weight"],59)
+
+    def test_changed_server_snapshot_is_read_before_ack_retry(self):
+        self.bind("training")
+        self.write("workouts",exerciseId=4,sets=1,reps=3,weight=62,done=True)
+        def lost(q):
+            result=self.server(q)
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return result
+        with self.assertRaises(auto.LinkError):
+            self.cycle(lost)
+        self.server.calls.clear()
+        self.cycle()
+        self.assertEqual(self.server.calls[1]["action"],"download")
+        self.assertFalse(any(r["args"]["days"][0]["changes"] for r in self.server.calls if r["action"]=="upload"))
+        self.assertEqual(len(self.server.records()["records"]),1)
+
+    def test_stored_outbox_must_still_match_original_scope_and_schema(self):
+        self.bind("training")
+        self.write("workouts",exerciseId=4,sets=1,reps=3,weight=68,done=True)
+        def offline(q):
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return self.server(q)
+        with self.assertRaises(auto.LinkError):
+            self.cycle(offline)
+        batch,raw=self.db.execute("SELECT batch,state FROM diary_outbox").fetchone()
+        for override in ({"addedField":7},{"kind":"metric","value":None},{"id":"bad id","value":None}):
+            state=json.loads(raw)
+            state["pushes"][0].update(override)
+            with self.db:
+                self.db.execute("UPDATE diary_outbox SET state=?",(sync.encode(state),))
+            with self.assertRaises(ValueError):
+                sync.outgoing(self.store,self.db,2,batch,True)
+
+    def linked_execution(self, retry=False):
+        from backend import workout_sets
+        self.bind("training")
+        self.server.features.update(trainingSteps=True,checkBatch=True)
+        plan=dict(name="平板卧推",sets=3,reps=8,phase="正式",measure="reps",kg=42,completedSets=0)
+        self.server.change("work","first",plan)
+        self.cycle()
+        rows=self.store.records(self.db,2,"workouts")
+        request=dict(action="complete",id=rows[0]["id"],date=TODAY,weight=47,
+                     revision=workout_sets.revision(self.db,2,rows),requestId="first-change")
+        with self.db:
+            workout_sets.step(self.store,self.db,2,request)
+            if retry:
+                self.assertTrue(workout_sets.step(self.store,self.db,2,request)["alreadySaved"])
+        return plan
+
+    def test_linked_execution_does_not_send_notes_clocks_or_local_group_ids(self):
+        self.linked_execution(True)
+        rows=self.store.records(self.db,2,"workouts")
+        self.assertEqual([(w["sets"],w["weight"],w["completedSets"]) for w in rows],[(1,47,1),(2,42,0)])
+        self.write("workouts",record=rows[0]["id"],notes="仅在本机查看的训练记录")
+        self.server.calls.clear()
+        self.assertEqual(self.cycle()["outgoing"],2)
+        packet=next(q for q in self.server.calls if q["action"]=="upload")
+        link,=packet["workSplits"]
+        self.assertEqual(link["actual"],"first")
+        self.assertRegex(link["remainder"],"^[0-9a-f]{32}$")
+        self.assertNotRegex(json.dumps(packet,ensure_ascii=False),"仅在本机|setGroup|session_id|clock")
+        self.assertEqual(self.cycle()["outgoing"],0)
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_work_splits").fetchall())
+
+    def test_linked_execution_defers_both_halves_on_concurrent_plan_edit(self):
+        plan=self.linked_execution()
+        self.server.change("work","first",dict(plan,kg=45))
+        conflict,=self.cycle()["conflicts"]
+        self.assertEqual(set(self.server.records()["records"]),{("work","first")})
+        self.assertEqual(conflict["kind"],"work")
+        self.assertEqual(sum(w["sets"] for w in self.store.records(self.db,2,"workouts")),3)
+        self.assertFalse(self.cycle(choices={conflict["token"]:"cloud"})["conflicts"])
+        self.assertFalse(self.cycle()["conflicts"])
+        self.assertEqual([(w["sets"],w["weight"]) for w in self.store.records(self.db,2,"workouts")],[(3,45)])
+
+    def test_atomic_split_keeps_actuals_and_remainder_when_local_wins(self):
+        plan=self.linked_execution()
+        self.server.change("work","first",dict(plan,kg=50))
+        conflict,=self.cycle()["conflicts"]
+        self.assertEqual(len(self.server.records()["records"]),1)
+        self.assertFalse(self.cycle(choices={conflict["token"]:"local"})["conflicts"])
+        self.assertFalse(self.cycle()["conflicts"])
+        rows=self.server.records()["records"].values()
+        self.assertCountEqual([(w["sets"],w["kg"]) for w in rows],[(1,47),(2,42)])
+
+    def test_offline_step_undo_has_no_upload_even_if_actual_changed(self):
+        from backend import workout_sets
+        self.linked_execution()
+        rows=self.store.records(self.db,2,"workouts")
+        with self.db:
+            workout_sets.step(self.store,self.db,2,dict(action="undo",id=rows[0]["id"],date=TODAY,
+                requestId="offline-undo",revision=workout_sets.revision(self.db,2,rows)))
+        restored,=self.store.records(self.db,2,"workouts")
+        self.assertEqual((restored["sets"],restored["weight"],restored["completedSets"]),(3,42,0))
+        self.assertFalse(self.cycle()["outgoing"])
+        self.assertFalse(list(sync.step_links(self.db,2,TODAY)))
+
+    def test_offline_undo_does_not_delete_an_edited_remainder(self):
+        from backend import workout_sets
+        self.linked_execution()
+        pending=self.store.records(self.db,2,"workouts")[-1]
+        self.write("workouts",record=pending["id"],notes="另行编辑")
+        rows=self.store.records(self.db,2,"workouts")
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"余组"),self.db:
+            workout_sets.step(self.store,self.db,2,dict(action="undo",id=rows[0]["id"],date=TODAY,
+                requestId="offline-undo",revision=workout_sets.revision(self.db,2,rows)))
+        self.assertEqual(rows,self.store.records(self.db,2,"workouts"))
+
+    def parallel_lift(self,first):
+        plan=self.linked_execution()
+        self.server.change("work","first",dict(plan,sets=1,completedSets=1,kg=first))
+        link=sync.digest(["remaining/1",TODAY,"first"])[:32]
+        self.server.change("work",link,dict(plan,sets=2))
+        return link
+
+    def test_two_devices_enter_the_same_set(self):
+        self.parallel_lift(47)
+        result=self.cycle()
+        self.assertFalse(result["conflicts"] or result["outgoing"])
+        rows=self.store.records(self.db,2,"workouts")
+        self.assertEqual(sum(w["completedSets"] for w in rows),1)
+        self.assertEqual(sum(w["sets"] for w in rows),3)
+        self.assertFalse(list(sync.step_links(self.db,2,TODAY)))
+        self.assertFalse(self.cycle()["conflicts"])
+
+    def test_two_devices_disagree_on_the_same_set(self):
+        link=self.parallel_lift(51)
+        issue,=self.cycle()["conflicts"]
+        self.assertEqual([w["sets"] for w in issue["cloud"]],[1,2])
+        self.assertEqual([w["sets"] for w in issue["local"]],[1,2])
+        self.server.calls.clear()
+        self.assertEqual(self.cycle(choices={issue["token"]:"local"})["outgoing"],1)
+        self.assertNotIn("workSplits",json.dumps(self.server.calls))
+        self.assertEqual(self.server.records()["records"]["work","first"]["kg"],47)
+        self.assertEqual(self.server.records()["records"]["work",link]["sets"],2)
+        self.assertFalse(list(sync.step_links(self.db,2,TODAY)))
+        self.assertFalse(self.cycle()["conflicts"])
+
+    def test_pending_step_links_expire_on_revocation_and_scope_restriction(self):
+        self.linked_execution()
+        self.assertEqual(len(list(sync.step_links(self.db,2,TODAY))),1)
+        self.policy(TODAY,scopes=["recovery"])
+        self.finish_policy()
+        self.assertFalse(list(sync.step_links(self.db,2,TODAY)))
+        self.server.calls.clear()
+        self.assertFalse(self.cycle()["outgoing"])
+        self.assertNotIn("workSplits",json.dumps(self.server.calls))
+        self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
+
+    def test_pending_steps_stay_local_when_disconnected(self):
+        self.linked_execution()
+        with self.db:
+            auto.disable(self.db)
+        self.assertFalse(list(sync.step_links(self.db,2,TODAY)))
+        self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
+
+    def test_split_is_forgotten_on_change_of_date(self):
+        self.linked_execution()
+        rows=self.store.records(self.db,2,"workouts")
+        from backend import workout_sets
+        with self.assertRaises(workout_sets.StaleWorkout):
+            self.write("workouts",record=rows[-1]["id"],day=BEFORE)
+        self.assertEqual(len(list(sync.step_links(self.db,2,TODAY))),1)
+        # Legacy recovery/import may update a date outside the regular editor.
+        with self.db:
+            self.db.execute("UPDATE workouts SET date=? WHERE id=? AND user_id=2",(BEFORE,rows[-1]["id"]))
+        self.assertFalse(list(sync.step_links(self.db,2,TODAY)))
+        self.server.calls.clear()
+        self.cycle()
+        self.assertNotIn("workSplits",json.dumps(self.server.calls))
+        self.assertNotIn(BEFORE,json.dumps(self.server.calls))
+
+    def test_omitted_load_stays_unknown_until_entered(self):
+        self.bind("training")
+        w=dict(name="平板卧推",sets=2,reps=11,phase="正式",measure="reps",completedSets=2)
+        self.server.change("work","empty-load",w)
+        self.cycle()
+        first,=self.store.records(self.db,2,"workouts")
+        self.assertTrue(first["weightUnknown"])
+        self.assertIsNone(first["e1rm"])
+        self.assertEqual(first["volume"],0)
+        self.write("workouts",record=first["id"],effort=7)
+        self.cycle()
+        self.assertNotIn("kg",self.server.records()["records"]["work","empty-load"])
+        self.write("workouts",record=first["id"],weight=0)
+        self.cycle()
+        self.assertEqual(self.server.records()["records"]["work","empty-load"]["kg"],0)
+        with self.assertRaises(ValueError):
+            self.write("workouts",record=first["id"],weight=16,weightUnknown=True)

@@ -15,8 +15,8 @@
   function prescription(row) {
     return line([unit(row.sets, '组'), unit(row.distanceMeters, '米／组'),
       row.durationSeconds!=null?unit(row.durationSeconds, '秒／组'):row.measure==='activity'?'':unit(row.reps, '次／组'),
-      row.durationSeconds == null && row.weight>0 ? unit(row.weight, '公斤') : null,
-      row.sets>1&&row.rest?'休 '+unit(row.rest,'秒'):null]);
+      row.weightUnknown ? '负重待填' : row.weight>0 ? unit(row.weight, '公斤') : null,
+      row.sets>1 && row.rest!=null ? (row.rest ? '休 '+unit(row.rest,'秒') : '不休息') : null]);
   }
 
   function metrics(items) {
@@ -72,20 +72,55 @@
         + '<ul class="nt-history">' + history + '</ul></details>' : '') + '</section>';
   }
 
+  const fields = {
+    sets: ['剩余组数',1,100,1], reps: ['每组次数',1,500,1], weight: ['重量（公斤）',0,1200,'any'],
+    rest: ['组间休息（秒）',0,3600,1], durationSeconds: ['每组时长（秒）',0.01,86400,'any']
+  };
+  function editFields(row) {
+    return row.editableFields.map(key=>{
+      const [label,min,max,step] = fields[key];
+      const value = key==='weight' && row.proposal.weightUnknown ? '' :
+        (row.proposal[key] ?? (key==='rest' ? row.restSeconds : ''));
+      const cap=key==='sets' && row.completedSets ? row.remainingSets : max;
+      return `<label class="fx-field"><span>${key==='sets'&&!row.completedSets?'组数':label}</span>
+        <input data-nt-field="${key}" type="number" min="${min}" max="${cap}" step="${step}"
+         ${value===''?'placeholder="留空待填"':'required'} inputmode="${step===1?'numeric':'decimal'}" value="${escape(value)}"></label>`;
+    }).join('');
+  }
+
+  const doseText=(row,rest)=>line([prescription({...row,rest:null}),rest?'休 '+unit(rest,'秒'):'不休息']);
   function option(row) {
-    const facts = [];
-    if (row.planned) facts.push(['原定', line([prescription(row.planned), window.ByTimeTrainingImport.targetLabel(row)])]);
-    const stage=row.planned&&(row.setRole||row.planned.phase==='warmup')?
+    const baseline = row.planned && {...row.planned,sets:row.remainingSets};
+    const stage = row.planned && (row.setRole||row.planned.phase!=='work') ?
       window.ByTimeTrainingImport.phaseLabel({...row.planned,setRole:row.setRole}):'';
-    if (row.actual) facts.push(['上次', dayShort(row.actual.date) + ' · ' + prescription(row.actual)]);
-    const choices = row.canApply ? '<label class="nt-choice"><input type="checkbox" value="' + escape(row.key)
-      + '" aria-label="选用' + escape(row.name) + '建议" data-next-training-choose> 选用</label>' : '<span class="nt-unchanged">沿用已安排</span>';
-    return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(row)+'<div class="nt-option-main"><h4>' + escape(line([row.name,stage]))
-      + '</h4><p class="nt-prescription">' + escape(prescription({...row.proposal,rest:null})+' · 休 '+unit(row.restSeconds,'秒')) + '</p></div>' + choices + '</div>'
-      + (facts.length || row.reasons.length ? '<details class="nt-option-detail"><summary>依据与上次记录</summary>'
-        + (facts.length ? '<dl class="nt-comparison">' + facts.map(([title, value]) => '<div><dt>' + title + '</dt><dd>'
-          + escape(value) + '</dd></div>').join('') + '</dl>' : '')
-        + (row.reasons.length ? '<p class="fx-note">' + escape(row.reasons.join(' ')) + '</p>' : '') + '</details>' : '') + '</li>';
+    const facts=[];
+    if(row.actual)facts.push([row.actual.comparable?'上次':'上次（仅参考）',
+      dayShort(row.actual.date)+' · '+prescription(row.actual)]);
+    const target = window.ByTimeTrainingImport.targetLabel(row);
+    if(target)facts.push(['目标',target]);
+    if(row.equipment)facts.push(['器械',row.equipment+(row.equipmentAvailable===false?' · 待核对':'')]);
+    const proposal = doseText(row.proposal,row.restSeconds);
+    const name = 'nt-choice-'+escape(row.key);
+    const pick=(mode,title,extra='')=>`<label class="nt-choice"><input type="radio" name="${name}" data-nt-mode="${mode}"
+      value="${escape(row.key)}" ${extra}><span>${title}</span></label>`;
+    return `<li data-next-training-item data-nt-key="${escape(row.key)}">
+      <div class="nt-item-head">${window.ByTimeExerciseMotion.icon(row)}
+        <div class="nt-option-main"><h4>${escape(line([row.name,stage]))}</h4>
+          ${row.completedSets?`<small>已完成 ${row.completedSets} 组</small>`:''}
+          ${baseline && row.canApply ? `<p class="nt-was">原定剩余 · ${escape(prescription(baseline))}</p>`:''}
+          <p class="nt-prescription">${baseline&&row.canApply?'建议 · ':''}${escape(proposal)}</p></div>
+        <small class="nt-cost">约 ${format(row.estimatedMinutes)} 分钟</small>
+      </div>
+      ${window.ByTimeBenchFeedback.hint(row.benchCue)}
+      <div class="nt-decide" role="group" aria-label="${escape(row.name)}的安排">
+        ${pick('keep',baseline?'按原计划':'暂不加入','checked')}
+        ${row.canApply?pick('take',baseline?'采用调整':'加入计划','data-next-training-choose'):''}
+        ${pick('edit','修改')}
+      </div>
+      <div class="nt-edit" hidden>${editFields(row)}</div>
+      <details class="nt-option-detail"><summary>执行提示与依据</summary><p class="fx-note">${escape(row.cue)}</p>
+        ${facts.length?'<dl class="nt-comparison">'+facts.map(([title,value])=>'<div><dt>'+title+'</dt><dd>'+escape(value)+'</dd></div>').join('')+'</dl>':''}
+        ${row.reasons.length?'<p class="fx-note">'+escape(row.reasons.join(' '))+'</p>':''}</details></li>`;
   }
 
   // Preserve each group as one movement in the read-only calendar preview.
@@ -109,7 +144,8 @@
       +'<div class="nt-option-main"><h4>'+escape(first.name)+'</h4><p class="nt-prescription">'+escape(line(phases))+'</p></div>'
       +'<span class="nt-unchanged">沿用已安排</span></div><details class="nt-option-detail"><summary>查看组次和目标</summary>'
       +details+(past?'<p class="fx-note">上次 · '+escape(dayShort(past.date)+' · '+prescription(past))+'</p>':'')
-      +'<p class="fx-note">'+escape([...new Set(group.flatMap(r=>r.reasons))].join(' '))+'</p></details></li>';
+      +'</details>'+window.ByTimeBenchFeedback.hint(group.find(row=>row.benchCue)?.benchCue)+'<details class="nt-option-detail"><summary>逐组修改</summary><ul class="nt-options nt-set-list">'
+      +group.map(row=>option(row).replace('data-next-training-item','data-nt-group-entry').replace('<h4>','<strong>').replace('</h4>','</strong>')).join('')+'</ul></details></li>';
   }
 
   function optionList(items) {
@@ -145,20 +181,113 @@
       + '<button type="submit" class="fx-btn fx-primary" data-next-training-generate>生成训练计划</button></div></form></section>';
   }
 
-  function resultMarkup(draft, available) {
+  function contextReadout({nutrition:n, constraints:c, schedule:s, missing}) {
+    const diet = n.mealCount ? line([unit(n.mealCount,'餐'),unit(n.kcal,'千卡'),
+      ...[['protein','蛋白质'],['carbs','碳水'],['fat','脂肪']].map(([k,v])=>n[k]!=null?v+' '+unit(n[k],'克'):''),
+      n.partial?'记录不完整':'已记完']) : '暂无餐食';
+    const at = line([s?.explicitTime ? s.clock : '未指定时间', c.minutes ? unit(c.minutes,'分钟') : '不限时长']);
+    return `<dl class="nt-context" data-nt-context>
+      <div><dt>可用时间</dt><dd>${escape(at)}</dd></div>
+      <div><dt>今日饮食</dt><dd>${escape(diet)}</dd></div>
+      ${c.equipment.length?`<div><dt>器械</dt><dd>${escape(c.equipment.join('、'))}</dd></div>`:''}
+      ${missing.length?`<div><dt>缺少资料</dt><dd>${escape(missing.join('、'))}</dd></div>`:''}
+    </dl>`;
+  }
+
+  function resultMarkup(draft, available, reported) {
     const parts = [...new Set(draft.items.map(row=>row.parts?.[0]).filter(Boolean))].join(' · ');
     const estimate = draft.estimatedMinutes == null ? '' : '约 '+unit(draft.estimatedMinutes,'分钟');
     const risk = draft.readiness.status==='cautious' ? '<p class="nt-warning">'+escape(draft.readiness.reasons.join(' '))+'</p>' : '';
     const reasons = [draft.scheduleNote,...draft.sessionReasons].filter(Boolean).join(' ').replace(/\d{4}-\d{2}-\d{2}/g,dayShort);
+    const {schedule, todayWorkingSets:actual} = draft.context;
+    const main = reported?.main ? draft.context.todayProgress : null;
+    const groupName = row=>row.name+(row.perSide?'（每侧）':'');
+    const single = main?.length===1 ? main[0] : null;
+    const counted=main?(single?.completedSets??null):actual;
+    const caption=single?groupName(single)+'已记 '+single.completedSets+' 组':'今日正式组已记 '+format(actual)+' 组';
+    const conflict = reported!=null && reported.sets!==counted;
+    const progress = reported!=null || actual ? `<div class="${conflict?'nt-warning':'fx-note'}" data-nt-progress>
+      ${escape(caption)}${conflict?'，文字提到'+(main?'主项':'共')+' '+format(reported.sets)+' 组。请核对，口述组数不计入记录。':''}
+      ${conflict && main?.length>1?`<p>${escape(main.map(r=>groupName(r)+' '+unit(r.completedSets,'组')).join(' · '))}</p>`:''}
+      ${conflict?button('按现有记录安排','data-nt-trust'):''}</div>` : '';
+    const flags = [schedule?.timeHeld?'训练时段待核对，训练准备提醒已暂停。':'',schedule?.conflict?'时间与日程冲突，请先核对时段。':'',
+      ['skipped','done'].includes(schedule?.status)?'当日日程已结束或跳过，请核对训练状态。':'',
+      draft.items.some(item=>item.equipmentAvailable===false)?'部分器械未在档案中，练前请确认。':''];
+    const deferred = draft.deferred.length ? `<details class="nt-deferred"><summary>暂缓 ${draft.deferred.length} 项 · 日历原计划保留</summary>
+      <p class="fx-note">${escape(draft.deferred.map(i=>i.name+' '+unit(i.sets,'组')).join('、'))}</p></details>` : '';
     const custom = draft.preferences.parts.length || draft.preferences.minutes || draft.preferences.fatigue;
     const start = draft.canStart ? button((draft.inProgress?'继续训练':'开始训练')+(custom||available?' · 已保存计划':''),'data-nt-start','primary') : '';
     return `<section class="nt-result"><header class="nt-session"><div><h3 class="nt-session-title">${escape(parts||'训练安排')}</h3>
-      <p class="fx-note nt-session-meta">${escape(line([dayShort(draft.date),estimate,available?'待选草案':'日历计划']))}</p></div>
-      ${button(window.btIcon('adjust',16)+'调整','data-nt-adjust')}</header>${risk}
+      <p class="fx-note nt-session-meta">${escape(line([dayShort(draft.date),schedule?.explicitTime?schedule.clock:null,estimate,available?'待选草案':'日历计划']))}</p></div>
+      ${button(window.btIcon('adjust',16)+'调整','data-nt-adjust')}</header>${risk}${progress}
+      ${flags.some(Boolean)?`<p class="nt-warning">${escape(flags.join(''))}</p>`:''}
       ${draft.items.length?'<ul class="nt-options">'+optionList(draft.items)+'</ul>':'<p class="fx-note">当前条件下没有可安排的动作。</p>'+button('检查训练设置','data-action="training-planner"')}
-      <footer class="nt-actions">${available?button('保存所选计划','data-next-training-apply disabled',start?'secondary':'primary'):''}${start}</footer>
+      ${deferred}
+      <div class="nt-confirm">
+        <p data-nt-review role="status" hidden></p>
+        <footer class="nt-actions">
+          ${button('刷新差异','data-nt-reload hidden')}
+          ${draft.items.length?button('保存所选计划','data-next-training-apply disabled'+(available?'':' hidden'),'primary'):''}
+          ${start}
+        </footer>
+      </div>
       <details class="nt-more"><summary data-nt-info>${window.btIcon('info',16)} 推荐依据与恢复记录</summary>
-      <p class="fx-note">${escape(reasons)}</p>${window.ByTimeTrainingPlanner.methodCard(draft.method||draft.methodReference)}${evidence(draft.readiness,draft.context)}</details></section>`;
+      <p class="fx-note">${escape(reasons)}</p>${contextReadout(draft.context)}${window.ByTimeTrainingPlanner.methodCard(draft.method||draft.methodReference)}${evidence(draft.readiness,draft.context)}</details></section>`;
+  }
+
+  let dismiss;
+  function dismissReceipt(){dismiss?.();}
+  function savedCard(ctx, saved, date, count, fresh) {
+    if(ctx.isCurrent?.()===false)return;
+    dismissReceipt();
+    window.ByTimeMealEditor?.dismissReceipt?.();
+    const card=document.createElement('aside');
+    card.className='meal-receipt nt-receipt';
+    card.setAttribute('aria-label','训练计划操作');
+    const note=document.createElement('span');
+    note.setAttribute('role','status');
+    note.textContent=dayShort(date)+' · 已保存 '+count+' 项'+(!fresh?'，请刷新核对':'');
+    card.append(note);
+    let timer;
+    const close=()=>{clearTimeout(timer);card.remove();if(dismiss===close)dismiss=null;};
+    dismiss=close;
+    const control=(name,title,fn)=>{
+      const btn=document.createElement('button');
+      btn.textContent=title;btn.dataset.ntReceipt=name;btn.type='button';
+      btn.onclick=()=>ctx.isCurrent?.()===false?close():fn(btn);
+      card.append(btn);
+    };
+    control('view','查看计划',()=>{
+      window.ByTimeTraining.selectDate(ctx,date);ctx.navigate('training');
+    });
+    if(fresh?.today===date)control('start','开始训练',async(btn)=>{
+      btn.disabled=true;
+      try{
+        const state=await ctx.refresh();
+        if(!card.isConnected||ctx.isCurrent?.()===false)return;
+        if(!state||state.today!==date||state.mode!==ctx.mode)throw Error('日期或档案已变更，请重新读取。');
+        if(!state.workouts.some(w=>w.date===date&&!w.done&&!w.failed))throw Error('当天已没有待练动作。');
+        close();
+        window.ByTimeFocus.open({...ctx,state});
+      }catch(error){if(card.isConnected){btn.disabled=false;note.textContent=error.message;}}
+    });
+    if(saved.undoToken)control('undo','撤回',async(btn)=>{
+      for(const b of card.querySelectorAll('button'))b.disabled=true;
+      try{
+        const result=await ctx.api('next-training/undo',{method:'POST',body:JSON.stringify({confirm:true,undoToken:saved.undoToken})});
+        if(!card.isConnected)return;
+        btn.remove();
+        card.querySelector('[data-nt-receipt=start]')?.remove();
+        note.textContent='已撤回 '+result.restored+' 项'+(result.skipped?' · 有进度或更改的 '+result.skipped+' 项已保留':'');
+        await ctx.refresh().catch(()=>{note.textContent+='，请刷新核对';});
+        clearTimeout(timer);timer=setTimeout(close,8000);
+      }catch(error){note.textContent=error.message;}
+      finally{for(const b of card.querySelectorAll('button'))b.disabled=false;}
+    });
+    control('close','×',close);
+    card.lastChild.setAttribute('aria-label','关闭计划操作');
+    document.body.append(card);
+    timer=setTimeout(close,saved.undoToken?15*60*1000:12000);
   }
 
   async function open(ctx) {
@@ -179,6 +308,7 @@
       const {fatigue, minutes, description} = form.elements;
       const tabs = [...form.querySelectorAll('[data-next-training-mode]')];
       if(data.preferences.minutes)minutes.value=data.preferences.minutes;
+      let reported=null;
       let inputMode = 'form';
       let busy = false;
 
@@ -201,37 +331,142 @@
       }
 
       function showDraft(draft) {
-        result.innerHTML = resultMarkup(draft, draft.items.some(row => row.canApply));
+        result.innerHTML = resultMarkup(draft, draft.items.some(row => row.canApply),reported);
         const start=result.querySelector('[data-nt-start]');
-        if(start)start.onclick=()=>{if(!busy)window.ByTimeFocus.open(ctx)};
+
+        for(const el of result.querySelectorAll('[data-bench-source]'))
+          el.onclick=()=>window.ByTimeBenchFeedback.source(ctx,draft.context.benchCue);
         const settings=host.querySelector('.nt-settings');
         settings.open=false;
         result.querySelector('[data-nt-adjust]').onclick=()=>{settings.open=true;settings.querySelector('summary').focus();settings.scrollIntoView({block:'start'})};
         const apply = result.querySelector('[data-next-training-apply]');
-        if (!apply) return;
-        const choices = [...result.querySelectorAll('[data-next-training-choose]')];
-        const requestId = crypto.randomUUID();
-        const selected = () => choices.filter(input => input.checked).map(input => input.value);
-        result.onchange = () => { apply.disabled = busy || !selected().length; };
-        apply.onclick = async () => {
-          const items = selected();
-          if (busy || !items.length) return;
-          setBusy(true);
-          for (const control of [...choices, apply]) control.disabled = true;
-          modal.error('');
-          try {
-            await post('apply', {confirm:true, token:draft.token, preferences:draft.preferences, items, requestId});
-            modal.finish();
-            await ctx.refresh();
-            ctx.toast?.('已保存 ' + format(items.length) + ' 项训练安排。');
-          } catch (error) {
-            if (host.isConnected) {
-              modal.error(error.message);
-              for (const control of [...choices, apply]) control.disabled = false;
+        const reload=result.querySelector('[data-nt-reload]');
+        const trust=result.querySelector('[data-nt-trust]');
+        const preview=result.querySelector('[data-nt-review]');
+        let checked=!trust, version=0, timer, ready=null, inFlight=null;
+        const active=()=>preview.isConnected && ctx.isCurrent?.()!==false;
+        const rows=[...result.querySelectorAll('[data-nt-key]')];
+        const byKey=new Map(draft.items.map(row=>[row.key,row]));
+        const meta=result.querySelector('.nt-session-meta');
+        const original=meta.textContent;
+        const latest=async()=>{
+          if(busy)return;
+          ++version;clearTimeout(timer);modal.error('');setBusy(true);
+          result.inert=true;
+          try{
+            const updated=await post('preview',{preferences:draft.preferences});
+            if(active()){
+              showDraft(updated);
+              result.querySelector('h3').scrollIntoView({block:'nearest'});
             }
-          } finally {
-            setBusy(false);
+          }catch(error){if(active())modal.error(error.message);}
+          finally{result.inert=false;setBusy(false);}
+        };
+        reload.onclick=latest;
+
+        const warn=(msg,again=false)=>{
+          if(!active())return;
+          preview.hidden=false;preview.textContent=msg;preview.classList.add('nt-warning');
+          if(again)reload.hidden=false;
+        };
+        if(start){
+          start.disabled=!checked;
+          start.onclick=async()=>{
+            if(busy||!checked)return;
+            setBusy(true);result.inert=true;
+            try{
+              const current=await post('preview',{preferences:draft.preferences});
+              if(!active())return;
+              if(current.token!==draft.token || !current.canStart)
+                return warn('已保存的计划或进度有变化，请先刷新差异。',true);
+              const fresh=await ctx.refresh();
+              if(!active())return;
+              if(!fresh||fresh.today!==draft.date||fresh.mode!==ctx.mode)
+                return warn('档案或日期已变，请重新打开。',true);
+              window.ByTimeFocus.open({...ctx,state:fresh});
+            }catch(error){warn(error.message,true);}
+            finally{setBusy(false);result.inert=false;}
+          };
+        }
+        function selection(){
+          const edits={},items=[];
+          let invalid=false;
+          for(const row of rows){
+            const mode=row.querySelector('[data-nt-mode]:checked').dataset.ntMode;
+            const panel=row.querySelector('.nt-edit');
+            panel.hidden=mode!=='edit';
+            row.classList.toggle('nt-selected',mode!=='keep');
+            const key=row.dataset.ntKey;
+            const item=byKey.get(key);
+            if(mode!=='keep')items.push(key);
+            if(mode==='edit')for(const field of panel.querySelectorAll('input')){
+              if(!field.validity.valid){invalid=true;continue;}
+              if(field.value==='' || field.defaultValue!=='' && field.valueAsNumber===Number(field.defaultValue))continue;
+              (edits[key]??={})[field.dataset.ntField]=field.valueAsNumber;
+            }
+            const dose={...item.proposal,...edits[key]};
+            if(edits[key]?.weight!=null)dose.weightUnknown=false;
+            row.querySelector('.nt-prescription').textContent=
+              (mode==='edit'?'调整后 · ':item.planned&&item.canApply?'建议 · ':'')+doseText(dose,dose.rest??item.restSeconds);
+            row.querySelector('.nt-cost').hidden=mode==='edit';
           }
+          return {data:{token:draft.token,preferences:draft.preferences,items,edits},invalid};
+        }
+        function recalculate(){
+          const call=++version;
+          clearTimeout(timer);ready=null;
+          if(busy||!active())return;
+          if(!apply)return;
+          const {data,invalid}=selection();
+          apply.disabled=true;apply.hidden=!data.items.length&&!draft.items.some(x=>x.canApply);
+          if(start){start.hidden=!!data.items.length;start.disabled=!checked;}
+          preview.hidden=true;preview.textContent='';preview.classList.remove('nt-warning');
+          meta.textContent=data.items.length?dayShort(draft.date)+' · 调整中':original;
+          if(!data.items.length)return;
+          if(!checked)return warn('请先核对已完成组数。');
+          if(invalid)return warn('请核对组数、计时、次数或重量。');
+          preview.hidden=false;preview.textContent='正在核对剩余时间…';
+          timer=setTimeout(async()=>{
+            if(!active()||call!==version)return;
+            try{
+              const total=await post('review',data);
+              if(!active()||call!==version)return;
+              const duration=unit(total.minutes,'分钟')+(total.limit?' / 可用 '+unit(total.limit,'分钟'):'');
+              meta.textContent=line([dayShort(draft.date),draft.context.schedule?.explicitTime?draft.context.schedule.clock:null,
+                  '约 '+unit(total.minutes,'分钟'),'待确认']);
+              if(total.over)return warn('预计 '+duration+'。请减少组数或调整时间。');
+              preview.textContent=line(['选中 '+unit(total.changes,'项'),total.retained?'沿用 '+unit(total.retained,'项'):'',
+                '剩余 '+unit(total.sets,'组'),'约 '+duration]);
+              ready=data;apply.disabled=false;
+            }catch(error){if(call===version)warn(error.message,error.status===409||!error.status);}
+          },110);
+        }
+        if(trust)trust.onclick=()=>{
+          checked=true;trust.parentNode.className='fx-note';trust.parentNode.textContent='已按日记中的 '+draft.context.todayWorkingSets+' 组安排，口述组数未记账。';
+          if(start)start.disabled=false;
+          recalculate();
+        };
+        if(!apply)return;
+        result.oninput=recalculate;
+        apply.onclick=async()=>{
+          if(busy||!checked||!ready||!active())return;
+          const {data,invalid}=selection();
+          if(invalid||JSON.stringify(data)!==JSON.stringify(ready))return recalculate();
+          if(!inFlight||JSON.stringify(inFlight.data)!==JSON.stringify(data))
+            inFlight={data,requestId:crypto.randomUUID()};
+          setBusy(true);result.inert=true;apply.disabled=true;
+          modal.error('');
+          try{
+            const saved=await post('apply',{...data,confirm:true,requestId:inFlight.requestId});
+            if(ctx.isCurrent?.()===false)return;
+            if(active())modal.finish();
+            const fresh=await ctx.refresh().catch(()=>null);
+            savedCard(ctx,saved,draft.date,data.items.length,fresh);
+          }catch(error){
+            if(!active())return;
+            if(error.status===409){ready=null;warn(error.message,true);}
+            else {modal.error(error.message);apply.disabled=false;}
+          }finally{setBusy(false);result.inert=false;}
         };
       }
 
@@ -240,7 +475,8 @@
         const field=form.elements[shortcut.dataset.setCondition];field.value=shortcut.value;
         field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();
       };
-      form.oninput = () => {
+      form.oninput = event => {
+        if(event.target===description)reported=null;
         result.replaceChildren();
         notice.textContent = '';
       };
@@ -255,9 +491,10 @@
         setBusy(true);
         modal.error('');
         try {
-          const {preferences, unparsed} = await post('parse', {text});
+          const {preferences, unparsed,reportedCompletedSets,reportedMain} = await post('parse', {text});
           if (!host.isConnected) return;
-          if (!preferences.parts.length && preferences.fatigue == null && preferences.minutes == null) {
+          reported=reportedCompletedSets==null?null:{sets:reportedCompletedSets,main:!!reportedMain};
+          if (reported==null && !preferences.parts.length && preferences.fatigue == null && preferences.minutes == null) {
             notice.textContent = '没找到可用的训练条件，可以修改文字或切换为快捷填写。';
             return;
           }
@@ -266,7 +503,7 @@
           minutes.value = preferences.minutes ?? '';
           result.replaceChildren();
           switchMode('form');
-          notice.textContent = unparsed ? '已填入识别到的条件，仍有部分文字未识别。请核对。' : '已填入，可修改后生成计划。';
+          notice.textContent = (reported!=null?'口述已完成 '+format(reported.sets)+' 组，只核对，不记账。':'') + (unparsed ? '已填入识别到的条件，仍有部分文字未识别。请核对。' : '已填入，可修改后生成计划。');
         } catch (error) {
           if (host.isConnected) notice.textContent = error.message;
         } finally {
@@ -327,5 +564,5 @@
     await load();
   }
 
-  window.ByTimeNextTraining = Object.freeze({open});
+  window.ByTimeNextTraining = Object.freeze({open,dismissReceipt});
 })();

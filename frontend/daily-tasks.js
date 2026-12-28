@@ -29,7 +29,7 @@
     }else if(meal(task)){
       const intake=energyDay?.kcal;
       detail=intake==null?'今日摄入待记录':`今日已估算 ${Math.round(intake)} 千卡`;
-      action='选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
+      action=task.mealStatus==='planned'?'核对用餐计划':'选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
     }else if(task.key==='bed'){
       detail=`待处理 ${a.items.filter(x=>x!==task&&x.status==='planned').length} 项`;
       action='完成就寝安排';
@@ -38,7 +38,7 @@
     }else detail='体重 · 腰围 · 体脂率';
     const conflict=training&&ctx.state.schedule?.conflict;
     if(conflict){detail=`${task.time} 与忙碌时段或训练窗口冲突`;action='调整时段'}
-    const meta=task?`${task.time}　${training&&w?'今日训练':labels[task.status]}`:'今日回顾';
+    const meta=task?.timeHeld?'时段待核对 · 提醒暂停':task?`${task.time}　${training&&w?'今日训练':labels[task.status]}`:'今日回顾';
     return `<section class="task-stage" data-current-task="${task?.key||'review'}" aria-label="当前任务">
       <div class="task-line"><span>${icon('clock',16)}${meta}</span>${button('goal','管理目标',esc(goals||'设置目标')+icon('chevron',14),'task-goal')}</div>
       <div class="task-center"><div><h2>${heading}</h2><p>${detail}</p>${training?extra:''}</div>
@@ -53,7 +53,7 @@
     const items=a.items.map(t=>{
       const title=esc(t.label),active=t===task;
       return `<li data-daily-item="${t.key}" data-status="${t.status}" class="${active?'selected':''}">
-        ${button('time',`修改${title}时间`,t.time,'task-time')}
+        ${t.timeHeld?button('options','核对训练时段','待核对','task-time'):button('time',`修改${title}时间`,t.time,'task-time')}
         <button class="task-select" type="button" data-task-do="select" aria-pressed="${active}">${icon(symbols[t.key]||'nutrition',16)}<span>${title}</span><small>${labels[t.status]}</small></button>
         ${button('options',`${title}操作`,icon('more',19),'task-options')}</li>`;
     }).join('');
@@ -64,6 +64,10 @@
     const {agenda:a}=ctx.state;
     if(!t)return ctx.navigate('insights');
     if(meal(t)){
+      if(!manual&&t.mealStatus==='planned'){
+        window.ByTimeNutrition.selectDate(ctx,ctx.state.today);
+        return ctx.navigate('nutrition');
+      }
       const next={...ctx,mealSlot:t.label};
       return manual?window.ByTimeFeatures.open('meal',next):window.ByTimeNextMeal.open(next);
     }
@@ -78,11 +82,26 @@
   }
   async function save(ctx,t,patch,modal){
     try{
-      await ctx.api('daily-task?date='+ctx.state.today,{method:'PUT',body:JSON.stringify({task:t.key,...patch})});
+      await ctx.api('daily-task?date='+ctx.state.today,{method:'PUT',body:JSON.stringify({task:t.key,revision:t.revision,...patch})});
       modal?.finish();pinned=null;await ctx.refresh();
     }catch(e){if(modal?.dialog.open)modal.error(e.message);else ctx.toast(e.message)}
   }
   function options(ctx,t,editTime){
+    if(t.timeHeld){
+      const m=window.ByTimeFeatures.layer('训练时段待核对','今日计划',`
+        <p>这一天有多场训练，或两端修改了时间。训练准备提醒已暂停，已完成的组数仍会统计。</p>
+        <p class="fx-note">请在私有日记核对各场安排，或在自动同步里处理时间冲突。下次同步确认时段后恢复提醒。</p>
+        <div class="daily-edit-actions">${button('run','查看训练','查看训练','fx-btn fx-primary')}
+          ${button('sync','查看同步设置','同步设置','fx-btn fx-secondary')}</div>`);
+      m.body.onclick=e=>{
+        const op=e.target.closest('[data-task-do]')?.dataset.taskDo;
+        if(op==='run'||op==='sync'){
+          m.finish();
+          ctx.navigate(op==='run'?'training':'profile');
+        }
+      };
+      return;
+    }
     const reverted=t.manual||t.status==='done';
     const m=window.ByTimeFeatures.layer(t.label,'今日计划',`<form class="daily-edit">
       <label class="fx-field"><span>计划时间</span><input name="clock" type="time" lang="zh-CN" required value="${t.time}"></label>
@@ -128,5 +147,5 @@
       else options(ctx,t,op==='time');
     };
   }
-  window.ByTimeDaily=Object.freeze({render,bind});
+  window.ByTimeDaily=Object.freeze({render,bind,execute,options});
 })();

@@ -19,7 +19,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   const state=await api('state');
   const today=state.today;
   const rice=state.foods.find(food=>food.name==='米饭');
-  await api('profile','PUT',{proteinTarget:160,carbsTarget:260,fatTarget:70});
+  await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,proteinTarget:160,carbsTarget:260,fatTarget:70});
   await api('meals','POST',{date:today,name:'午餐',dishes:[
     {name:'米饭',amountSource:'weighed',items:[{foodId:rice.id,grams:120}]},
     {name:'自制汤',items:[]}
@@ -56,11 +56,10 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await click('dialog[open] [data-close]');
 
   const squat=state.exercises.find(exercise=>exercise.name==='杠铃深蹲');
-  await api('profile','PUT',{goal:'提升力量',equipment:'杠铃、哑铃',trainingDays:3});
+  await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,goal:'提升力量',equipment:'杠铃、哑铃',trainingDays:3});
   const earlier=new Date(Date.parse(today+'T00:00:00Z')-2*86400000).toISOString().slice(0,10);
   await api('metrics','POST',{date:earlier,sleep:7.5});
   await api('metrics','POST',{date:today,sleep:5,sleepQuality:4,fatigue:8});
-  const plan=await api('workouts','POST',{date:today,exerciseId:squat.id,sets:4,reps:5,weight:50,completedSets:0});
   await click('[data-action="motion"]');
   await click('dialog[open] [data-squat-manual]');
   const confirmation='dialog[open] [data-squat-confirmation]';
@@ -72,7 +71,16 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await fill(confirmation+' [name="descent-0"]','1.4');
   await fill(confirmation+' [name="hold-0"]','0.3');
   await fill(confirmation+' [name="ascent-0"]','0.9');
+  // A second device adopts a plan while the user is reviewing the clip.
+  const plan=await api('workouts','POST',{date:today,exerciseId:squat.id,sets:4,reps:5,weight:50,completedSets:0});
   assert.equal((await api('state')).workouts.length,1,'核对深蹲前不能写入数据');
+  await click(confirmation+' [data-squat-save]');
+  await wait(()=>visible(confirmation+' [data-squat-check]'),'计划已更新，应保留节奏并展示最新组次');
+  assert.match(await js("document.querySelector('[data-squat-check]').innerText"),/计划有更新.*待练 4 组/);
+  assert.equal(await js("document.querySelector('[name=descent-0]').value"),'1.4');
+  assert.equal((await api('state')).workouts.length,1,'冲突不能自动新增深蹲');
+  await language('训练变化核对');
+  await shot('squat-review-updated');
   await click(confirmation+' [data-squat-save]');
   await wait(async()=> (await api('state')).workouts.length===2,'确认后的深蹲未记入实际训练');
   const logged=(await api('state')).workouts;

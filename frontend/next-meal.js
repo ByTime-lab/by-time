@@ -28,15 +28,20 @@
     const {targets, intake, remaining} = data;
     const estimated = ['recipe','photo','estimate','reference'].some(k=>intake.amountSources[k]);
     const status = data.status==='completed'?'已记完':!intake.recorded&&!intake.pending?'未记录':'未记完';
-    const rows = Object.entries(nutrientLabels).map(([key, label]) =>
-      '<div class="nm-macro"><span>'+label+'</span><b>'+measure(key, intake.recorded?remaining[key]:targets[key])+'</b></div>').join('');
+    const rows = Object.entries(nutrientLabels).map(([key, label]) => {
+      const delta = remaining[key], partial = intake.mealCount && !intake.completeByNutrient?.[key];
+      const value = !intake.mealCount ? measure(key,targets[key])
+        : partial ? intake.known?.[key] == null ? '待补' : '已知 '+measure(key,intake.known[key])
+        : delta == null ? '无目标' : (delta < 0 ? '超出 ' : '余 ')+measure(key,Math.abs(delta));
+      return '<div class="nm-macro"><span>'+label+'</span><b>'+value+'</b></div>';
+    }).join('');
     const sourceRows = Object.entries(intake.amountSources).map(([source, totals]) =>
       '<li><b>'+sourceLabels[source]+'</b><span>'+Object.keys(nutrientLabels)
         .map(key => nutrientLabels[key]+" "+measure(key, totals[key])).join(" · ")+'</span></li>').join("");
     const profileShares = data.targetShares;
     const proportions = profileShares ? '<p class="nm-target-shares">档案目标供能占比 <span>'+macros.map(key =>
       nutrientLabels[key]+' '+share(profileShares[key])).join(' · ')+'</span></p>' : '';
-    return `<section class="nm-targets" aria-label="当日营养进度"><h3>${intake.recorded?'按已记摄入尚余':'当日目标'}<small>${status}${estimated?' · 含估算':''}</small></h3>
+    return `<section class="nm-targets" aria-label="当日营养进度"><h3>${intake.mealCount?'当日余量':'当日目标'}<small>${status}${estimated?' · 含估算':''}</small></h3>
       <div class="nm-macros">${rows}</div>
       ${data.targetMode==="自动"?'<p class="fx-note">自动估算 · '+esc(data.targetReason)+'</p>':''}
       ${intake.pending?`<p class="nm-alert">${intake.pending} 项营养数据待补全，未计入缺失部分。</p>`:''}
@@ -144,7 +149,10 @@
 
   function suggestionsMarkup(data) {
     const filter = data.selected_pattern?.recommendation_mode === 'meal_filter';
-    return (data.suggestions.length
+    const warning=data.provisional?'<p class="nm-alert">仅按已知小计选菜，未算入待补全的食物。请先核对份量。</p>':'';
+    const focus=data.incompleteIds?.length
+      ?'<button class="fx-btn fx-secondary" type="button" data-nm-complete>'+(data.incompleteIds.length===1?'补全这餐':'核对当天餐食')+'</button>':'';
+    return warning+focus+(data.suggestions.length
       ? data.suggestions.map((row,i)=>suggestionMarkup(row,data.preferences.budget,i,data.suggestions.length)).join('')
       : '<p class="fx-note" data-nm-empty>'+esc(filter && data.status === 'no_match'
         ? '在当前饮食模式和备餐条件下暂无匹配菜品。可调整条件或手动记录。'
@@ -152,7 +160,9 @@
   }
 
   function open(ctx, initialPattern = '') {
+    const attempts = new Map();
     const selected = ctx.state.today;
+    const journalVersion = ctx.state.journalVersion;
     const layer = window.ByTimeFeatures.layer("下一餐","今日饮食",
       '<p class="fx-note" role="status">正在读取今天的饮食与目标…</p>');
     layer.dialog.classList.add("nm-dialog");
@@ -229,6 +239,14 @@
         layer.body.onclick = async event => {
           const button = event.target.closest("button");
           if (!button || working) return;
+          if(button.hasAttribute('data-nm-complete')){
+            const ids=activeData.incompleteIds;
+            const item=ids.length===1&&ctx.state.meals.find(m=>m.id===ids[0]&&m.date===selected&&!m.totalsKnown);
+            layer.finish();
+            if(item)window.ByTimeFeatures.open("edit-meal",ctx,item.id);
+            else{window.ByTimeNutrition.selectDate(ctx,selected);ctx.navigate("nutrition");await ctx.refresh().catch(()=>ctx.toast?.("请重新读取饮食记录。"));}
+            return;
+          }
           if(button.hasAttribute('data-nm-swap')){
             const cards=[...layer.body.querySelectorAll('[data-nm-option]')];
             const active=cards.findIndex(card=>!card.hidden), next=cards[(active+1)%cards.length];
@@ -242,9 +260,12 @@
             if(!confirm('把「'+row.name+'」'+row.grams+' 克放入今天的'+activeData.mealName+'计划？确认吃过后才计入摄入。'))return;
             working=true;button.disabled=true;
             try{
-              await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action:"add",confirm:true,
-                items:[{foodId:row.id,grams:row.grams}]})});
-              layer.finish();await ctx.refresh();ctx.toast?.('已放入用餐计划，可在饮食页核对。');
+              const intent=[selected,key,row.id,row.grams].join('/');
+              if(!attempts.has(intent))attempts.set(intent,crypto.randomUUID());
+              const saved=await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action:"add",confirm:true,
+                requestId:attempts.get(intent),journalVersion,items:[{foodId:row.id,grams:row.grams}]})});
+              layer.finish();await ctx.refresh();
+              ctx.toast?.(saved.changed?'这份计划已变动，请到饮食页核对。':'已放入用餐计划，可在饮食页核对。');
             }catch(e){layer.error(e.message||'计划未保存，请重试。')}
             finally{working=false;button.disabled=false}
           } else if (row && button.matches("[data-nm-use],[data-nm-adjust]")) {

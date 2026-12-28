@@ -1,87 +1,475 @@
-"""One local notification per profile, task and service day. No OS jobs survive quit."""
-from datetime import date, datetime, timedelta
-from . import daily_tasks, schedule
+"""Local wall-clock reminders. No network, OS jobs, or user data in notification text.
 
-SCHEMA='''
+Call mutations from a transaction (BEGIN IMMEDIATE in both HTTP and tray owners).
+The channel claims before presentation and reports its own result afterwards.
+An absent receipt is deliberately not retried: the user may already have been alerted.
+"""
+from datetime import date, datetime, timedelta
+from uuid import uuid4
+from threading import Lock
+from time import monotonic
+
+from . import daily_tasks, schedule, diary_guard
+from .device_data import digest
+
+
+TYPES = {
+    'training': ('notifyTraining', 15, '训练准备'),
+    'bed': ('notifyBed', 30, '睡前准备'),
+    'recovery': ('notifyRecovery', 0, '晨间恢复还没记录'),
+    **{k: ('notifyMeal', 0, daily_tasks.SLOTS[k][0] + '还没记录') for k in daily_tasks.MEALS},
+}
+GRACE = timedelta(minutes=10)
+ACK_WINDOW = timedelta(seconds=90)
+RETRY = (timedelta(seconds=30), timedelta(minutes=2))
+
+# Keep the existing five-column state table upgrade-safe. Receipt metadata does
+# not contain goals, readings, meals, exercise names or response/error bodies.
+SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminder_state(
     user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, task TEXT NOT NULL,
     fire_at TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(user_id,date,task));
-'''
-TYPES={'training':('notifyTraining',15,'训练准备'), 'bed':('notifyBed',30,'睡前准备'),
-       **{k:('notifyMeal',0,daily_tasks.SLOTS[k][0]) for k in ('breakfast','lunch','dinner')}}
+CREATE TABLE IF NOT EXISTS reminder_delivery(
+    user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, task TEXT NOT NULL,
+    start_at TEXT NOT NULL, superseded INTEGER NOT NULL DEFAULT 0, version TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, channel TEXT, claim_id TEXT, claimed_at TEXT,
+    retry_at TEXT, PRIMARY KEY(user_id,date,task));
+CREATE TABLE IF NOT EXISTS reminder_attempt_guard(
+    user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, task TEXT NOT NULL,
+    version TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(user_id,date,task));
+CREATE TABLE IF NOT EXISTS reminder_quiet_days(
+    user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL,
+    PRIMARY KEY(user_id,date));
+CREATE TABLE IF NOT EXISTS reminder_controls(
+    user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL,
+    setting TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(user_id,date,setting));
+CREATE TABLE IF NOT EXISTS busy_revisions(
+    busy_id INTEGER PRIMARY KEY REFERENCES busy_spans(id) ON DELETE CASCADE, revision TEXT NOT NULL);
+INSERT INTO busy_revisions
+    SELECT id,lower(hex(randomblob(16))) FROM busy_spans b
+    WHERE NOT EXISTS (SELECT 1 FROM busy_revisions WHERE busy_id=b.id);
+CREATE TRIGGER IF NOT EXISTS busy_revision_add AFTER INSERT ON busy_spans BEGIN
+    INSERT OR REPLACE INTO busy_revisions VALUES(NEW.id,lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS busy_revision_edit AFTER UPDATE ON busy_spans
+WHEN OLD.start!=NEW.start OR OLD.end!=NEW.end OR OLD.user_id!=NEW.user_id OR OLD.origin!=NEW.origin BEGIN
+    UPDATE busy_revisions SET revision=lower(hex(randomblob(16))) WHERE busy_id=NEW.id;
+END;
+"""
+
+# 'schedules' uses INSERT OR REPLACE, so compare to the old row *before*
+# replacement. Reapplying identical preferences must not invalidate a claim.
+for _op in ('INSERT', 'UPDATE'):
+    SCHEMA += f'CREATE TRIGGER IF NOT EXISTS reminder_preference_{_op} BEFORE {_op} ON schedules BEGIN\n'
+    for _setting, _value in schedule.DEFAULT.items():
+        if _setting in ('duration','end'):
+            continue
+        _target = 'daily_task_revisions' if _setting in daily_tasks.SLOTS else 'reminder_controls'
+        _fallback = f"'{_value}'" if isinstance(_value, str) else '0'
+        SCHEMA += f"""
+        INSERT INTO {_target}
+        SELECT NEW.user_id,'','{_setting}',lower(hex(randomblob(16)))
+        WHERE COALESCE(json_extract(NEW.settings,'$.{_setting}'),{_fallback}) IS NOT
+            COALESCE((SELECT json_extract(settings,'$.{_setting}') FROM schedules
+                      WHERE user_id=NEW.user_id),{_fallback})
+        ON CONFLICT DO UPDATE SET revision=excluded.revision;
+        """
+    SCHEMA += 'END;\n'
+
+for _op, _ref in [('INSERT','NEW'), ('DELETE','OLD')]:
+    SCHEMA += f"""
+    CREATE TRIGGER IF NOT EXISTS reminder_mute_{_op} AFTER {_op} ON reminder_quiet_days BEGIN
+        INSERT INTO reminder_controls VALUES({_ref}.user_id,{_ref}.date,'mute',lower(hex(randomblob(16))))
+        ON CONFLICT DO UPDATE SET revision=excluded.revision;
+    END;
+    """
+
+# A fresh course created after the *last* plan row was moved or deleted
+# cannot inherit the old course's snooze or delivery. Edits to one exercise
+# in a continuing course still do not resend the alert.
+for _op, _when in [('DELETE',''), ('UPDATE','WHEN OLD.date!=NEW.date OR OLD.user_id!=NEW.user_id')]:
+    SCHEMA += f"""
+    CREATE TRIGGER IF NOT EXISTS reminder_course_{_op} AFTER {_op} ON workouts {_when}
+    BEGIN
+        UPDATE reminder_delivery SET superseded=superseded+1
+        WHERE user_id=OLD.user_id AND date=OLD.date AND task='training'
+        AND NOT EXISTS (SELECT 1 FROM workouts w WHERE w.user_id=OLD.user_id AND w.date=OLD.date);
+    END;
+    """
+_DEFAULT = "CASE task " + ' '.join(
+    f"WHEN '{key}' THEN '{schedule.DEFAULT[key]}'" for key in TYPES) + ' END'
+_BASE_CLOCK = f"COALESCE((SELECT json_extract(s.settings,'$.'||task) FROM schedules s " \
+              f"WHERE s.user_id=reminder_delivery.user_id),{_DEFAULT})"
+_CLOCK = f"""COALESCE((SELECT json_extract(p.data,'$.start') FROM planned_meals p
+    WHERE p.user_id=reminder_delivery.user_id AND p.date=reminder_delivery.date
+    AND p.slot=reminder_delivery.task),{_BASE_CLOCK})"""
+
+# Slot changes include downloaded updates and remote deletes. Invalidate a
+# snooze even if the clock is moved away and back before the next polling tick.
+for _action, _row in [('INSERT', 'NEW'), ('UPDATE OF clock', 'NEW'), ('DELETE', 'OLD')]:
+    _effective = _CLOCK if _action == 'DELETE' else f"COALESCE(NEW.clock,{_CLOCK})"
+    _changed = 'WHEN OLD.clock IS NOT NEW.clock' if _action.startswith('UPDATE') else ''
+    SCHEMA += f"""
+    CREATE TRIGGER IF NOT EXISTS reminder_slot_{_action.split()[0]}
+    AFTER {_action} ON daily_tasks {_changed}
+    BEGIN
+        UPDATE reminder_delivery SET superseded=superseded+1
+        WHERE user_id={_row}.user_id AND date={_row}.date AND task={_row}.task
+        AND start_at != date||'T'||{_effective};
+    END;
+    """
+
+for _action, _row in [('INSERT', 'NEW'), ('UPDATE OF data', 'NEW'), ('DELETE', 'OLD')]:
+    _effective = _BASE_CLOCK if _action == 'DELETE' else f"COALESCE(json_extract(NEW.data,'$.start'),{_BASE_CLOCK})"
+    _changed = "WHEN json_extract(OLD.data,'$.start') IS NOT json_extract(NEW.data,'$.start')" \
+               if _action.startswith('UPDATE') else ''
+    SCHEMA += f"""
+    CREATE TRIGGER IF NOT EXISTS reminder_meal_{_action.split()[0]}
+    AFTER {_action} ON planned_meals {_changed}
+    BEGIN
+        UPDATE reminder_delivery SET superseded=superseded+1
+        WHERE user_id={_row}.user_id AND date={_row}.date AND task={_row}.slot
+        AND NOT EXISTS (SELECT 1 FROM daily_tasks d WHERE d.user_id={_row}.user_id
+             AND d.date={_row}.date AND d.task={_row}.slot AND d.clock IS NOT NULL)
+        AND start_at != date||'T'||{_effective};
+    END;
+    """
+
+_LEAD = "CASE task " + " ".join(
+    f"WHEN '{key}' THEN '-{lead} minutes'" for key, (_, lead, _) in TYPES.items()) + " END"
+# Older versions did not save the original clock. Bind those rows once to
+# the current effective clock. Never replay an old, possibly displayed alert.
+SCHEMA += f"""
+INSERT OR IGNORE INTO reminder_delivery(user_id,date,task,start_at,version)
+    SELECT r.user_id,r.date,r.task,r.date||'T'||COALESCE(
+        (SELECT clock FROM daily_tasks d WHERE (d.user_id,d.date,d.task)=(r.user_id,r.date,r.task)),
+        (SELECT json_extract(data,'$.start') FROM planned_meals p WHERE
+         (p.user_id,p.date,p.slot)=(r.user_id,r.date,r.task)),
+        (SELECT json_extract(settings,'$.'||r.task) FROM schedules s WHERE s.user_id=r.user_id),
+        {_DEFAULT}),'legacy'
+    FROM reminder_state r
+    WHERE NOT EXISTS (SELECT 1 FROM reminder_delivery m
+        WHERE (m.user_id,m.date,m.task)=(r.user_id,r.date,r.task));
+
+-- A restored alert follows the current start. A snooze earlier than the
+-- earliest possible due time cannot belong to the current slot. Keep valid
+-- later times, cancellation, and all potentially delivered receipts intact.
+UPDATE reminder_delivery SET superseded=1 WHERE version='legacy' AND superseded=0
+  AND EXISTS (SELECT 1 FROM reminder_state r
+      WHERE (r.user_id,r.date,r.task)=(reminder_delivery.user_id,reminder_delivery.date,reminder_delivery.task)
+        AND (r.status='scheduled' OR (r.status='later' AND
+             datetime(r.fire_at)<datetime(reminder_delivery.start_at,{_LEAD}))));
+"""
 
 
-def quiet(plan,now):
-    a,b=map(daily_tasks.minutes,(plan['quietFrom'],plan['quietTo']))
-    t=now.hour*60+now.minute
-    return a<=t<b if a<=b else t>=a or t<b
+def _local(now):
+    # Tasks use the device's wall clock. The slot identity is the local
+    # service day, so DST folds and changing offsets do not repeat a claim.
+    return (now or datetime.now()).replace(tzinfo=None)
 
 
-def events(store,db,uid,now=None):
-    now=now or datetime.now()
-    plan=schedule.settings(db,uid)
-    if not any(plan[k] for k,_,_ in TYPES.values()):
-        return []
-    result=[]
-    for offset in (-1,0,1):
-        selected=(now.date()+timedelta(days=offset)).isoformat()
-        rows=store.records(db,uid,'workouts',selected,selected)
-        state=dict(today=selected,workouts=rows,metrics=[],meals=store.records(db,uid,'meals',selected,selected))
-        agenda=daily_tasks.timeline(db,uid,state,now,plan)
-        history={r['task']:r for r in db.execute('SELECT * FROM reminder_state WHERE user_id=? AND date=?',(uid,selected))}
-        for t in agenda['items']:
-            key=t['key']
-            if key not in TYPES or t['status']!='planned' or t['actual'] or (key=='training' and not agenda['total']):
-                continue
-            flag,lead,label=TYPES[key]
-            if not plan[flag]:
-                continue
-            due=datetime.fromisoformat(selected+'T'+t['time'])-timedelta(minutes=lead)
-            status='scheduled'
-            if key in history:
-                status=history[key]['status']
-                due=datetime.fromisoformat(history[key]['fire_at'])
-            if due<now-timedelta(minutes=10) or due>now+timedelta(days=1):
-                continue
-            result.append(dict(task=key,date=selected,at=due.isoformat(timespec='minutes'),label=label,
-                               status=status,quiet=quiet(plan,due)))
-    return sorted(result,key=lambda row:row['at'])
+def _clock(at):
+    return at.isoformat(timespec='seconds' if at.second else 'minutes')
 
 
-def _mark(db,uid,event,status):
-    db.execute('INSERT OR REPLACE INTO reminder_state VALUES(?,?,?,?,?)',
-               (uid,event['date'],event['task'],event['at'],status))
+# Notifications are dispatched by the local app process. Its HTTP threads
+# and tray share a short-lived lease, never an account or the raw claim id.
+# A restart loses only unacknowledged leases: uncertain delivery is final.
+_leases = {}
+_lease_lock = Lock()
 
 
-def claim(store,db,uid,now=None):
-    """Call inside BEGIN IMMEDIATE from a foreground tab or a hidden desktop window."""
-    now=now or datetime.now()
-    if quiet(schedule.settings(db,uid),now):
+def _offset(instant):
+    return instant.utcoffset() if instant.tzinfo else instant.astimezone().utcoffset()
+
+
+def _begin_lease(version, instant):
+    with _lease_lock:
+        now = monotonic()
+        for key in [key for key, (end, _) in _leases.items() if end <= now]:
+            _leases.pop(key, None)
+        _leases[version] = (now + ACK_WINDOW.total_seconds(), _offset(instant))
+
+
+def _display_status(status, claimed, now, version, offset):
+    if status == 'claimed' and claimed:
+        elapsed = now - datetime.fromisoformat(claimed)
+        with _lease_lock:
+            lease = _leases.get(version)
+            if lease and elapsed < ACK_WINDOW and monotonic() < lease[0] and lease[1] == offset:
+                if elapsed >= timedelta():
+                    return status
+            else:
+                _leases.pop(version, None)
+    return 'unknown' if status in ('sent', 'claimed') else status
+
+
+def quiet(plan, now):
+    a, b = map(daily_tasks.minutes, (plan['quietFrom'], plan['quietTo']))
+    t = now.hour * 60 + now.minute
+    return a <= t < b if a <= b else t >= a or t < b
+
+
+def muted(db, uid, day):
+    return bool(db.execute('SELECT 1 FROM reminder_quiet_days WHERE user_id=? AND date=?',
+                           (uid, day)).fetchone())
+
+
+def mute_revision(db, uid, day):
+    row = db.execute("SELECT revision FROM reminder_controls WHERE user_id=? AND date=? AND setting='mute'",
+                     (uid, day)).fetchone()
+    return digest([uid, day, muted(db, uid, day), row[0] if row else None, diary_guard.stamp(db,uid)])
+
+
+def mute(db, uid, data, now=None):
+    day = _local(now).date().isoformat()
+    if data.get('date') != day or type(data.get('muted')) is not bool:
+        raise ValueError('请重新核对今天的静音设置。')
+    if data['muted']:
+        db.execute('INSERT OR IGNORE INTO reminder_quiet_days VALUES(?,?)', (uid, day))
+    else:
+        db.execute('DELETE FROM reminder_quiet_days WHERE user_id=? AND date=?', (uid, day))
+    return {'ok': True, 'muted': data['muted']}
+
+
+def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
+    key = task['key']
+    flag, lead, label = TYPES[key]
+    if (task.get('timeHeld') or not plan[flag] or task['actual'] or task['status'] != 'planned'
+            or task['mealStatus'] in ('done', 'skipped')):
         return None
-    for event in events(store,db,uid,now):
-        if (event['status'] in ('scheduled','later') and not event['quiet'] and
-                datetime.fromisoformat(event['at'])<=now):
-            _mark(db,uid,event,'sent')
-            return event
+    start = day + 'T' + task['time']
+    scheduled = datetime.fromisoformat(start) - timedelta(minutes=lead)
+    due = scheduled
+    status, attempts, channel, retry = 'scheduled', 0, None, None
+    if row:
+        # Cancelling one service day's alert survives edits to the task.
+        if start == row['start_at'] and not row['superseded']:
+            status = _display_status(row['status'], row['claimed_at'], now, row['version'], offset)
+            due = datetime.fromisoformat(row['fire_at'])
+            attempts, channel, retry = row['attempts'], row['channel'], row['retry_at']
+        elif row['status'] == 'cancel':
+            status = 'cancel'
+    if due < now-GRACE or due > now+timedelta(days=1):
+        return None
+    when = _clock(due)
+    revision = digest([uid, day, key, start, when, task['revision'],
+                       controls.get(('', flag)), controls.get(('', 'quietFrom')), controls.get(('', 'quietTo')),
+                       controls.get((due.date().isoformat(), 'mute')),
+                       controls.get(((due+GRACE).date().isoformat(), 'mute')),
+                       row['version'] if row else None, row['superseded'] if row else 0])
+    silent = (due.date().isoformat() in quiet_days or
+              due <= now and now.date().isoformat() in quiet_days)
+    if retry:
+        retry_time = datetime.fromisoformat(retry)
+        if (row['attempt_proof'] != revision or quiet(plan, retry_time) or silent or
+                retry_time.date().isoformat() in quiet_days):
+            retry = None
+    return dict(task=key, date=day, at=when, startAt=start,
+                scheduledAt=scheduled.isoformat(timespec='minutes'),
+                status=status, quiet=quiet(plan, due), muted=silent,
+                attempts=attempts, channel=channel, retryAt=retry, label=label,
+                revision=revision, taskRevision=task['revision'])
+
+
+def events(store, db, uid, now=None):
+    instant = now or datetime.now()
+    now, offset = _local(instant), _offset(instant)
+    plan = schedule.settings(db, uid)
+    if not any(plan[k] for k, _, _ in TYPES.values()):
+        return []
+    first, last = ((now.date()+timedelta(days=i)).isoformat() for i in (-1, 1))
+    quiet_days = {r[0] for r in db.execute(
+        'SELECT date FROM reminder_quiet_days WHERE user_id=? AND date BETWEEN ? AND ?',
+        (uid, first, last))}
+    controls = {(d, k): v for d, k, v in db.execute(
+        "SELECT date,setting,revision FROM reminder_controls WHERE user_id=? AND (date='' OR date BETWEEN ? AND ?)",
+        (uid, first, last))}
+    history = {(r['date'], r['task']): r for r in db.execute(
+        'SELECT r.*,d.*,g.revision AS attempt_proof FROM reminder_state r '
+        'JOIN reminder_delivery d USING(user_id,date,task) '
+        'LEFT JOIN reminder_attempt_guard g USING(user_id,date,task,version) '
+        'WHERE r.user_id=? AND r.date BETWEEN ? AND ?', (uid, first, last))}
+    # Timing checks never need recipe text, ingredients, photos or calculations.
+    meals = [dict(r) for r in db.execute('SELECT date,name FROM meals '
+             'WHERE user_id=? AND date BETWEEN ? AND ?', (uid, first, last))]
+    metrics = [dict(r) for r in db.execute(
+        "SELECT date,json_extract(data,'$.sleep') AS sleep,json_extract(data,'$.sleepQuality') AS sleepQuality,"
+        "json_extract(data,'$.fatigue') AS fatigue,json_extract(data,'$.bedtime') AS bedtime,"
+        "json_extract(data,'$.wakeTime') AS wakeTime FROM body_metrics WHERE user_id=? AND date BETWEEN ? AND ?",
+        (uid, first, last))] if plan['notifyRecovery'] else []
+    rows = [dict(r) for r in db.execute(
+        "SELECT id,date,json_extract(data,'$.sets') AS sets,json_extract(data,'$.done') AS done,"
+        "json_extract(data,'$.failed') AS failed, coalesce(json_extract(data,'$.completedSets'),"
+        "json_extract(data,'$.done')*json_extract(data,'$.sets'),0) AS completedSets "
+        "FROM workouts WHERE user_id=? AND date BETWEEN ? AND ?", (uid, first, last))] if plan['notifyTraining'] else []
+    result = []
+    for day in (first, now.date().isoformat(), last):
+        state = dict(today=day, workouts=rows, metrics=metrics, meals=meals)
+        agenda = daily_tasks.timeline(db, uid, state, now, plan)
+        for task in agenda['items']:
+            key = task['key']
+            if key not in TYPES or (key == 'training' and (not agenda['total'] or agenda['completed'])):
+                continue
+            event = _event(uid, task, day, plan, history.get((day, key)), now, quiet_days, controls, offset)
+            if event:
+                result.append(event)
+    return sorted(result, key=lambda row: row['at'])
+
+
+def history(db, uid, now=None):
+    """One local channel result per service day and slot, even after expiry."""
+    instant = now or datetime.now()
+    now, offset = _local(instant), _offset(instant)
+    first = (now.date()-timedelta(days=6)).isoformat()
+    rows = db.execute(
+        'SELECT date, task, fire_at, status, claimed_at, attempts, channel, superseded, retry_at, version '
+        'FROM reminder_state JOIN reminder_delivery USING(user_id,date,task) '
+        'WHERE user_id=? AND date>=? AND fire_at<=? ORDER BY fire_at DESC LIMIT 42',
+        (uid, first, now.isoformat(timespec='seconds')))
+    result = []
+    live_retries = None
+    for day, task, at, status, claimed, attempts, channel, superseded, retry, version in rows:
+        if task not in TYPES or status in ('scheduled','later'):
+            continue
+        status = _display_status(status, claimed, now, version, offset)
+        if retry:
+            if live_retries is None:
+                live_retries = {(e['date'], e['task']): e['retryAt']
+                                for e in events(None, db, uid, instant) if e['status']=='failed'}
+            retry = live_retries.get((day, task))
+        result.append(dict(date=day, task=task, at=at, status=status, attempts=attempts,
+                           channel=channel, label=daily_tasks.SLOTS[task][0],
+                           superseded=bool(superseded), retryAt=retry))
+    return result
+
+
+def _mark(db, uid, event, status, *, claim_id=None, claimed_at=None, retry=None, version=None):
+    key = (uid, event['date'], event['task'])
+    db.execute('INSERT OR REPLACE INTO reminder_state VALUES(?,?,?,?,?)',
+               (*key, event['at'], status))
+    db.execute('''INSERT OR REPLACE INTO reminder_delivery
+        (user_id,date,task,start_at,version,attempts,channel,claim_id,claimed_at,retry_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)''',
+        (*key, event['startAt'], version or uuid4().hex, event['attempts'], event['channel'],
+         claim_id, claimed_at, retry))
+
+
+def _current(store, db, uid, data, now):
+    if not isinstance(data, dict):
+        raise ValueError('请核对提醒。')
+    event = next((r for r in events(store, db, uid, now)
+                  if all(r[k] == data.get(k) for k in ('date', 'task', 'at', 'revision'))), None)
+    if event is None:
+        raise ValueError('提醒或日程已变化，请重新核对。')
+    return event
+
+
+def _claim_digest(event, nonce):
+    if not isinstance(nonce, str) or len(nonce) != 32 or not nonce.isascii():
+        raise ValueError('领取已失效，请核对近期提醒。')
+    return digest([event['revision'], nonce])
+
+
+def claim(store, db, uid, now=None, channel='web'):
+    instant = now or datetime.now()
+    now = _local(instant)
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    if channel not in ('web', 'tray', 'test') or quiet(schedule.settings(db, uid), now) or muted(db, uid, now.date().isoformat()):
+        return None
+    for event in events(store, db, uid, instant):
+        due = datetime.fromisoformat(event['at'])
+        retry = event['status'] == 'failed' and event['retryAt'] and datetime.fromisoformat(event['retryAt']) <= now
+        if (not retry and event['status'] not in ('scheduled', 'later')) or event['quiet'] or event['muted'] or due > now:
+            continue
+        event.update(channel=channel, attempts=event['attempts']+1)
+        claim_id = uuid4().hex
+        version = uuid4().hex
+        _mark(db, uid, event, 'claimed', claimed_at=now.isoformat(timespec='seconds'), version=version)
+        _begin_lease(version, instant)
+        claimed = next(r for r in events(store, db, uid, instant)
+                       if (r['task'], r['date']) == (event['task'], event['date']))
+        # Never accept a previous claim id spliced onto an updated public event.
+        db.execute('UPDATE reminder_delivery SET claim_id=? WHERE user_id=? AND date=? AND task=?',
+                   (_claim_digest(claimed, claim_id), uid, event['date'], event['task']))
+        db.execute('INSERT OR REPLACE INTO reminder_attempt_guard VALUES(?,?,?,?,?)',
+                   (uid, event['date'], event['task'], version, claimed['revision']))
+        return {**claimed, 'claimId': claim_id}
     return None
 
 
-def change(store,db,uid,data,now=None):
-    now=now or datetime.now()
-    items=events(store,db,uid,now)
-    event=next((r for r in items if all(r[k]==data.get(k) for k in ('date','task','at'))),None)
-    action=data.get('action')
-    if event is None or action not in ('later','cancel','restore'):
-        raise ValueError('提醒已变化，请重新打开日程。')
-    if action=='restore':
-        if event['status']!='cancel':
+def validate(store, db, uid, data, now=None):
+    """Recheck revocations, edits and completion between claim and display."""
+    instant = now or datetime.now()
+    now = _local(instant)
+    event = _current(store, db, uid, data, instant)
+    row = db.execute('SELECT claim_id FROM reminder_delivery WHERE user_id=? AND date=? AND task=?',
+                     (uid, event['date'], event['task'])).fetchone()
+    if (not row or not row[0] or row[0] != _claim_digest(event, data.get('claimId'))
+            or event['quiet'] or event['muted'] or datetime.fromisoformat(event['at']) > now
+            or quiet(schedule.settings(db, uid), now)
+            or muted(db, uid, now.date().isoformat()) or event['status'] != 'claimed'):
+        raise ValueError('提醒已变化。')
+    return event
+
+
+def receipt(store, db, uid, data, now=None):
+    """Record channel acceptance (never a read receipt) or a definite failure."""
+    instant = now or datetime.now()
+    now = _local(instant)
+    event = _current(store, db, uid, data, instant)
+    outcome = data.get('outcome')
+    row = db.execute('SELECT claim_id, version, claimed_at FROM reminder_delivery WHERE user_id=? AND date=? AND task=?',
+                     (uid, event['date'], event['task'])).fetchone()
+    if (outcome not in ('accepted', 'failed') or event['status'] not in ('claimed', outcome)
+            or not row or not row[0] or row[0] != _claim_digest(event, data.get('claimId'))):
+        raise ValueError('领取已失效，请核对近期提醒。')
+    if event['status'] == outcome:
+        return event
+    if event['muted'] or event['quiet'] or quiet(schedule.settings(db, uid), now):
+        raise ValueError('提醒已变化。')
+    retry = None
+    if outcome == 'failed' and event['attempts'] <= len(RETRY):
+        later = now + RETRY[event['attempts']-1]
+        if later <= datetime.fromisoformat(event['at']) + GRACE:
+            retry = later.isoformat(timespec='seconds')
+    _mark(db, uid, event, outcome, retry=retry, claim_id=row[0], version=row[1], claimed_at=row[2])
+    return next(r for r in events(store, db, uid, instant)
+                if (r['task'], r['date']) == (event['task'], event['date']))
+
+
+def change(store, db, uid, data, now=None):
+    instant = now or datetime.now()
+    now = _local(instant)
+    event = _current(store, db, uid, data, instant)
+    action = data.get('action')
+    if 'claimId' in data:
+        row = db.execute('SELECT claim_id FROM reminder_delivery WHERE user_id=? AND date=? AND task=?',
+                         (uid, event['date'], event['task'])).fetchone()
+        if (not row or row[0] != _claim_digest(event, data['claimId'])
+                or event['status'] not in ('claimed', 'accepted') or event['muted']):
+            raise ValueError('原提醒已失效，请重新打开日程。')
+    if action == 'restore':
+        if event['status'] != 'cancel':
             raise ValueError('仅可恢复已取消的提醒。')
-        _mark(db,uid,event,'scheduled')
-    elif action=='later':
-        later=max(now,datetime.fromisoformat(event['at']))+timedelta(minutes=10)
-        if later.date()>date.fromisoformat(event['date'])+timedelta(days=1):
+        _mark(db, uid, {**event, 'attempts': 0, 'channel': None}, 'scheduled')
+    elif action == 'later' and event['status'] != 'cancel':
+        later = max(now, datetime.fromisoformat(event['at'])) + timedelta(minutes=10)
+        if later.microsecond:
+            later = later.replace(microsecond=0)+timedelta(seconds=1)
+        if later.date() > date.fromisoformat(event['date']) + timedelta(days=1):
             raise ValueError('提醒最多延至次日。')
-        _mark(db,uid,{**event,'at':later.isoformat(timespec='minutes')},action)
+        _mark(db, uid, {**event, 'at':_clock(later),
+                        'attempts':0, 'channel':None}, action)
+    elif action == 'cancel':
+        _mark(db, uid, event, action)
+    elif action == 'dismiss' and event['status'] in ('accepted', 'unknown', 'claimed'):
+        _mark(db, uid, event, 'dismissed')
+    elif action == 'skip':
+        daily_tasks.update(db, uid, event['date'], dict(task=event['task'], status='skipped',
+                                                        revision=event['taskRevision']))
+        _mark(db, uid, event, 'cancel')
     else:
-        _mark(db,uid,event,action)
+        raise ValueError('提醒已变化，请重新打开日程。')
     return {'ok':True}

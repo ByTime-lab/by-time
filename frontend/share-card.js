@@ -3,7 +3,7 @@
   'use strict';
   const width=1080,height=1440,pad=54,right=width-pad,inner=width-2*pad;
   const lime='#b1f561', blue='#9fceff', white='#f3f6f0', muted='#b5bfb1', ink='#12170f';
-  const fmt=n=>Number(n).toLocaleString('zh-CN',{maximumFractionDigits:2});
+  const fmt=n=>Number(n).toLocaleString('zh-CN',{maximumFractionDigits:4});
   const kg=n=>fmt(n)+' 公斤';
   const date=d=>d.replace(/^(\d{4})-(\d\d)-(\d\d)$/,(_,y,m,a)=>y+'年'+Number(m)+'月'+Number(a)+'日');
   const short=d=>Number(d.slice(5,7))+'月'+(d.length===7?'':Number(d.slice(8,10))+'日');
@@ -32,11 +32,11 @@
     return {type,rect};
   }
 
-  function header(c,report,period,training,extra){
+  function header(c,report,period,training,extra,project=false,focus=false){
     const {rect,type}=pen(c);
     const hasOther=extra.some(p=>p.key==='nutrition'||p.key==='weight'||p.key==='trend');
     const subject=training&&!hasOther?'训练':!training&&extra.length===1?extra[0].title:'记录';
-    const title=period==='day'?(subject==='训练'?'训练日志':subject==='记录'?'每日记录':subject):(period==='week'?'这一周':'这一年')+'的'+subject;
+    const title=focus?(report.start===report.end?'单组记录':'单组对照'):period==='day'?(subject==='训练'?'训练日志':subject==='记录'?'每日记录':subject):(period==='week'?'这一周':'这一年')+'的'+subject;
     const demo=report.mode==='demo';
     rect(0,0,width,height,'#111511');
     const wash=c.createLinearGradient(0,0,width,290);
@@ -52,28 +52,29 @@
     type(title,255,79,44,white,750,365);
     type(span(report),right,78,29,muted,500,390,'right');
     rect(pad,1377,inner,2,'#313b30');
-    type(demo?'步时  /  演示数据':training?'步时  /  训练记录':'步时  /  个人记录',pad,1409,22,muted,500);
+    type(demo?'BT 步时  /  演示数据':training||focus?'BT 步时  /  训练记录':'BT 步时  /  个人记录',pad,1409,24,muted,500,325);
+    if(project)type('github.com/ByTime-lab/by-time',right-136,1409,24,muted,500,475,'right');
     type('01   /   01',right,1409,23,lime,700,230,'right');
     return ['步时'+(demo?' · 演示数据':''),title,span(report)];
   }
 
-  function metrics(c,s,period,n){
+  function metrics(c,s,period){
     const {rect,type}=pen(c);
-    const stats=[[s.workoutCount,'动作（项）'],[s.sets,'完成（组）'],[s.volume,'负重训练量（公斤）']];
+    const stats=[[s.workoutCount,'动作（项）'],[s.sets,'完成（组）'],[s.volume,s.unknownSets?'负重未填全（公斤）':'正式组量（公斤）']];
     const columns=[pad,330,623];
     stats.forEach(([value,label],i)=>{
       if(i)rect(columns[i]-47,157,2,91,'#394534');
-      type(fmt(value),columns[i],190,i===2?68:74,i===2?lime:white,750,i===2?402:235);
+      type(value==null?'—':fmt(value),columns[i],190,i===2?68:74,i===2?lime:white,750,i===2?402:235);
       type(label,columns[i],250,25,muted,500);
     });
     const sc=[period!=='day'?fmt(s.trainingDays)+' 个训练日':'',
       s.warmup?'热身 '+fmt(s.warmup)+' 组':'',s.work?'正式 '+fmt(s.work)+' 组':'',
       s.mobility?'活动度 '+fmt(s.mobility)+' 组':''].filter(Boolean).join('    ');
     type(sc,pad,331,26,muted,600,690);
-    const shown=n<s.workoutCount?'展示 '+n+' / '+s.workoutCount+' 项':'训练内容';
+    const shown='已选动作';
     type(shown,right,331,25,lime,650,265,'right');
     rect(pad,370,inner,2,'#394534');
-    return ['训练内容',s.trainingDays+' 个训练日 · '+s.workoutCount+' 个动作 · '+s.sets+' 组 · 负重训练量 '+kg(s.volume),sc,shown];
+    return ['训练内容',s.trainingDays+' 个训练日 · '+s.workoutCount+' 个动作 · '+s.sets+' 组 · 正式组量 '+(s.volume==null?'未确定':kg(s.volume)),sc,shown];
   }
 
   function intensity(m){
@@ -85,7 +86,7 @@
   }
 
   function prescription(m,period){
-    const extra=m.effort!=null?'　最高强度 '+fmt(m.effort)+' 级':'';
+    const extra=m.unknownSets?' · 负重未填全':'';
     if(period!=='day')return m.count+' 天 · '+m.sets+' 组'+(m.volume?' · 训练量 '+kg(m.volume):'')+extra;
     if(m.runs.length===1){
       const r=m.runs[0],detail=r.detail.replace(/^[\d.]+ 公斤 · /,'');
@@ -188,6 +189,21 @@
       plot(c,report,565,640,alt);
       return;
     }
+    if(key==='nutrition'){
+      const s=report.summary;
+      type('餐食汇总',pad,285,44,muted,650);
+      type(s.energyDays?fmt(s.kcal):'—',pad,505,180,lime,800,758);
+      type('千卡',right,569,53,white,600,165,'right');
+      type(s.energyDays?'已记录能量'+(s.partialDays?' · 部分记录尚未记完':''):'能量未填',pad,699,37,muted,550);
+      rect(pad,808,inner,2,'#394534');
+      const captions=[['记录餐数',s.meals+' 餐'],['记录天数',s.mealDays+' 天'],['能量已记完',s.validDays+' 天']];
+      for(const [i,[label,amount]] of captions.entries()){
+        type(label,pad,920+i*146,39,muted,600,400);
+        type(amount,right,920+i*146,55,white,700,516,'right');
+        alt.push(label+' '+amount);
+      }
+      return;
+    }
     if(key==='weight'){
       const w=report.weight,rows=report.days.map((day,i)=>({...day,i})).filter(d=>d.weight!=null);
       type('最近测量　'+date(w.lastDate),pad,280,39,muted,600);
@@ -244,15 +260,13 @@
     }
   }
   function supplements(r,chosen,period,actions){
-    // When the training block is enabled, a hidden exercise must also stay off its record lines.
-    const included=row=>!chosen.includes('training')||actions.some(m=>m.exerciseId===row.exerciseId);
+    // The picker also scopes records and trends when the training block is hidden.
+    const included=row=>actions.some(m=>m.exerciseId===row.exerciseId);
     const records=r.improvements.filter(included),weights=r.loadChanges.filter(included);
     const parts=[],s=r.summary,w=r.weight;
     const add=(key,title,value,lines=[])=>{if(chosen.includes(key))parts.push({key,title,value,lines})};
     if(s.meals){
-      const lines=period==='day'?r.days[0].meals.map(m=>m.name+'　'+(m.dishes.join('、')||'未填菜名')+(m.kcal!=null?' · '+fmt(m.kcal)+' 千卡'+(m.known?'':'（部分）'):''))
-        :r.dishes.map(d=>d.name+'　'+d.count+' 次');
-      add('nutrition','饮食',s.meals+' 餐 · '+(s.energyDays?fmt(s.kcal)+' 千卡'+(s.incompleteMeals?'（已知部分）':''):'未填能量'),lines);
+      add('nutrition','饮食',s.meals+' 餐 · '+(s.energyDays?fmt(s.kcal)+' 千卡'+(s.incompleteMeals?'（已知部分）':''):'未填能量'));
     }
     if(records.length){
       const changes=records.map(i=>i.name+' · '+kg(i.previous)+' → '+kg(i.weight)+'（+'+kg(i.delta)+'）');
@@ -320,16 +334,40 @@
     }
   }
 
-  function make(report,selection,period,ids){
-    const s=report.summary;
-    const actions=selection.includes('training')?report.movements.filter(m=>ids.has(m.exerciseId)).slice(0,6):[];
-    const extra=supplements(report,selection,period,actions);
+  // Aggregate only already-calculated actual loads. A hidden movement must
+  // not contribute to the number of days, titles, totals, bars or text.
+  function selectedReport(r,selected){
+    const ids=new Set(selected.map(m=>m.exerciseId));
+    const summary={...r.summary,workoutCount:ids.size,trainingDays:0};
+    for(const k of ['sets','warmup','work','mobility'])summary[k]=selected.reduce((n,m)=>n+m[k],0);
+    const groups=new Map(),all=[];
+    for(const day of r.days){
+      const rows=day.workouts.filter(w=>w.actualSets&&ids.has(w.exerciseId));
+      if(rows.length)summary.trainingDays++;
+      const key=r.trend[0]?.date.length===7?day.date.slice(0,7):day.date;
+      if(!groups.has(key))groups.set(key,[]);
+      for(const row of rows){
+        if((row.phase||'work')!=='work'||(row.measure||'reps')!=='reps')continue;
+        groups.get(key).push(row);all.push(row);
+      }
+    }
+    const volume=rows=>!rows.length||rows.some(w=>!Number.isFinite(w.volume))?null:
+      Math.round(rows.reduce((n,w)=>n+w.volume,0)*100)/100;
+    summary.volume=volume(all);
+    summary.unknownSets=all.some(w=>!Number.isFinite(w.volume));
+    return {...r,summary,trend:r.trend.map(t=>({...t,volume:volume(groups.get(t.date)||[])}))};
+  }
+  function make(original,selection,period,ids,project=false){
+    const selected=original.movements.filter(m=>ids.has(m.exerciseId)).slice(0,6);
+    const report=selectedReport(original,selected),s=report.summary;
+    const actions=selection.includes('training')?selected:[];
+    const extra=supplements(report,selection,period,selected);
     if(!actions.length&&!extra.length)return null;
     const canvas=document.createElement('canvas');
     canvas.width=width;canvas.height=height;
     canvas.setAttribute('aria-hidden','true');
     const c=canvas.getContext('2d',{alpha:false}),{rect}=pen(c);
-    const alt=header(c,report,period,actions.length,extra);
+    const alt=header(c,report,period,actions.length,extra,project);
     const top=actions.length?372:188,area=1354-top;
     const minExtra=extra.reduce((sum,p)=>sum+(p.key==='trend'?164:58),0);
     if(!actions.length&&extra.length===1){
@@ -338,7 +376,7 @@
       const preferred=extra.reduce((sum,p)=>sum+(p.key==='trend'?264:Math.min(365,85+50*p.lines.length)),0);
       const space=extra.length?Math.max(minExtra,Math.min(preferred,area-actions.length*174)):0;
       if(actions.length){
-        alt.push(...metrics(c,s,period,actions.length));
+        alt.push(...metrics(c,s,period));
         const rowHeight=(area-space)/actions.length;
         actions.forEach((m,i)=>{
           const y=top+rowHeight*i;
@@ -351,7 +389,51 @@
     const description=document.createElement('span');
     description.className='sr-only';
     description.textContent=alt.join('\n');
-    return {canvas,description};
+    const lines=[...alt.slice(0,3),...actions.map(m=>m.name+' · '+prescription(m,period)+' · '+intensity(m).join(' '))];
+    if(actions.length)lines.push(s.sets+' 组'+(s.volume==null?'':' · 正式组量 '+kg(s.volume)));
+    for(const e of extra)lines.push(e.title+' · '+e.value+(e.lines[0]?' · '+e.lines[0]:''));
+    return {canvas,description,text:lines.join('\n')};
   }
-  window.ByTimeShareCard=Object.freeze({make});
+  function comparison(data,selection,project=false){
+    const {name,exerciseId,reps,perSide,weight,previous}=data;
+    const showChange=previous&&selection.includes('comparison');
+    const canvas=document.createElement('canvas');
+    canvas.width=width;canvas.height=height;canvas.setAttribute('aria-hidden','true');
+    const c=canvas.getContext('2d',{alpha:false}),{type,rect}=pen(c);
+    const alt=header(c,{mode:data.mode,start:showChange?previous.date:data.date,end:data.date},'day',0,[],project,true);
+    const dose='正式组  /  '+fmt(reps)+' 次'+(perSide?'（每侧）':'');
+    const title=selection.includes('movement')?name:'力量训练';
+    const diff=showChange?previous.delta:null;
+    const change=showChange?(diff===0?'与上次持平':sign(diff)+' 公斤'):'本次实测';
+    const showIcon=selection.includes('movement')&&selection.includes('icon');
+    const area=showIcon?644:inner;
+    type(title,pad,286,80,white,750,area);
+    type(dose,pad,393,40,muted,550,area);
+    if(showIcon){
+      rect(right-278,186,278,278,'#212d1c',42);
+      window.ByTimeExerciseMotion.draw(c,{exerciseId,name},right-269,195,260,lime);
+    }
+    type(fmt(weight),pad,654,229,lime,800,735);
+    const unitX=Math.min(right-140,pad+c.measureText(fmt(weight)).width+36);
+    type('公斤',unitX,695,57,white,700,136);
+    rect(pad,821,inner,2,'#394534');
+    type(change,pad,915,61,white,700,563);
+    type(showChange?'上次同次数 · 已知最高':'本组负重',right,921,32,muted,550,366,'right');
+    const high=Math.max(weight,showChange?previous.weight:0,1);
+    function bar(label,value,y,color){
+      type(label,pad,y,35,muted,550,139);
+      const left=pad+141,w=inner-395;
+      rect(left,y-13,w,26,'#354331',13);
+      if(value>0)rect(left,y-13,Math.max(4,w*value/high),26,color,13);
+      type(kg(value),right,y,39,color,650,232,'right');
+    }
+    if(showChange)bar('上次',previous.weight,1083,blue);
+    bar('本次',weight,showChange?1230:1138,lime);
+    alt.push(title,dose,showChange?'上次 '+kg(previous.weight)+' → 本次 '+kg(weight)+' · '+change:'本次 '+kg(weight));
+    const description=document.createElement('span');
+    description.className='sr-only';
+    description.textContent=alt.join('\n');
+    return {canvas,description,text:alt.join('\n')};
+  }
+  window.ByTimeShareCard=Object.freeze({make,comparison});
 })();

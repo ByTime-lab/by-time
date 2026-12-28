@@ -5,13 +5,14 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from functools import partial
 from http.server import ThreadingHTTPServer
+import logging
 import os
 from pathlib import Path
 import socket
 import sys
 import tempfile
 from threading import Thread
-import traceback
+import threading
 
 from backend.store import Store
 from desktop_companion import Companion
@@ -29,7 +30,24 @@ WEBVIEW2_DOWNLOAD = "https://developer.microsoft.com/microsoft-edge/webview2/#do
 
 
 class StartupError(Exception):
-    pass
+    """Only these static messages can cross into a dialog or terminal."""
+    _messages = {
+        "target": "步时缓存目录指向了其他位置。请指定一个本机目录。",
+        "port": "步时无法启动本机端口。若步时已在后台运行，可在系统托盘打开或退出。",
+        "platform": "步时桌面入口适用于 Windows。也可运行 server.py 后在浏览器打开。",
+        "webview": f"请安装微软 WebView2 运行时后再打开步时。\n{WEBVIEW2_DOWNLOAD}",
+        "dependency": "缺少步时桌面依赖。开发环境请先安装 requirements-desktop.txt 中的依赖。",
+        "window": "步时无法打开桌面窗口。请检查桌面运行环境后重试。",
+    }
+
+    def __init__(self, code):
+        super().__init__(self._messages.get(code, self._messages["window"]))
+
+
+class DesktopArguments(ArgumentParser):
+    def error(self, message):
+        # argparse would otherwise echo unrecognised values, including paths.
+        self.exit(2, "启动参数无效。请用 --help 查看步时支持的选项。\n")
 
 
 @dataclass(frozen=True)
@@ -56,7 +74,7 @@ def application_directory(resources, executable=None):
 def cache_subdirectory(base, name):
     path = (base / name).resolve()
     if path == base or not path.is_relative_to(base):
-        raise StartupError("步时缓存目录指向了其他位置。请指定一个本机目录。")
+        raise StartupError("target")
     return path
 
 
@@ -116,13 +134,17 @@ class DesktopHTTPServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
+    def handle_error(self, request, client_address):
+        # The default handler prints a traceback with the address and request.
+        logging.getLogger(__name__).warning("步时本机请求未完成。")
+
 
 @contextmanager
 def desktop_service(paths, port, store=None, relay=None):
     try:
         server = DesktopHTTPServer(("127.0.0.1", port), DesktopHandler)
     except OSError as error:
-        raise StartupError(f"步时无法启动本机端口 {port}。若步时已在后台运行，可在系统托盘打开或退出。") from error
+        raise StartupError("port") from error
     with server:
         server.diary_relay = relay or BrowserRelay()
         server.RequestHandlerClass = partial(DesktopHandler, store=store or Store(paths.database), cache_dir=paths.cache)
@@ -154,13 +176,13 @@ def has_webview2():
 
 def show_window(paths, port):
     if sys.platform != "win32":
-        raise StartupError("步时桌面入口适用于 Windows。也可运行 server.py 后在浏览器打开。")
+        raise StartupError("platform")
     if not has_webview2():
-        raise StartupError(f"请安装微软 WebView2 运行时后再打开步时。\n{WEBVIEW2_DOWNLOAD}")
+        raise StartupError("webview")
     try:
         import webview
     except ImportError as error:
-        raise StartupError("缺少步时桌面依赖。开发环境请先安装 requirements-desktop.txt 中的依赖。") from error
+        raise StartupError("dependency") from error
 
     paths.webview_profile.mkdir(parents=True, exist_ok=True)
     webview.settings["ALLOW_DOWNLOADS"] = True
@@ -179,8 +201,14 @@ def show_window(paths, port):
             import webbrowser
             return webbrowser.open_new_tab(url+"diary.html")
 
+        def open_assistant():
+            # The user's browser handles sign-in. No clipboard, query, token,
+            # prompt or local file is passed in the URL.
+            import webbrowser
+            return webbrowser.open_new_tab("https://chatgpt.com/")
+
         window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile,
-                      open_private_diary, diary.auto_diary)
+                      open_private_diary, open_assistant, diary.auto_diary)
         window.events.before_show += lambda: attach_tray(window, companion, reminders)
         # The tray gets first refusal on the close button. Only a real exit
         # should dispose the authenticated WebView before the main form closes.
@@ -208,31 +236,66 @@ def show_error(message):
         print(message, file=sys.stderr)
 
 
+@contextmanager
+def desktop_diagnostics(log_file):
+    # WebView and background exceptions can include URLs, account names,
+    # private file names and request values. Never persist their raw streams.
+    # This scope owns the standalone desktop process, not server.py or imports.
+    with log_file.open("a", encoding="utf-8", buffering=1) as log, \
+            open(os.devnull, "w", encoding="utf-8") as sink, \
+            redirect_stdout(sink), redirect_stderr(sink):
+        previous_level = logging.root.manager.disable
+        previous_hook = threading.excepthook
+
+        def worker_error(_):
+            try:
+                log.write("步时后台任务异常。\n")
+            except (OSError, ValueError):
+                # An error in this hook would fall back to the full traceback.
+                pass
+
+        try:
+            # A preconfigured library handler may bypass sys.stderr entirely.
+            logging.disable(sys.maxsize)
+            threading.excepthook = worker_error
+            yield
+        except StartupError:
+            log.write("步时启动条件未满足。\n")
+            raise
+        except SystemExit as error:
+            # A library may call sys.exit(message). Letting it escape prints
+            # that message to the original stderr after this context closes.
+            if error.code is None or (type(error.code) is int and error.code == 0):
+                return
+            log.write("步时桌面运行环境意外退出。\n")
+            raise StartupError("window") from None
+        except Exception:
+            log.write("步时桌面窗口启动异常。\n")
+            raise StartupError("window") from None
+        finally:
+            threading.excepthook = previous_hook
+            logging.disable(previous_level)
+
+
 def main(argv=None):
-    parser = ArgumentParser(description="打开步时桌面版。")
+    parser = DesktopArguments(prog="步时", description="打开步时桌面版。", allow_abbrev=False)
     parser.add_argument("--port", type=desktop_port, default=DESKTOP_PORT)
     parser.add_argument("--data-dir", help="存放步时数据的目录。")
     parser.add_argument("--db", help="现有步时数据库的路径。")
     parser.add_argument("--cache-dir", help="桌面配置与临时文件目录。")
     args = parser.parse_args(argv)
-    executable = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
-    root = application_directory(Path(__file__).resolve().parent, executable)
     try:
+        executable = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
+        root = application_directory(Path(__file__).resolve().parent, executable)
         paths = desktop_paths(args, root)
         with desktop_temporary_directory(paths.temporary):
             log_file = cache_subdirectory(paths.cache, "desktop.log")
-            with log_file.open("a", encoding="utf-8", buffering=1) as log, redirect_stdout(log), redirect_stderr(log):
-                try:
-                    show_window(paths, args.port)
-                except StartupError:
-                    raise
-                except Exception as error:
-                    traceback.print_exc()
-                    raise StartupError(f"步时无法打开桌面窗口。可查看本机日志：\n{log_file}") from error
+            with desktop_diagnostics(log_file):
+                show_window(paths, args.port)
     except StartupError as error:
         show_error(str(error))
         return 1
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         show_error("无法写入步时数据或缓存目录。请选择有写入权限的本机目录。")
         return 1
     return 0

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const inspection=readFileSync(new URL('../docs/DOT_CHECK.md',import.meta.url),'utf8')
+  .split(/\r?\n/).find(line=>line.startsWith('> 只做一次连接检查')).slice(2);
 import {runBrowser} from './browser.mjs';
 
 await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
@@ -18,14 +22,21 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>{window.copied=v}}});
     window.pywebview={api:{auto_diary:async(action,data)=>{
       requests.push([action,data]);
+      if(action==='status'&&window.temporaryFailure)throw new Error('synthetic-bridge-detail');
       if(action==="mode"&&data.mode==="demo")return {code:"paused",enabled:false};
-      if(action==="enable"||action==="login"){
+      if(action==="login"&&window.deferLogin){
+        const response={...structuredClone(info),code:"browserGrant",claimed:false,seconds:90,
+          browser:true,loginUrl:"delayed-login-placeholder"};
+        return new Promise(resolve=>{window.finishLogin=()=>resolve(response)});
+      }
+      if(action==="enable"||action==="login"||action==="renew"){
         if(data.target==="embedded")info.code="grant";
         else Object.assign(info,{code:"browserGrant",claimed:false,browser:true,seconds:599,
           scopes:data.scopes||info.scopes,device:"12345678",first:data.first||info.first});
       }
       if(action==="copy"||data.target==="copy")return {...info,loginUrl:info.origin+"/sync/browser#8767."+"a".repeat(64)};
       if(action==="cancel")Object.assign(info,{code:info.enabled?"login":"off",browser:false});
+      if(action==="policy")Object.assign(info,{policy:{first:data.first,scopes:data.scopes},updating:true,code:'queued'});
       if(action==="resolve"){info.conflicts=[];info.count=0;info.generation++}
       if(action==="disable")Object.assign(info,{enabled:false,code:"off"});
       return structuredClone(info);
@@ -50,6 +61,16 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await view(1024,640);await fits();
   assert.ok(await js(`document.querySelector('#ad-form [value=copy]').getBoundingClientRect().bottom<=innerHeight-10`));
   await view(320,700);await fits();
+  const checkField=k=>js(`document.querySelector('[data-proof="${k}"]').textContent`);
+  await click('.ad-proof summary');
+  await has('复制只读检查指令');await has('状态未知');await has('尚未验证');
+  await wait(async()=>await checkField('local')==='未开启','桌面开关未读取');
+  await fits();
+  await click('[data-read-check]');await has('已复制指令');
+  assert.equal(await js('window.copied'),inspection);
+  assert.equal(await js("requests.some(([name])=>!['mode','open','status','editing'].includes(name))"),false);
+  assert.equal(await js("!!document.querySelector('.ad-proof .ad-link')"),false);
+  await click('.ad-proof summary');
   await fill('#ad-form [name=origin]','https://unsafe.invalid/path');
   await click('#ad-form button[type=submit]');
   await has("请填写完整的私有日记地址");
@@ -59,6 +80,7 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await has('再次复制登录链接');
   assert.equal(await js('window.copied'),"https://synthetic.example.chatgpt.site/sync/browser#8767."+"a".repeat(64));
   assert.equal(await js('document.body.innerText.includes(window.copied)'),false);
+  assert.equal(await js("document.querySelector('.ad-proof').hidden"),true);
   await fits();
   await js("Object.defineProperty(navigator,'clipboard',{value:undefined});document.execCommand=()=>false;true");
   await click('[data-ad=copy]');
@@ -84,11 +106,90 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await has('查看登录窗口');
   assert.deepEqual(await js("requests.find(x=>x[0]==='enable')[1].scopes"),['meals','training']);
   await js(`Object.assign(info,{account:"12345678",device:"00889900",first:"2026-01-12",scopes:["meals","training"],
-    code:"on",browser:false,checked:"2026-01-12T10:30:00Z",enabled:true});true`);
+    code:"on",browser:false,editableRange:true,checked:"2026-01-12T10:30:00Z",enabled:true});true`);
   await simulate();await has('已开启自动同步');await fits();
   await has('复制登录链接，换浏览器连接');
-  await js("info.code='queued'");await simulate();await has('本机有改动，等待同步');
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),"2026-01-12");
+  await click('.ad-proof summary');
+  assert.equal(await checkField('diary'),'等待重新核对');
+  const warning=()=>js("document.querySelector('[data-diary-status]').dataset.alert");
+  assert.equal(await warning(),'true');
+  assert.equal(await js("document.querySelectorAll('.ad-proof dl>div').length"),6);
+  assert.equal(await checkField('analysis'),'未启用');
+  await has('使用内置窗口同步');
+  await js(`Object.assign(info,{checked:new Date().toISOString(),verified:true,connectionCheck:{
+    connected:true,verified:true,steps:true,clock:true},browser:true});true`);
+  await simulate();await has('已连接 · 已核对');await has('关闭标签页');
+  assert.equal(await warning(),'false');
+  await js("window.temporaryFailure=true");
+  await simulate();await has('暂时无法核对桌面连接');
+  assert.equal(await warning(),'true');
+  assert.equal(await checkField('diary'),'连接暂停');
+  assert.equal(await js("document.body.innerText.includes('synthetic-bridge-detail')"),false);
+  await js("window.temporaryFailure=false");
+  await simulate();await has('已连接 · 已核对');
+  assert.equal(await warning(),'false');
+  await click('[data-read-check]');await has('请手动复制选中的指令');
+  assert.equal(await js("document.querySelector('.ad-proof textarea').value"),inspection);
+  assert.doesNotMatch(inspection,/https?:|\d{8}|#|@/);
+  await fits();
+  await click('.ad-proof summary');
+  await click('#ad-policy [data-days="29"]');
+  assert.equal(await js("document.querySelector('#ad-policy button[type=submit]').disabled"),false);
+  await js("(()=>{const el=document.querySelector('#ad-policy [name=first]');el.value='2025-10-01';el.dispatchEvent(new Event('input',{bubbles:true}))})()");
+  await click('#ad-policy summary');await click('#ad-policy [value=reviews]');
+  await view(1280,850);await fits();await shot("diary-date-change");
+  await view(390,840);await fits();await shot("diary-date-mobile");
+  await js("info.code='login'");await simulate();await has("在已登录的浏览器中重连");
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),"2025-10-01");
+  await click('#ad-policy button[type=submit]');await has('新范围待同步');
+  assert.deepEqual(await js("requests.find(x=>x[0]==='policy')[1].previous"),{first:"2026-01-12",scopes:['meals','training']});
+  assert.deepEqual(await js("info.policy.scopes"),['meals','training','reviews']);
+  assert.equal(await js("requests.some(x=>x[0]==='disable')"),false);
+  await js("Object.assign(info,info.policy,{policy:null,updating:false,code:'on'});true");await simulate();
+  await wait(()=>js("document.querySelector('#ad-policy [name=first]')?.value==='2025-10-01'"),'设置未生效');
+  await js("Object.assign(info,{scopes:[...info.scopes,'schedule'],canConfirm:true});true");
+  await simulate();await click('.ad-proof summary');await has('已开启 · 可确认');await has('时段与组次');
+  await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
+  await fits();await shot("diary-connection-check-390");
+  await view(1280,850);
+  await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
+  await fits();await shot("diary-connection-check");
+  await click('#ad-policy [data-days="29"]');
+  const draftDate=await js("document.querySelector('#ad-policy [name=first]').value");
+  await click('[data-local-settings]');await has('每日提醒');
+  assert.ok(await js("!!document.querySelector('.ag-dialog [data-agenda-tab=reminders][aria-pressed=true]')"));
+  await click('.ag-dialog [data-close]');
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),draftDate);
+  assert.equal(await js("document.querySelectorAll('dialog[open]').length"),1);
+  // Probe only the status endpoint. No enrollment, claim or native channel.
+  await js("window.originalFetch=window.fetch;window.localState={enabled:true,muted:false,quiet:false};"+
+    "window.fetch=(input,...args)=>new URL(input,location.href).pathname==='/api/reminders/status'?"+
+    "Promise.resolve(Response.json(window.localState)):window.originalFetch(input,...args);"+
+    "window.pywebview.api.reminder_profile=async mode=>mode==='personal-status'?'native':false;true");
+  await simulate();await wait(async()=>await checkField('local')==='可用 · 仅运行时','未核对桌面状态');
+  await js('window.localState.quiet=true');await simulate();
+  await wait(async()=>await checkField('local')==='免打扰时段','静音变化未更新');
+  await js('window.localState.quiet=false;delete window.pywebview.api.reminder_profile;true');await simulate();
+  await wait(async()=>await checkField('local')==='暂时无法核对','断开后仍显示旧状态');
+  assert.equal(await js("document.querySelector('#ad-policy [name=first]').value"),draftDate);
+  await js('window.fetch=window.originalFetch;true');
+  await js("info.scopes=info.scopes.filter(x=>x!=='schedule');info.code='queued'");await simulate();await has('本机有改动，等待同步');
+  assert.equal(await checkField('diary'),'有改动待同步');
+  assert.equal(await js("document.querySelector('.ad-state').dataset.warn"),'true');
+  assert.equal(await checkField('analysis'),'已选择 · 待核对');
+  await click('.ad-proof summary');
   await js("info.code='on'");
+  await js("info.editableRange=false");await simulate();await has('复制新授权链接');
+  await click('#ad-policy [data-days="6"]');
+  await click('#ad-policy button[type=submit]');await has('请手动复制下方链接');
+  assert.ok(await js("document.querySelector('.ad-link').value===window.copied"));
+  assert.equal(await js("requests.filter(x=>x[0]==='renew').length"),1);
+  assert.equal(await js("requests.find(x=>x[0]==='renew')[1].previous.first"),"2025-10-01");
+  assert.equal(await js("requests.filter(x=>x[0]==='disable').length"),0);
+  await click('[data-ad="cancel"]');
+  await js("Object.assign(info,{code:'on',device:'00889900',first:'2025-10-01',browser:false,editableRange:true});true");
+  await simulate();await has('保存同步设置');
   const explain=async(kind,row)=>js(`ByTimeDiaryDescription({kind:${JSON.stringify(kind)}},${JSON.stringify(row)})`);
   const meal=await explain("meal",{slot:"午餐",dishes:[{name:"牛肉面",portionGrams:300,ingredients:[{name:"牛肉",ratio:25}]}]});
   assert.match(meal,/牛肉 25%/);
@@ -131,6 +232,30 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await click('[data-ad=login-browser]');await has("等待浏览器连接");
   assert.equal(await js("requests.filter(x=>x[0]==='login').at(-1)[1].target"),'browser');
   await click('[data-ad=cancel]');await has("停用自动同步");
+
+  // A late reply must not copy a stale link or replace a subsequent window.
+  await js("window.copied='';window.deferLogin=true");
+  await click('[data-ad=login-copy]');
+  await wait(()=>js("typeof window.finishLogin==='function'"),'未进入延迟登录');
+  await click('.ad-dialog [data-close]');
+  await click('[data-diary-status]');await has('停用自动同步');
+  await js('window.deferLogin=false;window.finishLogin();true');
+  assert.equal(await js('window.copied'),'');
+  assert.equal(await js("!!document.querySelector('[data-ad=login-copy]')"),true);
+
+  // A rejected clipboard operation after a round trip through the demo
+  // profile must never put a previous login link in the new personal form.
+  await js("Object.defineProperty(navigator,'clipboard',{value:{writeText:()=>new Promise((_,reject)=>window.rejectCopy=reject)}});true");
+  await click('[data-ad=login-copy]');
+  await wait(()=>js("typeof window.rejectCopy==='function'"),'未进入延迟复制');
+  await click('.ad-dialog [data-close]');
+  await click('[data-fx="switch-mode"]');await has('使用个人档案');
+  await js("Object.assign(info,{code:'login',browser:false});true");
+  await click('[data-fx="switch-mode"]');await has('重新登录');
+  await click('[data-diary-status]');await has('停用自动同步');
+  await js('window.rejectCopy();true');
+  assert.equal(await js("!!document.querySelector('.ad-link')"),false);
+  assert.equal(await js("document.body.innerText.includes('请手动复制下方链接')"),false);
   await js("window.confirm=()=>true;true");
   await click('[data-ad=disable]');await has("复制登录链接");
   assert.notEqual(await js("document.querySelector('#ad-form [name=first]').value"),'2025-05-16');
