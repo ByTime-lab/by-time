@@ -62,7 +62,7 @@
   cursor:pointer;
 }
 .plate-assist .plate-choice input {flex:none;accent-color:var(--lime);margin:0;width:16px;height:16px}
-.plate-assist :is(input,button):focus-visible {outline:2px solid var(--lime);outline-offset:2px}
+.plate-assist :is(input,button,select):focus-visible {outline:2px solid var(--lime);outline-offset:2px}
 .plate-assist .fx-btn {padding:6px 11px;min-height:36px}
 .plate-assist .plate-actions {
   display:flex;
@@ -134,10 +134,36 @@
 .plate-assist .plate-dish .plate-weight {display:flex;align-items:center;gap:4px}
 .plate-assist [data-plate-values] {margin-bottom:7px}
 .plate-assist [data-plate-matches] {margin-bottom:8px}
-.plate-assist [data-plate-reference] {
+.plate-assist :is([data-plate-reference],[data-plate-food]) {
   width:100%;min-width:0;max-width:100%;height:36px;
   border:1px solid var(--line);border-radius:7px;
   background:var(--inset);color:var(--text);padding:4px 8px;font:inherit;
+}
+.plate-assist .plate-extra {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  align-items:end;
+  gap:7px;
+  border-left:2px solid var(--lime);
+  background:var(--olive);
+  padding:10px;
+  border-radius:7px;
+}
+.plate-assist .plate-extra .plate-actions {justify-content:flex-end}
+.plate-assist [data-plate-feedback] {grid-column:1/-1;color:var(--text)}
+.plate-assist [data-plate-add] {color:var(--lime)}
+.plate-assist [data-plate-add]:disabled {color:var(--muted)}
+.plate-assist .plate-extra:not([hidden]) + .plate-tools {display:none}
+@container plate (max-width:335px) {
+  .plate-assist .plate-tools [data-plate-mode] {width:100%;order:1}
+}
+@container plate (min-width:365px) {
+  .plate-assist .plate-extra {grid-template-columns:minmax(0,1fr) auto}
+  .plate-assist .plate-extra label:nth-child(-n+2) {grid-column:1/-1}
+}
+@container plate (min-width:660px) {
+  .plate-assist .plate-extra {grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) 120px auto}
+  .plate-assist .plate-extra label:nth-child(-n+2) {grid-column:auto}
 }
 .plate-assist [data-plate-permission] {border-top:1px solid var(--line);padding-top:7px}
 @container plate (max-width:402px) {

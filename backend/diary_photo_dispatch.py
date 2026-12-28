@@ -37,17 +37,26 @@ def pending(db, uid, day):
                       AND state IN ('queued','sending')""", (uid, day)).fetchone() is not None
 
 
-def _enabled(db, uid, day):
+def _grant_issue(db, uid, day):
+    """Explain a local-only preview without disclosing the binding or policy values."""
     from .store import day as valid_day
     try:
         if type(uid) is not int or uid != UID or valid_day(day) > date.today().isoformat():
-            return False
+            return "local"
     except ValueError:
-        return False
+        return "local"
     cfg = auto.grant(db)
-    return bool(cfg and cfg["first"] <= day and "meals" in cfg["scopes"]
-                and not diary_guard.changing(db, uid) and diary_guard.stamp(db, uid)
-                and auto.features(db).get(OPERATION) is True)
+    if not cfg or not diary_guard.stamp(db, uid):
+        return "disabled"
+    if diary_guard.changing(db, uid):
+        return "policy"
+    if day < cfg["first"]:
+        return "date"
+    if "meals" not in cfg["scopes"]:
+        return "scope"
+    if auto.features(db).get(OPERATION) is not True:
+        return "capability"
+    return None
 
 
 def _version(db, day):
@@ -64,8 +73,17 @@ def _version(db, day):
     return None
 
 
+def unavailable_reason(db, uid, day):
+    reason = _grant_issue(db, uid, day)
+    if reason:
+        return reason
+    if _version(db, day) is None or pending(db, uid, day):
+        return "pending"
+    return None
+
+
 def offer(db, uid, day):
-    return _enabled(db, uid, day) and _version(db, day) is not None and not pending(db, uid, day)
+    return unavailable_reason(db, uid, day) is None
 
 
 def _actual_meals(db, uid, day):
@@ -78,7 +96,7 @@ def _actual_meals(db, uid, day):
 
 
 def status(db, uid, day):
-    enabled = _enabled(db, uid, day)
+    enabled = _grant_issue(db, uid, day) is None
     row = db.execute("SELECT state FROM diary_photo_dispatch WHERE user_id=? AND day=?",
                      (uid, day)).fetchone() if enabled else None
     waiting = bool(row and row[0] != "stale")
@@ -139,7 +157,7 @@ def enqueue(store, db, uid, meal, day):
 
 def _current(db, row):
     day, key = row["day"], row["stable_id"]
-    require(_enabled(db, UID, day) and row["grant_stamp"] == diary_guard.stamp(db, UID)
+    require(_grant_issue(db, UID, day) is None and row["grant_stamp"] == diary_guard.stamp(db, UID)
             and row["version"] == _version(db, day)
             and row["day_revision"] == _actual_meals(db, UID, day)
             and re.fullmatch("[0-9a-f]{32}", key), STALE)

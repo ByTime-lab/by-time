@@ -27,9 +27,11 @@ def _review(store, db, uid, data):
     balance = meal_preview.with_balance(store, db, uid, body, calculated)["dayPreview"]
     existing = db.execute("SELECT name FROM meals WHERE user_id=? AND date=?", (uid, chosen))
     collision = any(meal_plans.canonical_slot(row[0], None) in (None, body["name"]) for row in existing)
-    can_send = (not collision and body["name"] in diary_records.MEALS
-                and diary_photo_dispatch.offer(db, uid, chosen))
-    result = dict(**estimate, dayPreview=balance, collision=collision, canSync=can_send)
+    eligible = not collision and body["name"] in diary_records.MEALS
+    reason = diary_photo_dispatch.unavailable_reason(db, uid, chosen) if eligible else None
+    result = dict(**estimate, dayPreview=balance, collision=collision, canSync=eligible and reason is None)
+    if reason:
+        result["localReason"] = reason
     # Invalidate edited inputs, a switched profile, changed day and superseded
     # calculation. The digest is a form precondition, not a login credential.
     result["previewId"] = digest(["photo-1", uid, diary_guard.journal_version(db, uid), data, body, result])

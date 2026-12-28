@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {classify} from '../integrations/chatgpt/diary-intent.mjs';
 import {createDiary} from '../integrations/chatgpt/diary-client.mjs';
+import {previewAnalysis} from '../integrations/chatgpt/diary-analysis.mjs';
 
 const path = name => new URL('../integrations/chatgpt/' + name, import.meta.url);
 const day = '2025-04-23';
@@ -21,6 +22,10 @@ test('技能目录、最小参数样例和宿主不携带地址或存储',()=>{
   assert.equal(examples[1].ids[0], examples[2].updates[0].id);
   assert.equal(examples[2].version,examples[1].version);
   assert.equal(examples[4].analysis.kind,'餐食照片');
+  const meal=previewAnalysis({observed:true,date:examples[4].date,analysis:examples[4].analysis});
+  assert.equal(meal.status,'preview');
+  assert.deepEqual(meal.portions,[166.67,83.33,50]);
+  assert.equal(meal.netGrams,300);
   for (const name of ['diary-client.mjs','diary-intent.mjs']) {
     const source = readFileSync(path(name),'utf8');
     assert.doesNotMatch(source,/https?:|localStorage|sessionStorage|console\.|fetch\(|child_process|node:fs/);

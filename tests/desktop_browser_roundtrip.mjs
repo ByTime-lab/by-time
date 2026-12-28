@@ -345,7 +345,7 @@ try{
   // editor, consent checks, relay, receipt and both temporary databases.
   await app.goto(local+'#nutrition');
   const totalsBefore=(await read()).summary.known;
-  const totals={kcal:376.8,protein:17.52,carbs:59.88,fat:7.56};
+  const totals={kcal:340,protein:14.75,carbs:56.8,fat:6.4};
   await app.evaluate(()=>{
     window.modelCalls=0;
     window.pywebview.api.estimate_meal_photo=async request=>{
@@ -389,6 +389,24 @@ try{
     await app.locator('[data-plate-summary] strong').filter({hasText:weight+' 克'}).waitFor();
     assert.equal(await grant.isChecked(),false);
   }
+  const supplement=async()=>{
+    await grant.check();
+    await app.locator('[data-plate-add]').click();
+    assert.equal(await grant.isChecked(),false);
+    await app.locator('[data-plate-search]').fill('苹果');
+    await app.locator('[data-plate-extra-grams]').fill('50');
+    await app.locator('[data-plate-append]').click();
+    await grant.waitFor();
+    assert.equal(await grant.isChecked(),false);
+    assert.deepEqual(await app.locator('[data-plate-grams]').evaluateAll(items=>items.map(e=>e.valueAsNumber)),[100,150,50]);
+  };
+  await supplement();
+  await grant.check();
+  await app.locator('[data-plate-remove]').last().click();
+  await grant.waitFor();
+  assert.equal(await grant.isChecked(),false);
+  assert.deepEqual(await app.locator('[data-plate-grams]').evaluateAll(items=>items.map(e=>e.valueAsNumber)),[120,180]);
+  await supplement();
   assert.equal(await app.evaluate(()=>window.modelCalls),1);
   assert.equal(singleMealUploads.length,0);
   assert.equal((await history()).meals.length,2);
@@ -408,7 +426,8 @@ try{
     const dinner=desktop.meals.find(m=>m.name==='晚餐');
     const savedDinner=remote.meals.find(m=>m.slot==='晚餐');
     assert.equal(dinner.photoSync,'acknowledged');
-    assert.deepEqual(dinner.photoParts.map(d=>d.grams),[120,180]);
+    assert.deepEqual(dinner.photoParts.map(d=>d.grams),[100,150,50]);
+    assert.equal(dinner.photoParts[2].name,'苹果');
     assert.equal(savedDinner.id,singleMealUploads[0].id);
     assert.equal(savedDinner.source,'照片估算');
     for(const [key,value] of Object.entries(totals)){

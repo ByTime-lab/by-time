@@ -3,6 +3,14 @@
   'use strict';
   const nutrients = {kcal:'热量', protein:'蛋白质', carbs:'碳水', fat:'脂肪'};
   const keys = Object.keys(nutrients);
+  const localHints = {
+    disabled:'仅记本机。需要同步时，可在「我的」开启自动同步。',
+    policy:'同步范围待确认，这餐仅记本机。',
+    date:'早于同步起始日，这餐仅记本机。',
+    scope:'未授权同步餐食，这餐仅记本机。',
+    capability:'还没核对到单餐同步。请保留连接标签页，完成同步后点「重新计算」。',
+    pending:'当天有同步记录待核对，这餐仅记本机。'
+  };
   const amount = n => n.toLocaleString('zh-CN',{maximumFractionDigits:2});
   const number = field => field.value === '' || !field.validity.valid ? null : field.valueAsNumber;
   const bridge = () => typeof window.pywebview?.api?.estimate_meal_photo === 'function';
@@ -61,7 +69,18 @@
         '<section data-plate-review hidden>'+
           '<div data-plate-summary hidden aria-live="polite"></div>'+
           '<div data-plate-rows></div>'+
-          '<div class="plate-actions">'+
+          '<div class="plate-extra" data-plate-extra hidden>'+
+            '<label>查找菜品或食物<input data-plate-search type="search" maxlength="60" autocomplete="off" placeholder="例如 红烧牛肉"></label>'+
+            '<label>本机资料库 · 每百克<select data-plate-food></select></label>'+
+            '<label>固定分量（克）<input data-plate-extra-grams type="number" min="0.1" max="10000" step="0.01" inputmode="decimal" autocomplete="off"></label>'+
+            '<div class="plate-actions">'+
+              '<button type="button" class="fx-btn fx-secondary" data-plate-abandon>取消</button>'+
+              '<button type="button" class="fx-btn fx-primary" data-plate-append>加入</button>'+
+            '</div>'+
+            '<p role="status" data-plate-feedback></p>'+
+          '</div>'+
+          '<div class="plate-actions plate-tools">'+
+            '<button type="button" class="fx-btn fx-secondary" data-plate-add aria-expanded="false">＋ 补一道菜</button>'+
             '<span data-plate-mode></span>'+
             '<button type="button" class="fx-btn fx-secondary" data-plate-recalc>重新计算</button>'+
           '</div>'+
@@ -70,6 +89,7 @@
         '</section>'+
       '</div>';
     const net = q('net'), status = q('status'), sync = q('sync');
+    const extra = q('extra'), search = q('search'), food = q('food'), portion = q('extra-grams');
     let phase = 'idle', selection = '', approvedNet, crop, rows = [], checked = null;
     let ticket = 0, timer = null, controller = null, handoffId = 0, transfer = null;
     const busy = () => phase === 'sending' || timer !== null || controller !== null;
@@ -151,7 +171,10 @@
       q('review').hidden = !active();
       q('discard').hidden = !active() && phase !== 'sending';
       q('discard').textContent = active() ? '改为手填' : '忽略结果';
-      q('recalc').disabled = busy();
+      q('recalc').disabled = busy() || !extra.hidden;
+      q('add').hidden = !extra.hidden;
+      q('add').disabled = busy() || rows.length >= 12;
+      q('add').textContent = rows.length >= 12 ? '已满 12 道菜' : '＋ 补一道菜';
       change();
     }
     function forgetCrop() {
@@ -196,6 +219,7 @@
       approvedNet = null;
       rows = [];
       q('rows').replaceChildren();
+      closeExtra();
       q('explain').textContent = '';
       q('summary').hidden = true;
       q('summary').replaceChildren();
@@ -329,7 +353,7 @@
         el('verify').hidden = name.value === confirmedName;
         if (!el('verify').hidden && !verify.checked) toggle(true);
         if (library) edited = false;
-        el('source').textContent = (library ? '资料库' : edited ? '手动调整' : '照片估算 · 可改')+' · '+amount(row.totals.kcal)+' 千卡';
+        el('source').textContent = row.totals ? (library ? '资料库' : edited ? '手动调整' : '照片估算 · 可改')+' · '+amount(row.totals.kcal)+' 千卡' : '待核算';
       }
       function draft() {
         if (!name.value.trim()) throw Error('请补全菜名，或移除这道菜。');
@@ -380,6 +404,7 @@
       };
       apply(data);
       return {root,apply,draft,verified:()=>el('verify').hidden || verify.checked,
+        matches:id=>referenceId===id,locked:()=>fixed.checked,
         visibleGrams:()=>number(grams),remember:()=>{basis=number(grams)??basis},
         inspect:()=>{ if (!referenceId) toggle(true) },
         clear:()=>{el('source').textContent = '待核算'}};
@@ -387,6 +412,66 @@
     function estimate() {
       return {dishes:rows.map(row => row.draft()),netGrams:netWeight()};
     }
+    // The search term never leaves this editor. Only selected catalogue fields
+    // participate in the usual estimate and its fresh, per-meal consent.
+    function closeExtra() {
+      extra.hidden = true;
+      search.value = portion.value = q('feedback').textContent = '';
+      food.replaceChildren();
+      q('add').setAttribute('aria-expanded','false');
+    }
+    const catalog = () => [...(ctx.state.dishReferences||[]),...(ctx.state.foods||[])];
+    function findFood() {
+      const fold = label => label.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+      const query = fold(search.value);
+      const found = query ? catalog().filter(item=>
+        [item.name,...(item.aliases||[]),...(item.photoAliases||[])].some(label=>fold(label).includes(query))) : [];
+      const exact = found.filter(item=>fold(item.name)===query);
+      food.replaceChildren(new Option(found.length?'选择对应条目':query?'没有找到，请换个名称':'输入菜名后选择',''),
+        ...found.map(item=>new Option(item.name+' · '+amount(item.kcal)+' 千卡'+
+          (item.source?.kind==='dish-recipe'?' · 标准配方':item.category?' · '+item.category:''),String(item.id))));
+      if (found.length===1 || exact.length===1) food.value = String((exact[0]||found[0]).id);
+      food.disabled = !found.length;
+      q('feedback').textContent = '';
+    }
+    function appendFood() {
+      if (!active() || extra.hidden || rows.length>=12 || !current()) return;
+      const message = q('feedback'), grams = number(portion);
+      const item = catalog().find(f=>f.id===Number(food.value));
+      if (!item) return message.textContent = '请先选择资料库中的菜品或食物。';
+      if (rows.some(row=>row.matches(item.id))) return message.textContent = '已有这道菜，请直接改原来的分量。';
+      if (grams===null) return message.textContent = '请填 0.1 至 10000 克，最多两位小数。';
+      const row = createRow({name:item.name,grams,locked:true,source:'library',referenceId:item.id,
+        per100:Object.fromEntries(keys.map(k=>[k,item[k]]))});
+      closeExtra();
+      rows.push(row);
+      q('rows').append(row.root);
+      recalculate(true);
+      row.root.querySelector('[data-plate-grams]').focus();
+    }
+    q('add').onclick = () => {
+      if (!active() || busy() || rows.length>=12 || !extra.hidden) return;
+      extra.hidden = false;
+      q('add').setAttribute('aria-expanded','true');
+      // Opening an unfinished addition cannot carry the old grant into save.
+      if (checked) checked.sync = false;
+      sync.checked = false;
+      q('permission').hidden = true;
+      if (number(net)!==null && rows.every(row=>row.locked() && row.visibleGrams()!==null)) {
+        const remaining = Math.round(100*number(net))-rows.reduce((n,row)=>n+Math.round(100*row.visibleGrams()),0);
+        if (remaining>=10) portion.value = remaining/100;
+      }
+      findFood();
+      render(status.textContent,status.classList.contains('plate-error'));
+      search.focus();
+    };
+    q('abandon').onclick = () => {
+      closeExtra();
+      recalculate(true);
+    };
+    search.oninput = findFood;
+    food.onchange = portion.oninput = () => { q('feedback').textContent = '' };
+    q('append').onclick = appendFood;
     const displayed = () => JSON.stringify([estimate(),rows.map(row=>row.visibleGrams())]);
     function summary(data) {
       const box = q('summary');
@@ -414,10 +499,10 @@
       box.hidden = false;
       q('mode').textContent = data.mode === 'combined' ? '含估算项，按整餐合计记入' : '按菜品记入';
       sync.disabled = data.canSync !== true || data.collision !== false;
-      q('permission').hidden = sync.disabled;
+      q('permission').hidden = sync.disabled || !extra.hidden;
       q('local').textContent = data.collision ? '当天已有相同或未分类的餐次。请核对是否重复，新增只记本机。' :
         slot.value==='早午餐' ? '早午餐暂不支持单餐同步，仅记入本机。' :
-        sync.disabled ? '仅记入本机。' : '之后的修改或删除需要另行同步。';
+        sync.disabled ? (localHints[data.localReason]||'仅记入本机。') : '之后的修改或删除需要另行同步。';
     }
     function recalculate(now=false) {
       if (!active()) return;
@@ -460,6 +545,7 @@
     function ready() {
       if (!pending()) return null;
       if (!current() || selection !== scope()) throw Error('餐次或日期已变，请重新分析。');
+      if (!extra.hidden) throw Error('请先加入补充的菜品或取消补菜。');
       if (phase === 'confirm') throw Error('请先确认发送或取消。');
       if (busy()) throw Error('请等分析和核算完成。');
       if (!checked || checked.shown !== displayed())
@@ -488,6 +574,12 @@
     host.addEventListener('keydown',event => {
       if (event.key === 'Enter' && event.target.tagName === 'INPUT' && !event.isComposing) {
         event.preventDefault();
+        if (extra.contains(event.target)) {
+          if (event.target===portion) appendFood();
+          else if (food.value) portion.focus();
+          else if (!food.disabled) food.focus();
+          return;
+        }
         if (active() && event.target.type !== 'checkbox') recalculate(true);
       }
     });

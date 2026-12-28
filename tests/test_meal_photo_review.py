@@ -114,7 +114,7 @@ class PhotoConfirmation(unittest.TestCase):
         def counts():
             return {table:self.db.execute("SELECT count(*) FROM "+table).fetchone()[0] for table in tables}
         before = counts()
-        with patch.object(review.diary_photo_dispatch,"offer",return_value=True), patch.object(
+        with patch.object(review.diary_photo_dispatch,"unavailable_reason",return_value=None), patch.object(
                 review.diary_photo_dispatch,"enqueue",side_effect=ValueError("已暂停")):
             packet = dict(self.packet(),syncPhotoMeal=True)
             with self.assertRaisesRegex(ValueError,"已暂停"):

@@ -262,6 +262,33 @@ class PhotoDispatch(TestCase):
         self.assertEqual(self.cycle()["outgoing"], 0)
         self.assertNotIn("合成测试餐", repr(self.site.calls))
 
+    def test_explain_disabled_send_without_exposing_binding_or_changing_it(self):
+        def check(reason, day=TODAY):
+            body = dict(date=day, name="早餐", photoEstimate=dict(dishes=[
+                dict(name="苹果", grams=30, per100=dict(kcal=52, protein=.3, carbs=13.8, fat=.2))]))
+            view = meal_photo_review.preview(self.store, self.db, 2, body)
+            self.assertEqual(view.get("localReason"), reason)
+            self.assertIs(view["canSync"], reason is None)
+            self.assertIs(view["canSync"], photo.offer(self.db, 2, day))
+            for value in (self.cfg["device"], self.cfg["account"], self.cfg["origin"]):
+                self.assertNotIn(value, repr(view))
+        check("capability")
+        self.cycle()
+        check(None)
+        check("date", BEFORE)
+        self.add()
+        check("pending")
+        with self.db:
+            self.db.execute("INSERT INTO diary_policy VALUES(?,?,?)", (2, TODAY, '["meals"]'))
+        check("policy")
+        with self.db:
+            auto.disable(self.db)
+        check("disabled")
+        self.bind("training")
+        self.cycle()
+        check("scope")
+        self.assertFalse(self.site.sent)
+
     def test_selection_requires_personal_date_scope_and_exact_feature(self):
         self.assertFalse(photo.offer(self.db, 2, TODAY))
         for flag in (True, "single-use/2", 1, None):
