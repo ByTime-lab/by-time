@@ -49,7 +49,10 @@ export function scenario(){
     if(name==='connect')return {diaryConnected:true,today:f.today,timezone:'Asia/Shanghai'};
     if(name==='history')return {from:date,to:date,daily:d.meals.length||d.tasks.length?[project(d)]:[],truncated:false};
     if(name==='nutrition')return {date,version:d.version,meals:d.meals};
-    if(name==='estimate_meal')return {items:q.items,totals:values(q.items)};
+    if(name==='estimate_meal'){
+      const items=q.items.map(i=>i.foodId?i:part([1,2,3,4,15].find(id=>foodName(id)===i.name),i.grams));
+      return {items,totals:values(items)};
+    }
     const key=JSON.stringify([name,q]);
     if(replays.has(key))return {...replays.get(key),duplicate:true};
     if(q.version!=null)assert.equal(q.version,d.version);

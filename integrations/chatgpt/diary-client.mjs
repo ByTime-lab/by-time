@@ -72,6 +72,9 @@ export const writing=new WeakSet();
 // field is never evidence of identity. Never log it or return it to the model.
 const subjects=new WeakMap();
 const revoked=new WeakMap();
+// Short-lived handles for one operation only. A date, cloned diary or
+// caller-provided version alone cannot stand in for an authenticated read.
+const mealReads=new WeakMap();
 function retire(access,generation){
   let closed=revoked.get(access);
   if(!closed)revoked.set(access,closed=new Set());
@@ -260,6 +263,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
       value>=spec.minimum&&value<=spec.maximum:
       field==='side'&&spec.type==='string'&&Array.isArray(spec.enum)&&spec.enum.includes(value);
   }
+  let connectedDay;
   async function connect() {
     const c=await call('connect');
     requireValid(c.diaryConnected===true,'authorization');
@@ -269,9 +273,10 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     mealTaskResolution=c.desktopSync?.reviewMealTask==='explicit/1';
     attemptDetails=c.desktopSync?.attemptDetails==='explicit/1';
     failedSetRetry=c.desktopSync?.failedSetRetry==='explicit/1';
+    connectedDay=c.today;
     return c.today;
   }
-  async function day(date,{confirmMealAbsence=false}={}) {
+  async function day(date,{confirmMealAbsence=false,forMeal=false}={}) {
     requireValid(validDate(date),'clarify');
     const r=await call('history',{end:date,days:1,details:true});
     requireValid(r.from===date&&r.to===date&&r.truncated===false&&Array.isArray(r.daily)&&r.daily.length<=1);
@@ -328,6 +333,10 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
       const b=copy.breakdown;
       if(b) requireValid(b.date===date&&b.version===v&&b.dayNutrients?.every(n=>
         !nutrients.includes(n.key)||n.total===copy.nutrition.totals?.[n.key]),'conflict');
+    }
+    if(forMeal){
+      requireValid(connectedDay&&date<=connectedDay,'clarify');
+      mealReads.set(frozenPortion(copy),{access,generation,today:connectedDay,assertScope});
     }
     return copy;
   }
@@ -531,6 +540,12 @@ export function createDiary(host,{projectDay}={}) {
     finally{writing.delete(s.access)}
   }
   const safe = async fn => {try{return await fn()}catch(err){return result(maybe(err))}};
+  function previousRead(s,d){
+    const ref=mealReads.get(d);
+    requireValid(ref&&ref.access===s.access&&ref.generation===s.generation,'authorization');
+    ref.assertScope();
+    return ref.today;
+  }
   const bind = (status,info,state) => {
     const receipt=result(status,info);
     receipts.set(receipt,state);
@@ -650,8 +665,8 @@ export function createDiary(host,{projectDay}={}) {
     return withWrite(async s=>{
       requireValid(await s.connect()===q.today,'conflict');
       portionOwner.assertScope();
-      const d=await s.day(q.date,{confirmMealAbsence:true});
-      requireValid(d.version===q.version&&snapshot&&sameSnapshot(d,snapshot),'conflict');
+      const d=snapshot;
+      requireValid(previousRead(s,d)===q.today&&d.date===q.date&&d.version===q.version,'conflict');
       const existing=d.meals.filter(m=>m.slot===q.slot);
       const open=d.tasks.filter(t=>t.status==='待办'&&t.meal?.slot===q.slot);
       if(q.taskId)requireValid(!existing.length&&open.some(t=>t.id===q.taskId)&&s.hasMealTaskLog(),'conflict');
@@ -668,17 +683,17 @@ export function createDiary(host,{projectDay}={}) {
   });
   // Preview by slot + 1-based meal number. The public preview contains no
   // original descriptions, notes, device references or task identifiers.
-  const correctPortion=(value,options)=>safe(async()=>{
+  const correctPortion=(value,options,snapshot)=>safe(async()=>{
     requireValid(portionOwner,'authorization');
     portionOwner.assertScope();
     if(options===undefined){
       const q=readPortionFields(value,['date','version','slot','mealNumber','foodId','grams','confirm']);
       requireValid(q.confirm===false&&validDate(q.date)&&validVersion(q.version)&&q.version>0&&slots.has(q.slot)&&
         Number.isSafeInteger(q.mealNumber)&&q.mealNumber>=1&&Number.isSafeInteger(q.foodId)&&q.foodId>0&&gram(q.grams),'clarify');
-      const s=diarySession(host),today=await s.connect();
+      const s=diarySession(host),today=snapshot?previousRead(s,snapshot):await s.connect();
       requireValid(q.date<=today,'clarify');
-      const d=await s.day(q.date);
-      requireValid(d.version===q.version,'conflict');
+      const d=snapshot??await s.day(q.date);
+      requireValid(d.date===q.date&&d.version===q.version,'conflict');
       const m=d.meals.filter(m=>m.slot===q.slot)[q.mealNumber-1];
       requireValid(Array.isArray(m?.items),'clarify');
       const matches=m.items.filter(it=>it.foodId===q.foodId);
@@ -703,7 +718,8 @@ export function createDiary(host,{projectDay}={}) {
       s.allow('update_meals',true);
       requireValid(await s.connect()===state.today,'conflict');
       portionOwner.assertScope();
-      requireValid(sameSnapshot(await s.day(state.d.date),state.d),'conflict');
+      // Only forward the already displayed catalogue values to the calculator.
+      // prepare revalidates the entire original day immediately before writing.
       return prepare(s,state.d,state.edit);
     });
   });

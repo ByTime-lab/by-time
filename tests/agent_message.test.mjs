@@ -8,6 +8,22 @@ const change={intent:'portion',mode:'apply',foodId:1,slot:'午餐',grams:150};
 const meal={intent:'meal',mode:'apply',slot:'午餐',items:[{foodId:1,grams:200,basis:'熟重'},{foodId:2,grams:120}]};
 const again={intent:'repeat',mode:'apply'};
 
+test('单次对话中的原餐只定位一次，确认仍复查原日记快照和餐食数值',async()=>{
+  const f=scenario(),a=createAgent(f.host);
+  f.log();
+  const p=await a.prepare(change);
+  assert.deepEqual(f.calls.map(c=>c.name),['connect','history','estimate_meal']);
+  f.calls.length=0;
+  const r=await a.confirm(p,yes);
+  assert.equal(r.status,'saved');
+  assert.deepEqual(f.calls.map(c=>c.name),['connect','estimate_meal','history','update_meals','history']);
+  f.calls.length=0;
+  const withChanges=await a.prepare({...change,grams:120});
+  f.day().meals[0].description='后改的一句内容';
+  assert.equal((await a.confirm(withChanges,yes)).status,'conflict');
+  assert.equal(f.writes().length,0);
+});
+
 test('每条消息的确认独立，读回时补给的确认不能倒灌，发送前取消立即生效',async()=>{
   for(const start of [false,true]){
     const f=scenario(),a=createAgent(f.host),approval={confirm:start};

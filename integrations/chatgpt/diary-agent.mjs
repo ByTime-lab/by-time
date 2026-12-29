@@ -107,7 +107,7 @@ export function createAgent(source){
     const {row,item,number,id}=choice;
     if(!recordable(row))return ask('请核对原菜品的分餐或营养标签。');
     const p=await diary.correctPortion({date:d.date,version:d.version,mealNumber:number,slot:row.slot,
-      foodId:q.foodId,grams:q.grams,confirm:false});
+      foodId:q.foodId,grams:q.grams,confirm:false},undefined,d);
     if(p.status==='same')return reply('same',{date:d.date,version:d.version,id,chart:chart(d)});
     if(p.status!=='preview')return p;
     check(equalMacros(p.after.meal.totals,values(p.after.meal.items)),'conflict');
@@ -116,13 +116,13 @@ export function createAgent(source){
   async function both(s,today,date,handle){
     const previous=handles.get(handle);
     check(previous?.kind==='portion'&&verified(handle)&&date!==handle.date&&previous.today===today);
-    const d=await s.day(handle.date);
+    const d=await s.day(handle.date,{forMeal:true});
     check(d.version===handle.version,'conflict');
     const {op}=previous;
     const source=await portion(d,{...op,mealNumber:op.number,grams:op.original});
     if(source.status)return source;
     check(source.id===handle.id&&source.original===op.grams,'conflict');
-    const other=await s.day(date);
+    const other=await s.day(date,{forMeal:true});
     const target=await portion(other,{slot:op.slot,foodId:op.foodId,grams:op.grams});
     if(target.status&&target.status!=='same')return target;
     const dayView=(d,v)=>({date:d.date,id:v.id,version:d.version,
@@ -237,7 +237,7 @@ export function createAgent(source){
         (!has(q,'slot')||slots.includes(q.slot))&&(!has(q,'mealNumber')||q.slot&&integer(q.mealNumber)));
       canonical(select(q,['foodId','grams','basis']));
     }else check(kind==='repeat'?only(q,base):kind==='meal'&&only(q,[...base,'slot','items','taskId']));
-    const d=await s.day(date,{confirmMealAbsence:kind==='meal'}),current=chart(d);
+    const d=await s.day(date,{confirmMealAbsence:kind==='meal',forMeal:true}),current=chart(d);
     const op=kind==='portion'?await portion(d,q):await serving(d,today,q,prior);
     if(op.status)return op;
     scope();
