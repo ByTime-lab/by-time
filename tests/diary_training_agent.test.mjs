@@ -137,6 +137,256 @@ function fixture(){
   return f;
 }
 
+// Explicit capabilities and current input declarations are both required.
+// The in-memory double verifies the guard, the isolated worker tests the real schema separately.
+function attempts(f){
+  const fields={properties:{side:{type:'string',enum:['left','right']},
+    failedReps:{type:'integer',minimum:1,maximum:500}}};
+  f.access().inputSchemas={
+    bytime_step:{properties:{actual:structuredClone(fields)}},
+    bytime_log_day:{properties:{workouts:{items:structuredClone(fields)}}},
+    bytime_correct:{properties:{workout:structuredClone(fields)}}
+  };
+  f.attemptDetails=true;
+  f.after=(name,r)=>{if(name==='connect'&&f.attemptDetails)r.desktopSync={attemptDetails:'explicit/1'}};
+  return f;
+}
+
+test('第二组最后一次未完成和剩余时间分开，第四组失败不重写前三组',async()=>{
+  const parsed=parseTraining('第二组最后一下没起来，前四次完成，剩下最多 12 分钟');
+  assert.equal(parsed.status,'preview');assert.equal(parsed.remainingMinutes,12);
+  assert.deepEqual(parsed.input,{action:'step',setNumber:2,actual:{sets:1,reps:4,failedReps:1}});
+  const another=parseTraining('左侧第二组完成四次失败一次');
+  assert.deepEqual(another.input.actual,{sets:1,reps:4,failedReps:1,side:'left'});
+  const failed=parseTraining('第四组失败了，之前三组不变');
+  assert.equal(failed.input.setNumber,4);
+  assert.equal(failed.input.actual.failed,true);
+  for(const text of ['第四组失败了，之前二组不变','第二组最后一下没起来，前四次完成，删除日程',
+    '第二组最后一下没起来，前四次完成，剩下最多 0 分钟','第二组完成四次失败一次或两次','可能第二组只做了四次']){
+    assert.notEqual(parseTraining(text).status,'preview',text);
+  }
+  const f=attempts(fixture());
+  f.assign({...plan,movements:[{...move,sets:4,reps:5}]});
+  const one=await f.confirm(step(1,{reps:5}));
+  const two=await f.confirm(parsed.input);
+  const three=await f.confirm(step(3,{reps:5}));
+  const before=structuredClone(f.day().workouts);
+  const four=await f.confirm(failed.input);
+  for(const r of [one,two,three,four])assert.equal(r.status,'saved');
+  assert.deepEqual(f.day().workouts.slice(0,3),before);
+  assert.equal(four.progress[0].completed,3);
+  assert.equal(four.completedSets,3);assert.equal(four.totalVolumeKg,null);
+  assert.equal(four.unknownLoadSets,1);assert.equal(four.knownVolumeKg,340);
+  const fixed=await f.confirm({action:'correct',version:four.version,id:two.ids[0],patch:{kg:34,reps:5,failedReps:0}});
+  assert.equal(fixed.status,'saved');assert.equal(fixed.totalVolumeKg,510);
+  assert.equal(f.day().workouts[1].failedReps,undefined);
+  assert.deepEqual(f.day().workouts[2],before[2]);
+  const reverted=await f.agent.undo(fixed,yes);
+  assert.equal(reverted.status,'saved');assert.equal(f.day().workouts[1].failedReps,1);
+  assert.deepEqual(f.day().workouts[2],before[2]);
+  const h=await f.agent.history({days:1});
+  assert.equal(h.totalVolumeKg,null);assert.equal(h.unknownLoadSets,1);assert.equal(h.knownVolumeKg,340);
+  assert.equal(h.daily[0].volumeKg,340);assert.equal(h.daily[0].totalVolumeKg,null);
+  assert.deepEqual(h.daily[0].workouts.map(w=>[w.taskId,w.movementNumber,w.setNumber]),
+    [1,2,3,4].map(n=>[plan.id,1,n]));
+});
+
+test('训练尝试字段按工具、日期快照与二次确认逐次核验，旧版绝不静默降级',async()=>{
+  for(const disable of [f=>{f.attemptDetails=false},f=>delete f.access().inputSchemas,
+    f=>delete f.access().inputSchemas.bytime_step.properties.actual.properties.failedReps,
+    f=>{f.access().inputSchemas.bytime_step.properties.actual.properties.failedReps.type='string'}]){
+    const f=attempts(fixture());f.assign();
+    const draft=await f.agent.prepare(step(1,{failedReps:1}));assert.equal(draft.status,'preview');
+    disable(f);
+    assert.equal((await f.agent.confirm(draft,yes)).status,'unsupported');
+    assert.equal((await f.agent.prepare(step(1,{failedReps:1}))).status,'unsupported');
+    assert.equal(f.writes().length,0);
+  }
+  const f=attempts(fixture());
+  const row={...simple,side:'left',failedReps:2};
+  for(const invalid of [{failedReps:0},{failedReps:501},{failedReps:1.2},{failedReps:true},
+    {side:'wrong'},{perSide:true},{sets:3}]){
+    assert.equal((await f.agent.prepare({action:'log',workouts:[{...row,...invalid}]})).status,'clarify');
+  }
+  const saved=await f.confirm({action:'log',workouts:[row]});
+  assert.equal(saved.status,'saved');assert.equal(saved.totalVolumeKg,54);
+  assert.equal((await f.agent.prepare({action:'log',workouts:[row]})).status,'same');
+  const patch={action:'correct',version:saved.version,id:saved.ids[0],patch:{reps:8}};
+  delete f.access().inputSchemas.bytime_correct.properties.workout.properties.side;
+  assert.equal((await f.agent.prepare(patch)).status,'unsupported');
+  assert.equal(f.writes().length,1);
+});
+
+test('无重量按未知组数计，不混同明确填零，汇总与详情互相校验',async()=>{
+  const f=fixture();
+  f.add({name:move.name,sets:2,reps:5});
+  f.add({name:move.name,sets:3,reps:5,kg:0});
+  f.add({...move,phase:'热身'});
+  f.add({name:move.name,sets:1,reps:5,kg:40});
+  const h=await f.agent.history({days:1});
+  assert.equal(h.volumeKg,200);assert.equal(h.knownVolumeKg,200);
+  assert.equal(h.unknownLoadSets,2);assert.equal(h.totalVolumeKg,null);
+  f.after=(name,r)=>{if(name==='history')Object.assign(r.daily[0].training,
+    {knownVolumeKg:200,totalVolumeKg:200,unknownLoadSets:0})};
+  assert.equal((await f.agent.history({days:1})).status,'conflict');
+});
+
+function evidence(){
+  const grams=[105,95],ids=['lift-a','lift-b'];
+  const first={name:'杠铃深蹲',exerciseId:1,phase:'正式',unit:'kg',reps:5,failed:false,failedReps:null,
+    failedAttempts:0,perSide:false,rpe:7,rpeMax:8,rir:2};
+  const blocks=grams.map((kg,i)=>({...first,id:ids[i],kg,sets:i?3:1,plannedSets:i?3:1,successReps:i?15:5,
+    volumeKg:(i?15:5)*kg}));
+  const actual={date:yesterday,version:1,recordIds:ids,sets:4,blocks,failedAttempts:0,
+    knownVolumeKg:1950,unknownLoadSets:0,volumeKg:1950};
+  const reference={date:yesterday,version:1,recordIds:[ids[1]],kg:95,sets:3,reps:5,unit:'kg',perSide:false,
+    maxRpe:8,minRir:2,failedReps:0};
+  return {index:1,name:'杠铃深蹲',actual,reference,newerAttempt:null};
+}
+
+test('训练依据必须来自同动作、同侧、同组，解释和历史备注不能转入日程',async()=>{
+  const f=fixture();let rewrite=()=>{};
+  f.after=(name,r)=>{
+    if(name!=='next_plan')return;
+    const info=evidence();
+    const privateText='仅供原记录';
+    info.reason=[privateText];info.recheck=privateText;info.actual.blocks[0].note=privateText;
+    rewrite(info);
+    Object.assign(r.training,{strengthEvidence:[info],movements:[{name:'杠铃深蹲',kg:95,sets:3,reps:5,
+      reason:[privateText]}]});
+  };
+  const first=await f.agent.nextPlan();
+  assert.equal(first.status,'preview');
+  const [record]=first.strengthEvidence;
+  assert.equal(record.reference.maxRpe,8);
+  assert.equal(record.reference.minRir,2);
+  assert.equal(record.actual.volumeKg,1950);
+  assert.doesNotMatch(JSON.stringify(first),/仅供原记录/);
+  const draft=await f.agent.prepare({action:'adopt',plan:first});
+  rewrite=r=>{r.actual.version++;r.reference.version++};
+  assert.equal((await f.agent.confirm(draft,yes)).status,'conflict');
+  for(const change of [r=>r.reference.recordIds.push('lift-a'),r=>r.reference.kg=105,
+    r=>r.reference.sets=4,r=>r.reference.minRir=4,r=>r.reference.side='left',r=>r.actual.blocks[0].side='right',
+    r=>r.actual.blocks[0].kg=99,r=>r.actual.blocks[0].exerciseId=5,r=>r.actual.blocks[0].phase='热身',
+    r=>r.actual.blocks[0].rpeMax=1,r=>r.actual.blocks[0].id='未知来源',r=>r.actual.volumeKg=999,
+    r=>r.actual.recordIds.reverse(),r=>r.actual.date=shift(today,1),r=>r.reference.version=2]){
+    rewrite=change;
+    assert.equal((await f.agent.nextPlan()).status,'conflict');
+  }
+  assert.equal(f.writes().length,0);
+  rewrite=()=>{};
+  const p=await f.agent.nextPlan();
+  const saved=await f.confirm({action:'adopt',plan:p});
+  assert.equal(saved.status,'saved');
+  assert.deepEqual(f.writes()[0].args.tasks[0].movements,[{name:'杠铃深蹲',kg:95,sets:3,reps:5}]);
+});
+
+test('间歇时长和循环轮次单独核对，不能采纳时长矛盾的动作',async()=>{
+  const f=fixture();let change=()=>{};
+  f.after=(name,r)=>{
+    if(name!=='next_plan')return;
+    Object.assign(r.training,{method:'有氧间歇',execution:[{index:1,type:'interval',startSeconds:240,
+      endSeconds:240,repeats:3,workSeconds:120,easySeconds:120,note:'私有说明'}],
+      movements:[{name:'固定自行车',seconds:1200,sets:1,reason:['私有说明']}]});
+    change(r.training);
+  };
+  const plan=await f.agent.nextPlan();
+  assert.equal(plan.execution[0].workSeconds,120);
+  assert.doesNotMatch(JSON.stringify(plan),/私有说明/);
+  for(const fn of [r=>r.execution[0].repeats++,r=>r.execution[0].index=2,
+    r=>r.execution[0].endSeconds=0,r=>r.movements[0].sets=2,r=>r.execution[0].type='other',
+    r=>r.execution.push({...r.execution[0]})]){
+    change=fn;
+    assert.equal((await f.agent.nextPlan()).status,'conflict');
+  }
+  change=r=>{
+    r.method='循环抗阻';r.movements=[move,simple];
+    r.execution=[1,2].map(index=>({type:'circuit',index,setsPerTurn:1}));
+  };
+  const circuit=await f.agent.nextPlan();
+  assert.equal(circuit.status,'preview');
+  const one=change;
+  change=r=>{one(r);r.execution.pop()};
+  assert.equal((await f.agent.nextPlan()).status,'conflict');
+  change=one;
+  assert.equal((await f.confirm({action:'adopt',plan:circuit})).status,'saved');
+  assert.deepEqual(f.writes()[0].args.tasks[0].movements,[move,simple]);
+});
+
+test('按条件查历史需要工具支持，单次互斥侧别与不完整组次应在查询前澄清',async()=>{
+  const f=fixture();
+  const full={kind:'complete',sets:3,reps:5,kg:95},exercise='杠铃深蹲';
+  for(const bad of [{match:full},{exercise,match:{kind:'last',sets:1}},{exercise,match:{...full,side:'left',perSide:true}},
+    {exercise,match:{...full,reps:0}},{exercise,match:{...full,kg:95.007}},{exercise,match:{...full,setRole:'other'}}]){
+    assert.equal((await f.agent.history(bad)).status,'clarify');
+  }
+  assert.equal((await f.agent.history({exercise,match:full})).status,'unsupported');
+  assert.ok(!f.calls.some(x=>x.name==='history'));
+});
+
+test('新会话按当前日程版本恢复，保留失败的组号，不猜剩余休息时间',async()=>{
+  const f=attempts(fixture());f.assign({...plan,movements:[{...move,sets:4}]});
+  const read=()=>createTraining(f.host).resume();
+  const initial=await read();
+  assert.equal(initial.status,'read');assert.equal(initial.nextSetNumber,1);
+  assert.equal(initial.version,1);assert.equal(initial.last,null);
+  assert.equal(initial.restSeconds,null);
+  await f.confirm(step(1));
+  const second=await f.confirm(step(2,{failedReps:1}));
+  const middle=await read();
+  assert.equal(middle.nextSetNumber,3);
+  assert.equal(middle.last.setNumber,2);assert.equal(middle.last.failedReps,1);
+  assert.equal(middle.restSeconds,75);assert.equal(middle.remainingRestSeconds,null);
+  await f.confirm(step(3,{kg:28}));
+  const corrected=await f.confirm({action:'correct',id:second.ids[0],version:f.day().version,patch:{kg:30}});
+  const fourth=await read();
+  assert.equal(fourth.version,corrected.version);assert.equal(fourth.last.setNumber,3);
+  assert.equal(fourth.last.kg,28);assert.equal(fourth.nextSetNumber,4);
+  assert.equal((await f.agent.prepare({...step(4),version:middle.version})).status,'conflict');
+  await f.confirm(step(4,{failed:true,completedSets:0}));
+  const final=await read();
+  assert.equal(final.nextSetNumber,null);assert.equal(final.reviewRequired,true);
+  assert.equal(final.progress[0].completed,3);
+  assert.equal(final.progress[0].failed,1);
+  assert.equal(final.last.setNumber,4);
+  assert.equal(f.writes().length,5);
+  const other=await f.agent.resume({date:yesterday});
+  assert.equal(other.status,'read');assert.equal(other.taskId,null);
+  assert.equal((await f.agent.resume({date:shift(today,1)})).status,'clarify');
+});
+
+test('两个待练任务或同名多段不擅自选择，更正和跨端变化必须先核对版本',async()=>{
+  const f=fixture();
+  const title='仅限本地显示';
+  f.assign({...plan,title,movements:[{...move,phase:'热身'},move]});
+  f.assign({...plan,title,id:'task-2',start:'20:00',end:'21:00'});
+  const ambiguous=await f.agent.resume({name:'卧推'});
+  assert.equal(ambiguous.status,'clarify');
+  assert.equal(ambiguous.choices.length,3);
+  assert.ok(!JSON.stringify(ambiguous).includes(title));
+  assert.equal((await f.agent.resume({name:'卧推',taskId:plan.id})).status,'clarify');
+  const unique=await f.agent.resume({name:'卧推',taskId:plan.id,movementNumber:2});
+  assert.equal(unique.status,'read');assert.equal(unique.movementNumber,2);
+  assert.equal(unique.nextSetNumber,1);
+  assert.equal((await f.agent.resume({taskId:'unknown'})).status,'clarify');
+  assert.equal((await f.agent.prepare(parseTraining('第一组做了4次').input)).status,'clarify');
+  f.add(simple);
+  f.after=(name,r,q)=>{if(name==='history'&&q.category==='训练')r.daily[0].version++};
+  assert.equal((await f.agent.resume({taskId:'task-2'})).status,'conflict');
+  assert.equal(f.writes().length,0);
+});
+
+test('已完成的其他端任务只展示实绩，恢复读取不接触食品和身体数据',async()=>{
+  const f=fixture();f.assign();
+  await f.confirm(step(1));await f.confirm(step(2));
+  f.calls.length=0;
+  const resume=await f.agent.resume({taskId:plan.id});
+  assert.equal(resume.status,'read');assert.equal(resume.finished,true);
+  assert.equal(resume.reviewRequired,false);assert.equal(resume.nextSetNumber,null);
+  assert.ok(f.calls.every(c=>c.name==='connect'||c.name==='history'&&['日程','训练'].includes(c.args.category)));
+  assert.equal(f.writes().length,0);
+});
+
 test('解析只产出待核对的结构，不自动记录计划、跳过、举例或混入的文本',()=>{
   const source=readFileSync(new URL('../integrations/chatgpt/diary-training.mjs',import.meta.url),'utf8');
   assert.doesNotMatch(source,/https?:|localStorage|sessionStorage|console\.|fetch\(|child_process|node:fs/);
@@ -433,9 +683,11 @@ test('按餐次只采纳指定计划，拒绝混入其他餐次、禁选菜、�
   assert.equal(f.writes().length,0);
 });
 
-test('定时训练只接纳本日该动作的余组编号，不能借用其他日或其他计划',async()=>{
-  for(const [d,k,expected] of [[today,plan.id,'saved'],[yesterday,plan.id,'conflict'],[today,'other','conflict']]){
-    const f=fixture();f.assign();
+test('训练只接纳本日该动作的余组编号，定时和无时段均不能借用其他日或其他计划',async()=>{
+  const {start,end,...untimed}=plan;
+  for(const task of [plan,untimed])for(const [d,k,expected] of [
+    [today,plan.id,'saved'],[yesterday,plan.id,'conflict'],[today,'other','conflict']]){
+    const f=fixture();f.assign(task);
     const data=new TextEncoder().encode(JSON.stringify(['remaining/1',d,k+'_1']));
     const next=Buffer.from(await crypto.subtle.digest('SHA-256',data)).toString('hex').slice(0,32);
     f.after=(name,r)=>{

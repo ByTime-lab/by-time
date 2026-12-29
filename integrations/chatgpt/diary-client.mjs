@@ -224,7 +224,26 @@ export function diarySession({getAccess,invoke}) {
     const props=schema[key]?.properties;
     return object(props)&&Object.hasOwn(props,field)&&object(props[field]);
   };
-  let mealTaskResolution=false;
+  let mealTaskResolution=false,attemptDetails=false;
+  // A baseline diary accepts ordinary sets. New per-attempt fields require
+  // both the server capability and the nested schema of the exact operation.
+  function hasAttemptDetails(name,field,value,task=false) {
+    if(!attemptDetails||!Object.hasOwn(access,'inputSchemas'))return false;
+    const tool='bytime_'+name;
+    const schemas=access.inputSchemas;
+    if(!object(schemas)||!Object.hasOwn(schemas,tool))return false;
+    const props=schemas[tool]?.properties;
+    const shape=name==='step'?props?.actual:name==='log_day'?props?.workouts?.items:
+      name==='correct'?(task?props?.task?.properties?.movements?.items:props?.workout):
+        name==='schedule'?props?.tasks?.items?.properties?.movements?.items:null;
+    if(!object(shape?.properties)||!Object.hasOwn(shape.properties,field))return false;
+    const spec=shape.properties[field];
+    if(!object(spec))return false;
+    return field==='failedReps'?spec.type==='integer'&&Number.isInteger(value)&&
+      Number.isInteger(spec.minimum)&&Number.isInteger(spec.maximum)&&spec.minimum>=1&&spec.maximum<=500&&
+      value>=spec.minimum&&value<=spec.maximum:
+      field==='side'&&spec.type==='string'&&Array.isArray(spec.enum)&&spec.enum.includes(value);
+  }
   async function connect() {
     const c=await call('connect');
     requireValid(c.diaryConnected===true,'authorization');
@@ -232,6 +251,7 @@ export function diarySession({getAccess,invoke}) {
     // Only this declaration guarantees resolve_analysis accepts a task ID.
     // Older servers support a distinct task-bound log_day operation.
     mealTaskResolution=c.desktopSync?.reviewMealTask==='explicit/1';
+    attemptDetails=c.desktopSync?.attemptDetails==='explicit/1';
     return c.today;
   }
   async function day(date,{confirmMealAbsence=false}={}) {
@@ -294,7 +314,7 @@ export function diarySession({getAccess,invoke}) {
     }
     return copy;
   }
-  return {allow,call,connect,day,access,generation,assertScope,
+  return {allow,call,connect,day,access,generation,assertScope,hasAttemptDetails,
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
 }

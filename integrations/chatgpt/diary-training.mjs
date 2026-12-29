@@ -2,6 +2,7 @@
 // Keep previews and one-use receipts in this signed-in session, never serialize them.
 import {diarySession, hasPendingMeal, hasPendingTraining, issueCode, result, sameReminderClock,
   validDate, writing} from './diary-client.mjs';
+import {strengthChecks} from './diary-strength.mjs';
 import exercises from '../../data/exercises.json' with {type:'json'};
 import foods from '../../data/foods.json' with {type:'json'};
 import dishes from '../../data/chinese_dishes_reference.json' with {type:'json'};
@@ -21,8 +22,8 @@ const slots = ['早餐','午餐','晚餐','加餐','其他'];
 const phases = ['正式','热身','活动度'];
 // The log tool has no expected-version field. Serialize local writes sharing
 // the same grant through the final read-back, even across adapter instances.
-const movement = ['name','sets','reps','kg','seconds','distanceM','perSide','phase','restSeconds','rpe','rpeMax','rir'];
-const record = [...movement,'failed','completedSets','pain'];
+const movement = ['name','sets','reps','kg','seconds','distanceM','perSide','side','phase','restSeconds','rpe','rpeMax','rir'];
+const record = [...movement,'failed','failedReps','completedSets','pain'];
 const remaining = ['name','kg','reps','seconds','distanceM','perSide','restSeconds'];
 const wholeFields=[['reps',1,500],['restSeconds',0,3600],['rir',0,10]];
 const decimalFields=[['kg',0,1200],['seconds',.01,86400],['distanceM',.01,200000],['rpe',1,10],['rpeMax',1,10]];
@@ -57,6 +58,8 @@ function require(ok,code='clarify') {
     throw error;
   }
 }
+const strength=strengthChecks({require,id,dateOK,integer,within,rounded,object,equal,exact,canonical:name=>canonicalName(name),
+  exerciseIds:new Map(exercises.map(([key,name])=>[name,key]))});
 // A model can supply data, not getters, hidden fields, sparse arrays, or
 // array properties which structuredClone would copy outside the visible list.
 function input(value,plans,depth=0,budget={left:4096}){
@@ -100,7 +103,19 @@ function validFields(row){
     wholeFields.every(([k,lo,hi])=>!(k in row)||integer(row[k],lo,hi))&&
     decimalFields.every(([k,lo,hi])=>!(k in row)||within(row[k],lo,hi)&&rounded(row[k])===row[k])&&
     ['failed','perSide','pain'].every(k=>!(k in row)||typeof row[k]==='boolean')&&
+    (!('side' in row)||['left','right'].includes(row.side)&&!row.perSide&&!!row.reps)&&
+    (!('failedReps' in row)||integer(row.failedReps,1,500)&&row.sets===1&&!!row.reps)&&
     (!row.rpeMax||row.rpeMax>=row.rpe)&&(!row.perSide||!!row.reps);
+}
+function verifyAttemptFields(s,op){
+  // Check the submitted fields again after reconnect and on retry. Have the
+  // same safeguards for replacements that explicitly clear a failed count.
+  const rows=op.args.actual?[op.args.actual]:op.args.workouts??(op.args.workout?[op.args.workout,op.old]:
+    op.args.task?.movements??op.args.tasks?.flatMap(t=>t.movements??[])??[]);
+  if(op.args.workout&&op.old.details)require(s.hasAttemptDetails('correct','failedReps',1),'unsupported');
+  for(const row of rows)for(const field of ['side','failedReps']){
+    if(row&&Object.hasOwn(row,field))require(s.hasAttemptDetails(op.tool,field,row[field],!!op.args.task),'unsupported');
+  }
 }
 export function checkMove(raw,plan=false){
   require(exact(raw,plan?movement:record)&&validFields(raw));
@@ -127,15 +142,37 @@ export function parseTraining(text){
   if(!input||/别记|不要|没做(?!成)|没练|明天|计划|原本|如果|假设|例如|准备|本来|打算|举例|想练|怎样|[?@{}\\]/.test(input))
     return result('handoff');
   const source=input.replace(/^(?:请)?(?:帮我)?(?:记录|记下|记一下|记)?(?:今天)?(?:实际)?[: ]*/,'');
-  const step=source.match(/^([\p{Script=Han}]{0,12}?)第([一二三四五六七八九十]|\d{1,3})组\s*(?:做了?\s*(\d{1,3})\s*(?:次|个)|失败|没做成)(?:\s*(?:RPE|强度)\s*(\d{1,2}(?:\.\d)?))?$/iu);
+  const count=v=>Number(v)||'一二三四五六七八九十'.indexOf(v)+1;
+  const step=source.match(/^([\p{Script=Han}]{0,20}?)第([一二三四五六七八九十]|\d{1,3})组\s*(.*?)$/u);
   try{
     if(step){
-      const setNumber=Number(step[2])||'一二三四五六七八九十'.indexOf(step[2])+1;
+      const setNumber=count(step[2]);
       require(integer(setNumber,1,100));
-      const actual={sets:1,...(step[1]?{name:exercise(step[1])}:{}),
-        ...(step[3]?{reps:+step[3]}:{failed:true,completedSets:0}),...(step[4]?{rpe:+step[4]}:{})};
-      require(!step[3]||integer(actual.reps,1,500));require(!step[4]||within(actual.rpe,1,10));
-      return freeze(result('preview',{input:{action:'step',setNumber,actual}}));
+      const side=step[1].match(/(左侧|右侧)$/u)?.[1],name=side?step[1].slice(0,-2):step[1];
+      const actual={sets:1,...(name?{name:exercise(name)}:{}),...(side?{side:side==='左侧'?'left':'right'}:{})};
+      const time=step[3].match(/,\s*剩(?:下|余)(?:最多|只有)?\s*(\d{1,3})\s*分钟$/u);
+      if(time)require(integer(+time[1],1,180));
+      let body=(time?step[3].slice(0,time.index):step[3]).trim();
+      const effort=body.match(/\s*(?:RPE|强度)\s*(\d{1,2}(?:\.\d)?)$/iu);
+      if(effort){
+        require(within(+effort[1],1,10));
+        actual.rpe=+effort[1];body=body.slice(0,effort.index);
+      }
+      const completed=body.match(/^(?:做了?|完成了?)\s*([一二三四五六七八九十]|\d{1,3})\s*(?:次|个)(?:,?\s*(?:失败|未完成)\s*([一二三四五六七八九十]|\d{1,3})\s*次)?$/u);
+      const last=body.match(/^最后一(?:次|下)(?:没起来|没推起|没完成|失败了?),?\s*前\s*([一二三四五六七八九十]|\d{1,3})\s*次(?:完成了?|成功)$/u);
+      const fail=body.match(/^(?:失败了?|没做成)(?:,\s*(?:之前|前)([一二三四五六七八九十]|\d{1,3})组不变)?$/u);
+      if(completed||last){
+        actual.reps=count((completed??last)[1]);
+        require(integer(actual.reps,1,500));
+        if(last||completed[2]){
+          actual.failedReps=last?1:count(completed[2]);
+          require(integer(actual.failedReps,1,500));
+        }
+      }else{
+        require(fail&&(!fail[1]||count(fail[1])===setNumber-1)&&!side);
+        Object.assign(actual,{failed:true,completedSets:0});
+      }
+      return freeze(result('preview',{input:{action:'step',setNumber,actual},...(time?{remainingMinutes:+time[1]}:{})}));
     }
     const chunks=source.split(/\r?\n|;/);
     require(chunks.length<=40);
@@ -152,12 +189,31 @@ export function parseTraining(text){
   }catch{return result('clarify')}
 }
 
+// The old numeric volumeKg is a subtotal, never proof of a zero load.
+// A summary-only older diary cannot establish whether any load was omitted.
+function volumeFields(summary,unknown){
+  const knownVolumeKg=summary?.volumeKg??0;
+  if(summary&&['unknownLoadSets','knownVolumeKg','totalVolumeKg'].some(k=>k in summary)){
+    require(integer(summary.unknownLoadSets,0,summary.workSets??summary.sets)&&
+      close(summary.knownVolumeKg,knownVolumeKg)&&
+      (summary.unknownLoadSets?summary.totalVolumeKg===null:close(summary.totalVolumeKg,knownVolumeKg))&&
+      (unknown==null||summary.unknownLoadSets===unknown),'conflict');
+    unknown=summary.unknownLoadSets;
+  }
+  return {knownVolumeKg,unknownLoadSets:unknown??null,totalVolumeKg:unknown===0?knownVolumeKg:null};
+}
+function publicPosition(w){
+  if(!w.stepKey)return {};
+  const m=/^([a-zA-Z0-9_-]{1,64})-([1-9]\d?)-([1-9]\d{0,2})$/.exec(w.stepKey);
+  require(m&&id(m[1])&&integer(+m[2],1,40)&&integer(+m[3],1,100),'conflict');
+  return {taskId:m[1],movementNumber:+m[2],setNumber:+m[3]};
+}
 export function verifyTotals(d){
   const rows=d.workouts??[];
   require(Array.isArray(rows),'conflict');
-  if(!rows.length&&!d.training)return;
+  if(!rows.length&&!d.training)return volumeFields(null,0);
   const sum={completedSets:0,workSets:0,volumeKg:0,durationMinutes:0,distanceM:0};
-  let rated=0,low=0,high=0;
+  let rated=0,low=0,high=0,unknown=0;
   const steps=new Set(),ids=new Set();
   for(const w of rows){
     require(validFields(w)&&typeof w.name==='string'&&id(w.id)&&!ids.has(w.id)&&
@@ -168,6 +224,7 @@ export function verifyTotals(d){
     }
     const n=w.completedSets;
     const work=!w.phase||w.phase==='正式';
+    if(work&&w.reps&&w.kg===undefined)unknown+=n;
     const value=work?rounded(n*(w.kg??0)*(w.reps??0)*(w.perSide?2:1)):0;
     require(close(w.volumeKg,value),'conflict');
     sum.completedSets+=n;sum.workSets+=work?n:0;sum.volumeKg+=value;
@@ -179,6 +236,7 @@ export function verifyTotals(d){
     require(d.training.ratedSets===rated&&d.training.meanRpe===(rated?rounded(low/rated):null)&&
       d.training.meanRpeUpper===(rated?rounded(high/rated):null),'conflict');
   }
+  return volumeFields(d.training,unknown);
 }
 function taskProgress(task,rows){
   const sets=new Set();
@@ -197,7 +255,7 @@ function validateTask(t){
   require(id(t?.id)&&['待办','完成','跳过'].includes(t.status)&&
     (t.start===undefined||clock(t.start))&&(t.end===undefined||clock(t.end)&&t.start<t.end),'conflict');
   if(t.movements!==undefined)require(t.type==='训练'&&Array.isArray(t.movements)&&integer(t.movements.length,1,40)&&
-    t.movements.every(m=>validFields(m)&&typeof m.name==='string'&&!('completedSets' in m)&&!m.failed),'conflict');
+    t.movements.every(m=>validFields(m)&&typeof m.name==='string'&&!('completedSets' in m)&&!m.failed&&!m.failedReps),'conflict');
 }
 async function readDay(s,date){
   const d=structuredClone(await s.day(date));
@@ -233,6 +291,64 @@ async function scheduleView(s,date){
   }
   return freeze(result('read',{date,version:d.version,tasks}));
 }
+
+// A training timer can resume in a new conversation from two scoped reads.
+// The task and its attempts must describe the same revision of the same day.
+// There is no timestamp for an individual set, so remaining rest is unknown.
+async function resumeTraining(s,q,today){
+  require(exact(q,['date','taskId','movementNumber','name']));
+  const date=q.date??today;
+  require(dateOK(date)&&date<=today&&(!('taskId' in q)||id(q.taskId))&&
+    (!('movementNumber' in q)||q.taskId&&integer(q.movementNumber,1,40)));
+  const name=q.name===undefined?null:exercise(q.name);
+  const day=await scheduleView(s,date);
+  let tasks=day.tasks.filter(t=>t.movements.length&&t.status!=='跳过'&&(!q.taskId||q.taskId===t.id)&&
+    (!name||t.movements.some(m=>m.name===name)));
+  if(q.taskId||name)require(tasks.length);
+  if(!tasks.length)return freeze(result('read',{date,version:day.version,taskId:null,nextSetNumber:null}));
+  const h=await trainingHistory(s,{end:date,days:1,details:true},today);
+  const actual=h.daily[0];
+  if(actual)require(actual.version===day.version,'conflict');
+  else require(equal(day,await scheduleView(s,date)),'conflict');
+  const rows=actual?.workouts??[];
+  if(tasks.some(t=>t.status==='待办'))tasks=tasks.filter(t=>t.status==='待办');
+  const options=[];
+  for(const t of tasks){
+    for(const m of t.movements){
+      if(q.movementNumber&&q.movementNumber!==m.movementNumber||name&&name!==m.name)continue;
+      options.push({taskId:t.id,movementNumber:m.movementNumber,name:m.name,phase:m.phase??'正式',
+        ...(m.side?{side:m.side}:{}),...(t.start?{start:t.start}:{})});
+    }
+  }
+  require(options.length);
+  if(tasks.length>1||name&&options.length>1)
+    return freeze(result('clarify',{date,version:day.version,choices:options}));
+  const task=tasks[0],linked=rows.filter(w=>w.taskId===task.id);
+  require(linked.every(w=>w.movementNumber<=task.movements.length),'conflict');
+  const progress=task.movements.map(m=>{
+    const records=linked.filter(w=>w.movementNumber===m.movementNumber);
+    const taken=new Set(records.map(w=>w.setNumber));
+    require(taken.size===records.length&&records.every(w=>w.setNumber<=m.sets&&
+      sameExercise(w,m)&&(!m.side||m.side===w.side)),'conflict');
+    let next=1;
+    while(taken.has(next))next++;
+    return {name:m.name,movementNumber:m.movementNumber,sets:m.sets,
+      completed:records.reduce((n,w)=>n+w.completedSets,0),failed:records.filter(w=>w.failed).length,
+      nextSetNumber:next<=m.sets?next:null};
+  });
+  const allDone=finished(progress);
+  require(task.status!=='完成'||allDone,'conflict');
+  const chosen=options.find(o=>progress[o.movementNumber-1].nextSetNumber!==null)??options.at(-1);
+  const movement=task.movements[chosen.movementNumber-1],current=progress[chosen.movementNumber-1];
+  const stray=rows.some(w=>!w.taskId&&sameExercise(w,movement));
+  if(stray||movement.name==='自定义动作')return freeze(result('clarify',{date,version:day.version,choices:options}));
+  const last=linked.filter(w=>w.movementNumber===chosen.movementNumber).sort((a,b)=>b.setNumber-a.setNumber)[0]??null;
+  const reviewRequired=progress.some(p=>p.failed>0||p.completed!==p.sets&&p.nextSetNumber===null);
+  return freeze(result('read',{date,version:day.version,taskId:task.id,movementNumber:chosen.movementNumber,
+    movement,nextSetNumber:current.nextSetNumber,progress,last,finished:allDone,reviewRequired,
+    restSeconds:last&&!last.failed&&current.nextSetNumber!==null?last.restSeconds??movement.restSeconds??null:null,
+    remainingRestSeconds:null,knownVolumeKg:h.knownVolumeKg,totalVolumeKg:h.totalVolumeKg,unknownLoadSets:h.unknownLoadSets}));
+}
 // Raw titles, notes, links, account fields and uploaded content never become a new tool input.
 const goalTerms=new Set([
   ...exercises.flatMap(e=>e[5]), ...'fat-loss 减脂 muscle-gain 增肌 maintenance 维持体重 recomposition 改善身体组成 max-strength 提升最大力量 relative-strength 提升相对力量 power 提升爆发力 strength-endurance 提升力量耐力 aerobic 提升有氧耐力 running 跑步耐力 speed 短跑加速与速度 agility 敏捷与变向 hybrid 混合体能赛 powerlifting 力量举三项 squat 深蹲专项 bench 卧推专项 deadlift 硬拉专项 pull-up 引体向上专项 overhead-press 推举专项 rowing 划船机专项 movement-specialty 指定动作专项 technique 改善运动技术 mobility 改善活动度 consistency 建立训练习惯'.split(' ')
@@ -243,8 +359,8 @@ const terms=(values,dict)=>Array.isArray(values)?[...new Set(values.filter(x=>di
 // context. Do not try to recognize all possible names, URLs or secrets.
 const vocabulary={
   missing:new Set('年龄 性别 身高 体重 腰围 体脂率 训练目标 目标 活动水平 活动量 运动量 训练频率 训练天数 饮食目标 热量目标 能量目标 热量 能量 蛋白质 碳水 碳水化合物 脂肪 膳食纤维 饮食记录 用餐记录 餐食份量'.split(' ')),
-  method:new Set('基础安排 全身 全身训练 上下肢 上下肢分化 推拉腿 推拉腿分化 二分化 三分化 四分化 五分化 六分化 自定义 自定义训练 线性周期 波动周期 力量训练 增肌训练 循环训练 耐力训练 专项训练 恢复训练 休息'.split(' ')),
-  readiness:new Set('资料不足 数据不足 待补充 恢复良好 恢复不足 注意恢复 适当减量 正常训练 正常 减量 休息 暂停训练'.split(' ')),
+  method:new Set('基础安排 全身 全身训练 上下肢 上下肢分化 推拉腿 推拉腿分化 二分化 三分化 四分化 五分化 六分化 自定义 自定义训练 线性周期 波动周期 力量训练 增肌训练 循环训练 耐力训练 专项训练 恢复训练 休息 多组力量 多组增肌 主观强度调节 循环抗阻 有氧间歇 区块周期'.split(' ')),
+  readiness:new Set('资料不足 数据不足 待补充 恢复良好 恢复不足 注意恢复 适当减量 正常训练 正常 减量 休息 暂停训练 常规 先核对疼痛'.split(' ')),
   reason:new Set(['参考已记组数','参考近期训练','参考近期表现','沿用原计划','保持原计划',
     '睡眠不足','近期睡眠不足','主观疲劳较高','近期训练强度较高','疲劳较高','缺少训练记录','缺少睡眠记录','缺少训练感受']),
   target:new Set('手动 手动设置 固定 固定目标 自动 自动估算 个人档案 当日目标 个人目标 用户设置 当日生效目标 本次临时目标 个人信息估算 个人信息待补 无历史目标'.split(' ')),
@@ -292,44 +408,60 @@ function profileView(p,date){
 
 async function trainingHistory(s,q,today){
   const {end=today,days=28,details=true}=q;
-  require(exact(q,['end','days','exercise','details'])&&dateOK(end)&&end<=today&&integer(days,1,366)&&
+  require(exact(q,['end','days','exercise','details','match'])&&dateOK(end)&&end<=today&&integer(days,1,366)&&
     dateOK(shift(end,1-days))&&typeof details==='boolean');
   const name=q.exercise===undefined?null:exercise(q.exercise);
-  const daily=[];
+  const daily=[],matches=[];
+  if('match' in q){
+    require(name);
+    strength.validateMatch(s,q.match);
+  }
   // Detailed history returns only the last 14 active days. Bound each window
   // by calendar days so sparse histories and empty dates cannot create a gap.
   for(let left=days;left>0;){
     const count=Math.min(left,details?14:62);
     const from=shift(end,1-left),to=shift(from,count-1);
-    const res=await s.call('history',{category:'训练',end:to,days:count,details,...(name?{exercise:name}:{})});
+    const res=await s.call('history',{category:'训练',end:to,days:count,details,...(name?{exercise:name}:{}),
+      ...(q.match?{match:q.match}:{})});
     require(res.from===from&&res.to===to&&res.truncated===false&&Array.isArray(res.daily)&&
       res.daily.length<=count&&res.daysWithRecords===res.daily.length,'conflict');
-    let sets=0,volume=0,sessions=0,active=0;
+    let sets=0,volume=0,sessions=0,active=0,unknown=0;
     for(const d of res.daily){
       require(exact(d,['date','version','training',...(!name?['reportedSessions']:[]),...(details?['workouts']:[])])&&
         dateOK(d.date)&&d.date>=from&&d.date<=to&&(!daily.length||daily.at(-1).date<d.date)&&
         version(d.version)&&d.version>0&&version(d.training?.completedSets)&&within(d.training.volumeKg,0,1e12)&&
         integer(d.training.workSets,0,d.training.completedSets)&&(!('reportedSessions' in d)||integer(d.reportedSessions,0,100))&&
         (d.training.workSets>0||d.training.volumeKg===0),'conflict');
+      let totals;
       if(details){
-        require(Array.isArray(d.workouts)&&d.workouts.every(r=>!name||r.name===name),'conflict');
-        verifyTotals(d);
-      }
+        require(Array.isArray(d.workouts)&&d.workouts.every(r=>(!name||r.name===name)&&
+          (!q.match||(r.phase??'正式')==='正式'&&!!q.match.perSide===!!r.perSide&&q.match.side===r.side&&
+            (!q.match.setRole||q.match.setRole===r.details?.setRole))),'conflict');
+        totals=verifyTotals(d);
+      }else totals=volumeFields(d.training,d.training.workSets===0?0:null);
+      unknown=unknown===null||totals.unknownLoadSets===null?null:unknown+totals.unknownLoadSets;
       sets+=d.training.completedSets;volume+=d.training.volumeKg;
       if(d.training.completedSets)sessions++;
       if(d.training.workSets||d.reportedSessions)active++;
       daily.push({date:d.date,version:d.version,completedSets:d.training.completedSets,
-        volumeKg:d.training.volumeKg,workSets:d.training.workSets,...pick(d,['reportedSessions']),
+        volumeKg:d.training.volumeKg,...totals,workSets:d.training.workSets,...pick(d,['reportedSessions']),
         ...(details?{workouts:d.workouts.map(w=>({
-          ...pick(w,['id',...record,'volumeKg']),name:names.has(canonicalName(w.name))?canonicalName(w.name):'自定义动作'}))}:{})});
+          ...pick(w,['id',...record,'volumeKg']),...publicPosition(w),
+          ...(['top','backoff'].includes(w.details?.setRole)?{setRole:w.details.setRole}:{}),
+          name:names.has(canonicalName(w.name))?canonicalName(w.name):'自定义动作'}))}:{})});
     }
     require(res.stats?.sets===sets&&close(res.stats?.volumeKg,rounded(volume))&&
       (!('sessions' in res.stats)||res.stats.sessions===sessions)&&
       (!('activityDays' in res.stats)||res.stats.activityDays===active),'conflict');
+    volumeFields(res.stats,unknown);
+    if(q.match)matches.push(strength.matchPart(res.match,name,q.match,from,to,daily));
     left-=count;
   }
+  const volumeKg=rounded(daily.reduce((n,d)=>n+d.volumeKg,0));
+  const unknown=daily.some(d=>d.unknownLoadSets===null)?null:daily.reduce((n,d)=>n+d.unknownLoadSets,0);
   return freeze(result('read',{from:shift(end,1-days),to:end,days,daily,exercise:name,
-    completedSets:daily.reduce((n,d)=>n+d.completedSets,0),volumeKg:rounded(daily.reduce((n,d)=>n+d.volumeKg,0))}));
+    ...(q.match?{match:strength.combine(matches,name,q.match,shift(end,1-days),end)}:{}),
+    completedSets:daily.reduce((n,d)=>n+d.completedSets,0),volumeKg,...volumeFields({volumeKg},unknown)}));
 }
 
 const focusAreas=new Set('全身 上肢 下肢 胸部 背部 肩部 腿部 臀腿 核心 手臂 大腿前侧 大腿后侧 臀部 小腿 肱二头肌 肱三头肌'.split(' '));
@@ -425,6 +557,8 @@ function trainingPlan(r,date){
   if(evidence.fatigue!==null)reasons.push('疲劳 '+evidence.fatigue+' 级');
   if(evidence.meanRpe!==null)reasons.push('近期平均主观强度 '+rounded(evidence.meanRpe)+' 级');
   const info={date,version:r.profile.version,asOf:r.asOf,goal:goalTerms.has(t.goal)?t.goal:null,
+    execution:strength.execution(t.execution,movements),
+    strengthEvidence:strength.evidence(t.strengthEvidence,movements,shift(r.asOf,-27),r.asOf),
     method:label(t.method,'method'),assignedTask:t.assignedTask??null,evidence,
     note:t.assignedTask?'已有训练安排。':evidence.pain?'已记录疼痛，暂停采纳。':
       !movements.length?'当前没有待采纳的动作。':null,
@@ -575,6 +709,7 @@ function prepareStep(d,q){
       if(q.movementNumber&&q.movementNumber!==i+1||m.sets<q.setNumber)return;
       if(name&&name!==canonicalName(m.name))return;
       if(q.actual.phase&&!samePhase(q.actual,m))return;
+      if(m.side&&q.actual.side!==m.side||m.perSide&&q.actual.side)return;
       matches.push({task,m,number:i+1});
     });
   }
@@ -599,7 +734,7 @@ function prepareLog(d,q){
   require(exact(q,['action','date','version','workouts','extra'])&&Array.isArray(q.workouts)
     &&integer(q.workouts.length,1,80));
   const workouts=q.workouts.map(w=>checkMove(w));
-  const overlaps=workouts.some(m=>d.workouts.some(w=>sameExercise(w,m)));
+  const overlaps=workouts.some(m=>d.workouts.some(w=>sameExercise(w,m)&&w.side===m.side));
   if(q.extra!==undefined)require(typeof q.extra==='boolean');
   if(q.extra){
     require(overlaps&&workouts.length===1&&workouts[0].sets===1);
@@ -650,6 +785,18 @@ function missedLastSet(d,q){
   op.preview={...op.preview,...context,remove:row.sets===1};
   return op;
 }
+function correctableDetails(w){
+  const details=w.details;
+  if(details===undefined)return true;
+  if(!exact(details,['measure','targets','setRole','fatigue'])||details.measure!=='reps'||!w.reps||
+    'setRole' in details&&!['top','backoff'].includes(details.setRole)||
+    'fatigue' in details&&!integer(details.fatigue,1,10))return false;
+  if(details.targets===undefined)return true;
+  const ranges={weight:[0,1200],reps:[1,500],effort:[1,10],rest:[0,3600]};
+  return exact(details.targets,Object.keys(ranges))&&Object.entries(details.targets).every(([k,v])=>
+    Array.isArray(v)&&integer(v.length,k==='effort'?1:2,2)&&v.every(n=>within(n,...ranges[k])&&
+      (!['reps','rest'].includes(k)||Number.isInteger(n)))&&v[0]<=v.at(-1));
+}
 function prepareFix(d,q){
   const {action,id:target}=q;
   require(id(target)&&integer(d.version,1,100000000)&&integer(q.version,1,100000000));
@@ -665,9 +812,15 @@ function prepareFix(d,q){
       preview:{original:{...original,name:names.has(old.name)?old.name:'自定义动作'}}};
     require(exact(q.patch,record)&&Object.keys(q.patch).length>0);
     // A full replacement must not lose private notes, video timing or imported ranges.
-    require(names.has(old.name)&&exact(old,[...record,'exerciseId','stepKey','volumeKg','id']),'unsupported');
-    const workout=checkMove({...original,...q.patch});
+    require(names.has(old.name)&&exact(old,[...record,'exerciseId','stepKey','volumeKg','id','details'])&&
+      correctableDetails(old),'unsupported');
+    const changed={...original,...q.patch};
+    if(q.patch.failedReps===0&&original.failedReps)delete changed.failedReps;
+    const workout=checkMove(changed);
     require(!old.stepKey||workout.sets===1&&sameExercise(old,workout));
+    if(old.details)require(sameExercise(old,workout)&&samePhase(old,workout)&&
+      ['side','perSide','sets','seconds','distanceM'].every(k=>old[k]===workout[k]),'unsupported');
+    if(task&&workout.side!==old.side)require(false,'unsupported');
     if(equal(workout,original))return {same:target};
     return {tool:'correct',args:{...base,action:'替换',workout},task,old,preview:{original,workout}};
   }
@@ -809,7 +962,7 @@ function verifyMealChange(before,after,op,slot){
   return now;
 }
 const unchanged=(before,after,exclude)=>equal(before.filter(x=>x.id!==exclude),after.filter(x=>x.id!==exclude));
-async function checkSyncIds(op,nextTask,ids,progress){
+async function checkSyncIds(op,nextTask,ids,progress,workouts){
   const {task,args}=op;
   const old=task.syncIds,updated=nextTask.syncIds;
   if(equal(old,updated))return;
@@ -822,7 +975,12 @@ async function checkSyncIds(op,nextTask,ids,progress){
   require(ids[0]===baseline[index]&&updated.every((key,i)=>i===index?
     key!==baseline[i]:key===baseline[i]),'conflict');
   if(progress[index].completed!==progress[index].sets){
-    require(task.start&&args.setNumber===progress[index].completed,'conflict');
+    const prefix=task.id+'-'+args.movementNumber+'-';
+    const ordered=workouts.filter(w=>w.stepKey?.startsWith(prefix));
+    // The consecutive identity belongs to this exact task and movement.
+    // A wall-clock time alone proves neither set order nor completion.
+    require(args.setNumber===progress[index].completed&&ordered.length===args.setNumber&&
+      ordered.every((w,i)=>w.stepKey===prefix+(i+1)&&!w.failed&&w.sets===1&&w.completedSets===1),'conflict');
     const data=new TextEncoder().encode(JSON.stringify(['remaining/1',args.date,baseline[index]]));
     const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',data));
     const next=Array.from(hash.slice(0,16),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -861,7 +1019,7 @@ async function checkReceipt(before,after,op,ack){
       const w=after.workouts.find(w=>w.id===args.id);
       require(unchanged(before.workouts,after.workouts,args.id)&&
         (args.action==='撤销'?!w:w&&equal(pick(w,record),args.workout)&&w.stepKey===op.old.stepKey&&
-          exact(w,[...record,'id','volumeKg','exerciseId','stepKey'])),'conflict');
+          equal(w.details,op.old.details)&&exact(w,[...record,'id','volumeKg','exerciseId','stepKey','details'])),'conflict');
     }else require(equal(before.workouts,after.workouts),'conflict');
   }
   if(tool!=='schedule')require(unchanged(before.tasks,after.tasks,taskId),'conflict');
@@ -883,7 +1041,7 @@ async function checkReceipt(before,after,op,ack){
       const {syncIds:oldIds,...oldTask}=op.task;
       const {syncIds:newIds,...nextTask}=t??{};
       require(equal({...oldTask,status:expected},nextTask),'conflict');
-      await checkSyncIds(op,t,ids,progress);
+      await checkSyncIds(op,t,ids,progress,after.workouts);
       if(ack&&tool==='step')require(ack.status===expected&&equal(ack.progress,progress),'conflict');
     }
   }
@@ -891,7 +1049,8 @@ async function checkReceipt(before,after,op,ack){
   const unknownLoadSets=after.workouts.reduce((total,w)=>total+((!w.phase||w.phase==='正式')&&w.reps&&
     w.kg===undefined?w.completedSets:0),0);
   return {date,version,ids,...(budget?{budget}:{}),progress:progress?.map(m=>({...m,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'})),
-    completedSets:after.training?.completedSets??0,volumeKg:after.training?.volumeKg??0,unknownLoadSets,notification:'unverified'};
+    completedSets:after.training?.completedSets??0,volumeKg:after.training?.volumeKg??0,
+    ...volumeFields(after.training,unknownLoadSets),notification:'unverified'};
 }
 
 function inverse(op,after,info){
@@ -951,6 +1110,11 @@ export function createTraining(host){
     require(dateOK(date)&&date<=shift(today,28));
     return scheduleView(s,date);
   });
+  const resume=(q={})=>safe(async()=>{
+    q=input(q);
+    const s=diarySession(host);
+    return resumeTraining(s,q,await s.connect());
+  });
   const preview=(kind,q)=>safe(async()=>{
     q=input(q);
     require(object(q)&&(!('date' in q)||dateOK(q.date)));
@@ -1003,6 +1167,7 @@ export function createTraining(host){
       data.action==='log'?prepareLog(d,data):data.action==='missed'?missedLastSet(d,data):prepareFix(d,data);
     if(op.read)return result('read',{date,version:d.version,...op.read});
     if(op.same)return result('same',{date,version:d.version,id:op.same});
+    verifyAttemptFields(s,op);
     if(op.args.task)require(!collision(d,op.args.task,op.task.id),'conflict');
     const writable=canWrite(s,op.tool);
     const reply=result('preview',{date,version:d.version,action:data.action,...op.preview,writable});
@@ -1031,6 +1196,7 @@ export function createTraining(host){
   }
   async function commit(s,state){
     const {op}=state;
+    verifyAttemptFields(s,op);
     s.allow(op.tool,true);
     let ack;
     try{ack=await s.call(op.tool,op.args,true)}
@@ -1097,7 +1263,7 @@ export function createTraining(host){
       writing.delete(s.access);
     }
   }
-  return Object.freeze({profile,history,schedule,nextPlan:(q={})=>preview('next_plan',q),dietPlan:(q={})=>preview('diet_plan',q),
+  return Object.freeze({profile,history,schedule,resume,nextPlan:(q={})=>preview('next_plan',q),dietPlan:(q={})=>preview('diet_plan',q),
     prepare,confirm:(draft,options)=>safe(()=>run(staged,draft,options)),
     retry:(receipt,options)=>safe(()=>run(receipts,receipt,options,true)),
     undo:(receipt,options)=>safe(()=>run(receipts,receipt,options))});
