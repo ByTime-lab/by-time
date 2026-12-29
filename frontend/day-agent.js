@@ -34,6 +34,14 @@
     const choices=[...list].map(([id,name])=>`<option value="${id}" ${id===first?'selected':''}>${esc(name)}</option>`).join('');
     return `<form class="da-edit">
       <div class="da-before"><span>${esc(t.main?.name||'今日计划')} · ${t.clock} 开练</span><span>${t.minutes} 分钟</span></div>
+      <details class="da-note" data-da-note>
+        <summary>用一句话填写</summary>
+        <div>
+          <textarea data-da-text aria-label="今天的变化" rows="2" maxlength="300" autocomplete="off"
+            placeholder="${active?'还剩十二分钟，保留卧推':'昨晚睡了六小时，今晚七点半练四十分钟，保留卧推'}"></textarea>
+          <div><small>仅在本机提取，原话不保存。</small>${btn('parse','填入条件')}</div>
+        </div>
+      </details>
       <div class="da-fields">${active?'':field('clock','改到','time',values.clock||t.clock,'required')}
         ${field('minutes',active?'还剩（分钟）':'可练（分钟）','number',values.minutes??(shorten?Math.min(30,Math.max(1,t.minutes-(t.elapsed??0))):t.minutes),'required min="1" max="360" inputmode="numeric"')}
         <label>保留<select name="keep">${choices}</select></label>
@@ -116,9 +124,56 @@
       root.innerHTML=editor(c,values,options.shorten);
       const f=root.querySelector('form'),fields=f.elements;
       fields.meeting.onchange=()=>root.querySelector('.da-meeting').hidden=!fields.meeting.checked;
+      const note=f.querySelector('[data-da-text]'),notice=f.querySelector('[data-da-question]');
+      const report=(message,focus)=>{
+        notice.textContent=message;
+        if(focus)requestAnimationFrame(()=>{if(fresh())focus.focus()});
+      };
+      const parse=f.querySelector('[data-da-parse]');
+      note.oninput=()=>{parse.disabled=!note.value.trim()};
+      note.oninput();
+      parse.onclick=()=>run(async()=>{
+        const text=note.value.trim();
+        if(!text)return;
+        const {fields:parts,unresolved}=await post('describe',{text});
+        if(!fresh()||!note.isConnected||text!==note.value.trim())return;
+        const assigned=[];
+        for(const [k,label] of Object.entries({clock:'开始时间',minutes:'时长',keep:'主项',sleep:'睡眠',commute:'通勤'})){
+          if(!(k in parts))continue;
+          const element=fields.namedItem(k);
+          if(!element||(k==='keep'&&![...element.options].some(o=>o.value===String(parts[k])))){
+            unresolved.push(label);continue;
+          }
+          element.value=String(parts[k]);
+          assigned.push(label);
+        }
+        if(parts.lockDinner&&fields.dinner){fields.dinner.value='lock';assigned.push('晚餐')}
+        if(parts.meeting){
+          fields.meeting.checked=true;
+          fields.meeting.onchange();
+          fields.meetingStart.value=parts.meeting.start||'';
+          fields.meetingEnd.value=parts.meeting.end||'';
+          assigned.push('会议');
+        }
+        if(assigned.length){
+          note.value='';
+          note.oninput();
+          note.closest('details').open=false;
+        }
+        const hint=unresolved.length?'请核对'+unresolved.join('、')+'，这些条件未改动。':
+          assigned.length?'已填入'+assigned.join('、')+'，请核对。':'请直接填写下方条件。';
+        const ask=fields.meeting.checked&&!fields.meetingEnd.value;
+        report(ask?'会议几点结束？'+(unresolved.length?' '+hint:''):hint,ask?fields.meetingEnd:null);
+      });
+      fields.meetingEnd.oninput=()=>{notice.textContent=''};
       f.onsubmit=e=>{
         e.preventDefault();
         if(waiting||!f.reportValidity())return;
+        if(note.value.trim()){
+          note.closest('details').open=true;
+          report('请先填入文字条件，或清空文字后按表单试排。',note);
+          return;
+        }
         const next={keep:+fields.keep.value,minutes:+fields.minutes.value};
         if(fields.clock)next.clock=fields.clock.value;
         else{
@@ -140,7 +195,7 @@
           if(!fresh())return;
           if(!answer.options.length){
             root.querySelector('[data-da-question]').textContent=answer.question?.text||answer.reason;
-            if(answer.question)fields.meetingEnd.focus();
+            if(answer.question)report(answer.question.text,fields.meetingEnd);
             return;
           }
           show(answer);

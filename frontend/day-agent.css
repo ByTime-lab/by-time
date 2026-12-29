@@ -1,4 +1,7 @@
 .da-dialog{width:min(612px,calc(100vw - 28px));font-variant-numeric:tabular-nums}
+.day-sandbox{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 1em;padding:7px 4%;background:var(--olive);color:var(--muted);font-size:12px}
+.day-sandbox b{color:var(--lime)}
+html[data-disposable] :is(.local-status,.fx-setting:has([data-fx="switch-mode"]),[data-ra-chat],[data-fx="tutorial"]){display:none}
 .da-dialog .fx-dialog-body,.da-dialog .fx-sheet,.da-dialog [data-day-adjust]{min-width:0}
 .da-dialog :where([data-day-adjust],.da-plan,.da-edit,.da-receipt){display:grid;gap:14px;overflow-wrap:anywhere}
 .da-dialog :where([hidden],[data-da-question]:empty){display:none}
@@ -6,6 +9,13 @@
 .da-dialog .da-before,.da-dialog li,.da-dialog .da-confirm{justify-content:space-between}
 .da-dialog .da-before,.da-dialog .da-change p{color:var(--muted);font-size:14px}
 .da-dialog .da-before>span+span{color:var(--lime)}
+.da-note{border:1px solid var(--softline);border-radius:11px;background:var(--inset);min-width:0}
+.da-note summary{padding:11px 13px;font-size:14px;font-weight:600;color:var(--lime);cursor:pointer}
+.da-note>div{display:grid;gap:8px;padding:0 12px 12px;min-width:0}
+.da-note textarea{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:15px;line-height:1.45;min-width:0;width:100%;padding:9px;resize:vertical}
+.da-note>div>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.da-note .fx-btn{min-height:38px}
+.da-note .fx-btn:disabled{opacity:.55}
 .da-dialog :is(.da-fields,.da-options,.da-meeting){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .da-dialog .da-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
 .da-dialog .da-meeting[hidden]{display:none}

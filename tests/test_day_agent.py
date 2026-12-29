@@ -47,6 +47,63 @@ class DayAgent(TestCase):
     def flash(self):
         return self.call()["context"]
 
+    def describe(self,text):
+        return self.call("describe",text=text)
+
+    def test_short_note_is_transient_and_missing_meeting_reply_is_one_question(self):
+        sentence="昨晚只睡了 5 个半小时，晚上要开会，今天 19:30 开始只能练 35 分钟，卧推保留，晚饭来得及吗？"
+        changes=self.db.total_changes
+        answer=self.describe(sentence)
+        self.assertEqual(answer["fields"],dict(sleep=5.5,meeting={},clock="19:30",minutes=35,keep=4))
+        self.assertEqual(answer["unresolved"],[])
+        self.assertNotIn("昨晚",str(answer))
+        self.assertNotIn("token",answer)
+        view=self.call(constraints=answer["fields"])
+        self.assertEqual(view["question"]["field"],"meeting.end")
+        reply=self.describe("会议到晚上七点一刻结束，晚饭别动")
+        self.assertEqual(reply["fields"],dict(meeting=dict(end="19:15"),lockDinner=True))
+        view=self.call(constraints={**answer["fields"],**reply["fields"]})
+        self.assertEqual(len(view["options"]),2)
+        self.assertEqual(self.db.total_changes,changes)
+
+    def test_description_other_orders_chinese_numbers_durations_and_hold_controls(self):
+        cases=[
+            ("今天晚上八点练半小时，保留平板卧推",dict(clock="20:00",minutes=30,keep=4)),
+            ("下午６：０５开练，练一个半小时，通勤单程十五分钟",dict(clock="18:05",minutes=90,commute=15)),
+            ("昨夜睡了六小时二十分钟，会议18:30到19:10，19:45开始练四十分钟",
+             dict(sleep=6.33,meeting=dict(start="18:30",end="19:10"),clock="19:45",minutes=40)),
+            ("昨晚只睡了五个半小时。今晚七点半开始，只有三十五分钟，晚餐时间固定",
+             dict(clock="19:30",minutes=35,sleep=5.5,lockDinner=True)),
+            ("还有12分钟，第二组做了4次，最后一下没起来",dict(minutes=12)),
+            ("晚饭来得及吗？睡眠别记，先算一下能练45分钟吗",dict(minutes=45)),
+        ]
+        for text,want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(self.describe(text)["fields"],want)
+
+    def test_describe_never_promotes_ambiguous_durations_dates_or_exercises(self):
+        for raw in ("昨晚可能睡了5到6小时","如果只睡了5小时","今晚打算睡7小时","昨晚没睡5小时",
+                    "明天晚上7点练40分钟","练40分钟或60分钟","训练30到45分钟",
+                    "先不要改到19:30","保留卧推和划船","下午25:00开练","开会35分钟",
+                    "开练19:00或20:30","通勤-5分钟","昨晚睡了26个小时","保留不存在动作"):
+            with self.subTest(raw=raw):
+                answer=self.describe(raw)
+                self.assertTrue(answer["unresolved"])
+                self.assertFalse(answer["fields"])
+        for invalid in ("","\t",False,3,{},["训练"],"晚"*301):
+            with self.subTest(invalid=type(invalid)):
+                with self.assertRaises(ValueError):
+                    self.describe(invalid)
+        with self.assertRaises(ValueError):
+            self.call("describe",text="练三十分钟",confirm=True)
+
+    def test_describe_repeated_ambiguous_main_or_time_does_not_pick_the_first(self):
+        self.add(40,2)
+        answer=self.describe("先保留卧推，今晚19:00开始，改成20:30开始，训练四十分钟")
+        self.assertEqual(answer["fields"],dict(minutes=40))
+        self.assertGreaterEqual(len(answer["unresolved"]),2)
+        self.assertEqual(self.describe("保留平板卧推")["fields"],dict(keep=4))
+
     def undo(self,result):
         return self.call("undo",undoToken=result["undoToken"],confirm=True)
 

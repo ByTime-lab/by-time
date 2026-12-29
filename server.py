@@ -633,12 +633,13 @@ class Handler(BaseHTTPRequestHandler):
                 if method=="POST" and route=="next-training/review":
                     db.execute("BEGIN")
                     self.json_out(200,next_training.review(db,uid,self.store,selected,data));return
-                if method=="POST" and route in ("day-agent/preview","day-agent/apply","day-agent/undo"):
+                if method=="POST" and route in ("day-agent/describe","day-agent/preview","day-agent/apply","day-agent/undo"):
                     from backend import day_agent
                     action=route.split("/")[1]
-                    db.execute("BEGIN" if action=="preview" else "BEGIN IMMEDIATE")
+                    readonly=action in ("preview","describe")
+                    db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
                     result=day_agent.dispatch(self.store,db,uid,action,data)
-                    if action!="preview":
+                    if not readonly:
                         db.commit()
                     self.json_out(200,result);return
                 if method=="POST" and route in ("week-agent/preview","week-agent/lock","week-agent/apply","week-agent/undo"):

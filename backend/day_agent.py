@@ -254,10 +254,13 @@ def dispatch(store,db,uid,action,data,*,now=None):
     now=now or datetime.now()
     if not isinstance(data,dict) or data.get("date")!=now.date().isoformat():
         raise ValueError("日期已变化，请重新载入今天的日程。")
-    fields={"preview":{"constraints"},"apply":{"confirm","constraints","choice","token","requestId",
+    fields={"describe":{"text"},"preview":{"constraints"},"apply":{"confirm","constraints","choice","token","requestId",
              "recordSleep","lockDinner"},"undo":{"undoToken","confirm"}}
     if action not in fields or set(data)-{"date"}-fields[action]:
         raise ValueError("请核对日程选项。")
+    if action=="describe":
+        from .day_note import describe
+        return describe(data.get("text"),store.records(db,uid,"workouts",data["date"],data["date"]))
     if action=="preview":
         return _preview(store,db,uid,now,day_choices.constraints(data.get("constraints",{})))
     if data.get("confirm") is not True or any(type(data.get(k,False)) is not bool for k in ("recordSleep","lockDinner")):
