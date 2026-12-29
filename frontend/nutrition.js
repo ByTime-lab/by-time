@@ -324,6 +324,7 @@
   function menuEditor(card,p,ctx,plan){
     const key=plan.date+'/'+plan.key, draft=p.menus.get(key);
     const slotRevision=plan.date===ctx.state.today&&ctx.state.agenda?.items.find(t=>t.key===plan.key)?.revision;
+    const dayRevision=plan.date===ctx.state.today&&ctx.state.energyDay?.revision;
     const original=JSON.stringify(plan.items.map(i=>[i.foodId,i.grams]));
     const fields=[...card.querySelectorAll('[data-grams]')],details=card.querySelector('details');
     const halves=[...card.querySelectorAll('[data-menu-half]')];
@@ -336,11 +337,33 @@
     const names=()=>plan.items.map((item,i)=>item.name+(estimated(i)?' 约 ':' ')+(fields[i].value||'—')+' 克').join('、');
     function remember(){
       if(fields.every((el,i)=>el.valueAsNumber===plan.items[i].grams))p.menus.delete(key);
-      else p.menus.set(key,{token:plan.token,slotRevision,original,open:details.open,
+      else p.menus.set(key,{token:plan.token,slotRevision,dayRevision,original,open:details.open,
         values:fields.map((el,i)=>({value:el.value,estimate:estimated(i)}))});
     }
     const current=()=>card.isConnected&&ctx.isCurrent()&&p.selected===plan.date;
     let request, timer, saving=false;
+    function onError(error){
+      request=null;
+      note.textContent=error.message||'实吃份量未核对，请再试一次。';
+      if(error.status!==409)return;
+      const reload=document.createElement('button');
+      reload.type='button';reload.className='nut-text';reload.dataset.menuReload='';
+      reload.textContent='重新核对';
+      reload.onclick=async()=>{
+        if(saving||!current())return;
+        saving=true;
+        reload.disabled=true;
+        p.focusPlan=plan.key;
+        try{await ctx.refresh()}
+        catch{if(current())ctx.toast?.('未读到新计划，请再试一次。')}
+        finally{
+          if(current())p.focusPlan=null;
+          saving=false;
+          reload.disabled=false;
+        }
+      };
+      note.append(' ',reload);
+    }
     function show(data){
       card.querySelector('[data-menu-allergens]').innerHTML=planAlert(data);
       note.replaceChildren();
@@ -364,8 +387,7 @@
         return data;
       }).catch(error=>{
         if(!current()||request!==pending)return;
-        request=null;
-        note.textContent=error.message||'实吃份量未核对，请再试一次。';
+        onError(error);
       });
       return pending.promise;
     }
@@ -385,13 +407,15 @@
       changed();
     }
     if(draft?.token===plan.token&&draft.original===original)restore(draft.open);
-    else if(draft&&slotRevision&&draft.slotRevision===slotRevision&&draft.original===original){
-      // A different meal was saved. Require a click and a fresh server calculation.
+    else if(draft&&draft.original===original&&(
+      (slotRevision&&draft.slotRevision===slotRevision)||(dayRevision&&draft.dayRevision===dayRevision))){
+      // Only another slot or the schedule changed. A menu replacement changes
+      // both versions, even if the food and grams appear identical.
       const button=document.createElement('button');
       button.type='button';button.className='nut-text';button.dataset.menuRestore='';
       button.textContent='恢复刚填的份量';
       button.onclick=()=>{restore(true);fields[0].focus()};
-      note.append('当日余量有变化。 ',button);
+      note.append(draft.dayRevision===dayRevision?'日程有变化。 ':'当日余量有变化。 ',button);
     }else if(draft){
       p.menus.delete(key);
       note.textContent='计划已变化，请重新核对。';
@@ -472,10 +496,7 @@
           else ctx.toast?.(message+'请在当天记录里修改。');
         }else ctx.toast?.(action==='link'?'已关联，无新增摄入。':'已跳过这餐计划。');
       }catch(err){
-        if(current()){
-          if(err.status===409)request=null;
-          note.textContent=err.message||'请刷新后重试。';
-        }
+        if(current())onError(err);
       }finally{saving=false;controls.forEach(el=>el.disabled=false)}
     };
   }

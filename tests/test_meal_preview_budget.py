@@ -560,14 +560,28 @@ class MealBalancePreview(unittest.TestCase):
             daily_tasks.update(self.db, 2, TODAY, dict(task="dinner", clock="21:10"))
         with self.assertRaises(meal_changes.StaleMeal):
             self.submit(packet, photo=True)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(meal_changes.StaleMeal):
             self.consume(dinner, moved)
+        with self.assertRaises(meal_changes.StaleMeal):
+            meal_plans.preview(self.store, self.db, 2, dinner)
         now = meal_photo_review.preview(self.store, self.db, 2, data)
         self.assertEqual(now["plan"]["start"], "21:10")
         self.assertEqual(self.budget(), before)
         self.consume(lunch, keep)
         self.assertEqual(self.budget()["reserved"]["kcal"], 700)
         self.assertEqual(self.budget()["mealCount"], 1)
+
+    def test_removed_or_replaced_plan_reports_a_conflict_before_testing_old_portions(self):
+        dinner = self.menu("dinner")
+        view = meal_plans.preview(self.store, self.db, 2, dinner)
+        for menu in (None, dict(status="planned", items=[dict(foodId=1, grams=120)])):
+            with self.db:
+                meal_plans.set_plan(self.db, 2, TODAY, "dinner", menu)
+            with self.assertRaises(meal_changes.StaleMeal):
+                self.consume(dinner, view)
+            with self.assertRaises(meal_changes.StaleMeal):
+                meal_plans.preview(self.store, self.db, 2, dinner)
+            self.assertEqual(self.budget()["mealCount"], 0)
 
     def test_move_previews_both_days_and_binds_previous_day_until_confirmation(self):
         self.plan("lunch", 1, 160)

@@ -69,6 +69,7 @@ def canonical_slot(name, fallback="其他"):
 
 _REQUEST = re.compile(r"[0-9a-f]{32,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _STALE = "这餐已有变化，请刷新后再核对。"
+_REFRESH = "日程或餐食已更新。"
 
 
 def validate(key, value):
@@ -442,6 +443,7 @@ def _preview_id(db,uid,selected,key,token,meal,extra):
 def preview(store,db,uid,data):
     """Only the plan seen by this user can release a reservation in this projection."""
     from . import meal_preview, next_meal
+    from .meal_changes import StaleMeal
     from .store import day
     if not isinstance(data,dict) or data.keys()-{"date","key","token","items","extra"}:
         raise ValueError("请只核对计划和实吃份量。")
@@ -452,7 +454,7 @@ def preview(store,db,uid,data):
                       WHERE user_id=? AND date=? AND slot=? AND meal_id IS NULL
                       AND json_extract(data,'$.status')='planned'""",(uid,selected,key)).fetchone()
     if not row or data.get("token")!=_token(db,uid,selected,key,row[1]):
-        raise ValueError(_STALE)
+        raise StaleMeal(_REFRESH)
     plan=json.loads(row[0])
     extra=data.get("extra",False)
     matches,_=_matching(store.records(db,uid,"meals",selected,selected),key,plan)
@@ -464,6 +466,7 @@ def preview(store,db,uid,data):
 
 
 def change(store,db,uid,data):
+    from .meal_changes import StaleMeal
     from .store import day
     from .diary_sync import digest
     if not isinstance(data,dict) or data.get("confirm") is not True:
@@ -531,10 +534,19 @@ def change(store,db,uid,data):
         return {"ok":True}
     token=data.get("token")
     allowed={"skip":{"items"},"eat":{"items","extra","previewId"},"link":{"mealId"}}
-    if (not plan or not isinstance(action,str) or action not in allowed or
+    if (not isinstance(action,str) or action not in allowed or
             data.keys()-base-{"token"}-allowed[action] or not isinstance(token,str)
             or not re.fullmatch(r"[a-f0-9]{64}",token)):
         raise ValueError(_STALE)
+    # A changed menu might have different items. Report the version conflict
+    # before comparing the old portions. Completed plans still need replay checks.
+    if not plan or plan["status"]=="skipped":
+        raise StaleMeal(_REFRESH)
+    if plan["status"]=="done":
+        if previous[2] is None or not previous[3]:
+            raise StaleMeal(_REFRESH)
+    elif token!=_token(db,uid,selected,key,previous[1]):
+        raise StaleMeal(_REFRESH)
     if "extra" in data and type(data["extra"]) is not bool:
         raise ValueError("请确认是否额外吃了一份。")
     if action=="link" and (type(data.get("mealId")) is not int or data["mealId"]<=0):
@@ -563,8 +575,8 @@ def change(store,db,uid,data):
             from . import meal_changes
             meal_changes.serving_receipt(db,uid,result)
         return result
-    if plan["status"]!="planned" or token!=_token(db,uid,selected,key,previous[1]):
-        raise ValueError(_STALE)
+    if plan["status"]!="planned":
+        raise StaleMeal(_REFRESH)
     if action=="skip":
         set_plan(db,uid,selected,key,{**plan,"status":"skipped"})
         return {"ok":True}
@@ -582,7 +594,6 @@ def change(store,db,uid,data):
     extra=data.get("extra",False)
     meal=_serving(selected,key,items,extra,matches)
     if "previewId" in data and data["previewId"]!=_preview_id(db,uid,selected,key,token,meal,extra):
-        from .meal_changes import StaleMeal
         raise StaleMeal("份量、目标或偏好有变化，请重新核对。")
     if "previewId" in data:
         from . import meal_changes, reminders

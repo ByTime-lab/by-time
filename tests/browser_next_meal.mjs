@@ -284,6 +284,19 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
     assert.equal(await read(planned+'details','open'),false);
   };
   await fresh();
+  // Another tab can remove a plan and save an apparently identical one while
+  // the editor is open. The conflict leaves input visible, never transfers it.
+  await click(planned+'summary');
+  const oldMenu=(await api('state')).plannedMeals.find(p=>p.date===today&&p.key==='lunch');
+  await api('meal-plans','POST',{date:today,key:'lunch',action:'skip',token:oldMenu.token,confirm:true});
+  await api('meal-plans','POST',{date:today,key:'lunch',action:'add',items:[{foodId:2000000037,grams:140}],confirm:true});
+  await fill(grams,91);
+  await wait(()=>shown(planned+'[data-menu-reload]'),'计划被替换后未提供重新核对');
+  assert.equal(await read(grams,'value'),'91');
+  assert.equal((await api('meals')).items.length,2);
+  await click(planned+'[data-menu-reload]');
+  await wait(async()=>await read(grams,'value')==='140','重新核对没有读取最新计划');
+  await fresh();
   await click(planned+'summary');
   await fill(grams,29);
   await js('location.hash="#home"');

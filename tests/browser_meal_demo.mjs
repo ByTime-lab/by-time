@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import {runBrowser} from './browser.mjs';
 
-await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
-  await send('Page.addScriptToEvaluateOnNewDocument',{source:'window.confirm=()=>true'});
+await runBrowser(async({js,send,url,wait,view,shot,language,fill,confirmOnce})=>{
   await view(390,844);
   await send('Page.navigate',{url});
   const read=(selector,key='innerText')=>js('document.querySelector('+JSON.stringify(selector)+')?.'+key);
@@ -95,6 +94,7 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
       return result;
     };
   })()`);
+  confirmOnce(/确认已吃过 .*米饭 约 100 克.*349 千卡.*午餐/);
   await press(card+' [data-menu-action=eat]');
   await wait(()=>js('window.mealRetry'),'未核对已提交但响应丢失的午餐',3200);
   const actual=async grams=>{
@@ -143,6 +143,7 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   await press(card+' summary');
   assert.equal(await read(rice,'value'),'200');
   await press(card+' [data-menu-half="0"]');
+  confirmOnce(/确认已吃过 .*米饭 约 100 克.*349 千卡.*午餐/);
   await press(card+' [data-menu-action=eat]');
   const id=await actual(100);
   await shown('[data-receipt=undo]');
@@ -223,6 +224,43 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   await snap('rescheduled-390');
   await press('dialog [data-close]');
   assert.equal(await actual(150),id);
+  // A second window changes the dinner time after the user edited the fish.
+  // Re-reading may offer the same draft again, never silently accept it.
+  await press(dinnerCard+'summary');
+  await fill(fish,128);
+  await wait(async()=>/434 千卡/.test(await read(dinnerCard+'[data-menu-preview]')),'晚餐试算未显示');
+  const retime=async clock=>{
+    const task=(await api('state')).agenda.items.find(t=>t.key==='dinner');
+    const data=JSON.stringify({task:'dinner',clock,revision:task.revision});
+    assert.ok(await js("fetch('/api/daily-task?mode=demo&date="+day+"',{method:'PUT',headers:{'Content-Type':'application/json'},body:"+JSON.stringify(data)+"}).then(r=>r.ok)"));
+  };
+  const reload=dinnerCard+'[data-menu-reload]';
+  await retime('20:55');
+  confirmOnce(/确认已吃过 .*清蒸鱼 128 克.*434 千卡.*晚餐/);
+  await press(dinnerCard+'[data-menu-action=eat]');
+  await shown(reload);
+  assert.equal(await read(fish,'value'),'128');
+  assert.equal(await actual(150),id);
+  await snap('clock-conflict-390');
+  await press(reload);
+  await shown(recover);
+  assert.match(await read(dinnerCard+'h3'),/20:55 晚餐/);
+  assert.equal(await read(fish,'value'),'160');
+  await press(recover);
+  await shown(fish);
+  assert.equal(await read(fish,'value'),'128');
+  await retime('21:10');
+  await fill(fish,132);
+  await shown(reload);
+  await press(reload);
+  await shown(recover);
+  assert.match(await read(dinnerCard+'h3'),/21:10 晚餐/);
+  await press(recover);
+  await shown(fish);
+  assert.equal(await read(fish,'value'),'132');
+  await press(dinnerCard+'[data-menu-reset]');
+  assert.equal(await read(fish,'value'),'160');
+  assert.equal(await actual(150),id);
   // Between a successful response and read-back, a different tab may correct
   // the same record. A receipt is not evidence that its original weight still holds.
   await js(`(()=>{
@@ -244,6 +282,7 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
       return result;
     };
   })()`);
+  confirmOnce(/确认已吃过 .*清蒸鱼 160 克.*474 千卡.*晚餐/);
   await press(dinnerCard+'[data-menu-action=eat]');
   await wait(async()=>/记录已有变化/.test(await read('#shell-toast')),'回执之后的改动没有读回');
   assert.equal(await js('window.otherMealChanged'),true);
