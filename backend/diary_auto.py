@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+-- Acknowledged remote withdrawal of unperformed sets after a failed attempt.
+-- Keep only the previous comparison digest, never a copy of an exercise.
+CREATE TABLE IF NOT EXISTS diary_training_remainder(
+ user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, version INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+ PRIMARY KEY(user_id,day)
+);
 -- Optional local browser transport. Never store a Site cookie, login URL or
 -- the browser's random tab key. Removing the grant also invalidates the tab.
 CREATE TABLE IF NOT EXISTS diary_browser(
@@ -252,6 +259,8 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
             abort_outbox(db,row[0])
         db.execute("DELETE FROM diary_work_splits WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
+        db.execute("DELETE FROM diary_training_remainder WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"training" not in target["scopes"]))
         # A remote conflict cannot keep the local schedule locked once
         # the user has explicitly removed that day from schedule sync.
         db.execute("DELETE FROM diary_training_holds WHERE user_id=? AND (day<? OR ?)",
@@ -391,9 +400,59 @@ def _continued_step(group, baseline):
     return None
 
 
+def _withdrawn_remainder(store, db, day, state):
+    """Recognise only a *remote* stop; a desktop deletion grants nothing."""
+    if state.get("partial") or any(x["kind"] == "work" for x in state["pushes"]):
+        return None
+    removed = [x for x in state["pulls"] if x["kind"] == "work"]
+    if not removed or any(x["value"] is not None for x in removed):
+        return None
+    rows, hidden = sync.local(store, db, UID, one(state["config"], day))
+    if any(d == day and k == "work" for d, k, _ in hidden):
+        return None
+    actual = {lid: row for (kind, lid), row in rows.get(day, {}).items() if kind == "work"}
+    pending = [actual.get(x["id"]) for x in removed]
+    if any(not x or x["completedSets"] or x.get("failed") for x in pending):
+        return None
+    def exercise(x):
+        return x["name"], x.get("phase", "正式"), x.get("side"), bool(x.get("perSide"))
+    failed = {exercise(x) for x in actual.values() if x.get("failed")}
+    if not any(exercise(x) in failed for x in pending):
+        return None
+    previous = list(db.execute(
+        "SELECT local_id,remote_id,fingerprint,server_hash FROM diary_base "
+        "WHERE user_id=? AND day=? AND kind='work'", (UID,day)))
+    if len(previous) != len(actual) or any(digest(actual.get(lid)) != fp for lid, _, fp, _ in previous):
+        return None
+    return digest(sorted((rid, signature) for _, rid, _, signature in previous))
+
+
+def _restored_remainder(db, plan):
+    """Only the exact, previously withdrawn ledger can reappear automatically."""
+    proof = db.execute("SELECT version,fingerprint FROM diary_training_remainder WHERE user_id=? AND day=?",
+                       (UID,plan["date"])).fetchone()
+    if not proof or plan["version"] <= proof[0]:
+        return False
+    signatures = []
+    for p in plan["pairs"]:
+        if p["kind"] != "work":
+            continue
+        cloud = p["cloud"]
+        if not cloud or "group" in p:
+            return False
+        if p["action"] == "same":
+            if not p["local"]:
+                return False
+        elif p["action"] != "pull" or p["local"] or cloud["completedSets"] or cloud.get("failed"):
+            return False
+        signatures.append((p["remoteId"],digest(cloud)))
+    return digest(sorted(signatures)) == proof[1]
+
+
 def grouped_steps(db, plan, choices):
     """Resolve an actual and its complete offline continuation as a unit."""
     issues = []
+    restored = None
     for group, baseline in _step_chains(db, plan):
         if all(p["action"] == "pull" for p in group):
             continue
@@ -408,6 +467,11 @@ def grouped_steps(db, plan, choices):
             continue
         if all(p["action"] == "push" for p in group):
             continue
+        if group[-1]["action"] == "pull" and all(p["action"] == "same" for p in group[:-1]):
+            if restored is None:
+                restored = _restored_remainder(db, plan)
+            if restored:
+                continue
         settled = [a["id"] for a,b in zip(group,group[1:]) if a["cloud"] and b["cloud"] and
                    a["cloud"]["completedSets"] == 1 and
                    b["remoteId"] == digest(["remaining/1",plan["date"],a["remoteId"]])[:32]]
@@ -735,6 +799,7 @@ class Cycle:
             require(state.get("auto")==self.cfg["device"])
             clock_changed = ("trainingTimeHeld" in state and state["trainingTimeHeld"] !=
                              daily_tasks.training_time_held(db,UID,day))
+            stopped = _withdrawn_remainder(self.store,db,day,state)
             status = sync.acknowledge(self.store, db, UID, result)
             if status["stale"]:
                 if receipt["status"]=="ok" and state["pushes"] and receipt["version"]==state["version"]+1:
@@ -742,6 +807,11 @@ class Cycle:
                 abort_outbox(db,day)
                 self.again=True
                 return
+            if any(x["kind"]=="work" for x in state["pulls"]+state["pushes"]):
+                db.execute("DELETE FROM diary_training_remainder WHERE user_id=? AND day=?", (UID,day))
+            if stopped:
+                db.execute("INSERT INTO diary_training_remainder VALUES(?,?,?,?)",
+                           (UID,day,receipt["version"],stopped))
             if sync.needs_workout_readback(state):
                 state["partial"]=True
                 self.again=True
