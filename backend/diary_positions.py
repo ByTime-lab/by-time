@@ -215,11 +215,19 @@ def annotate(db, uid, rows):
                 row.update(historySession=group[1],historyMovement=movement,historySet=position,
                            historyOrder=order,historyPending=True)
             members.append((row,movement,position))
-        anchors, maximum = {}, {}
+        anchors, maximum, finished = {}, {}, Counter()
         for row, movement, position in members:
             anchors[movement] = min(anchors.get(movement, row["id"]), row["id"])
-            maximum[movement] = max(maximum.get(movement, 0), position)
+            if row.get("completedSets") or row.get("failed"):
+                maximum[movement] = max(maximum.get(movement, 0), position)
+                if not row.get("failed"):
+                    finished[movement] += 1
         anchor = min(anchors.values())
         for row, movement, position in members:
             row.update(flowAnchor=anchor, flowMove=movement, flowStart=anchors[movement],
-                       flowPosition=position, flowSize=totals.get((group, movement), maximum[movement]))
+                       flowPosition=position, flowSize=totals.get((group, movement), maximum.get(movement,position)))
+            # The ceiling may move down only as far as the last performed
+            # slot. A missing set before it cannot be removed by trimming.
+            holes=maximum.get(movement,0)-finished[movement]
+            if holes>0 and not row.get("completedSets") and not row.get("failed"):
+                row["minimumOpenSets"]=holes

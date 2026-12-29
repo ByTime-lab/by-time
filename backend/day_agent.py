@@ -126,7 +126,7 @@ def _change_plan(store,db,uid,day,option,snap):
         entry=current[cut["id"]]
         ident=entry["id"]
         n=entry["sets"]-cut["sets"]
-        if n<entry["completedSets"] or not _can_reduce(db,uid,entry):
+        if n<entry["completedSets"]+entry.get("minimumOpenSets",0) or not _can_reduce(db,uid,entry):
             raise workout_sets.StaleWorkout("这组已有分析、实绩或待同步的余组，请先在训练中核对。")
         if n:
             snap["reduced"].append([ident,entry["sets"]])

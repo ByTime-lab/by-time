@@ -10,7 +10,7 @@ from .diary_sync import digest
 
 ROW_KEYS=("id","name","exerciseId","sets","reps","weight","weightUnknown","completedSets","done",
           "failed","failedReps","side","perSide","setGroup","setIndex","flowStart","flowPosition","flowSize","phase","setRole","measure",
-          "rest","planRestSeconds","flowAnchor","flowMove","historyOrder","minutes","durationSeconds","distanceMeters","effort","reserve","fatigue","equipment")
+          "rest","planRestSeconds","flowAnchor","flowMove","minimumOpenSets","historyOrder","minutes","durationSeconds","distanceMeters","effort","reserve","fatigue","equipment")
 
 
 def project(row):

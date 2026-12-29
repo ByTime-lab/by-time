@@ -111,6 +111,41 @@ class PlannedPositions(TestCase):
         self.assertEqual([s["setIndex"] for b in result["blocks"] for s in b["sources"]],[1,2,3])
         self.assertEqual(result["volume"],1275)
 
+    def test_trim_does_not_release_a_gap_below_a_completed_set(self):
+        self.gap()
+        rows=self.load()
+        pending=next(w for w in rows if w["weight"]==70)
+        shoulder=next(w for w in rows if w["weight"]==15)
+        self.assertEqual(pending.get("minimumOpenSets"),1)
+        short=day_fit.fit(rows,6,keep=shoulder["exerciseId"])
+        if short["feasible"]:
+            self.assertTrue(any(x["id"]==pending["id"] and x["sets"]>=1 for x in short["kept"]))
+        else:
+            self.assertIn("组号",short["reason"])
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"组号"):
+            with self.db:
+                self.store.single_workout(self.db,2,"DELETE",pending["id"],{},versioned=True)
+        self.assertEqual(rows,self.store.records(self.db,2,"workouts"))
+        # Dropping only the last, unstarted fourth set is still legal.
+        with self.db:
+            self.store.single_workout(self.db,2,"PUT",pending["id"],{"sets":1},versioned=True)
+        self.assertEqual(next(w for w in self.store.records(self.db,2,"workouts") if w["id"]==pending["id"])["sets"],1)
+
+    def test_two_holes_need_two_remaining_positions_and_cannot_be_regrouped(self):
+        self.peer.add("set-third","平板卧推",slot=3,kg=95)
+        self.peer.add("remaining","平板卧推",3,kg=70,pending=(1,4))
+        rows=self.load()
+        pending=next(w for w in rows if w["weight"]==70)
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"组号"):
+            with self.db:
+                self.store.single_workout(self.db,2,"PUT",pending["id"],{"sets":1},versioned=True)
+        snap=workout_sets.preview(self.store,self.db,2,TODAY,pending["exerciseId"],"plan",pending["id"])
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"逐组"):
+            with self.db:
+                workout_sets.save(self.store,self.db,2,dict(date=TODAY,kind="plan",exerciseId=pending["exerciseId"],
+                    revision=snap["revision"],editId=pending["id"],rows=snap["rows"]))
+        self.assertEqual(rows,self.store.records(self.db,2,"workouts"))
+
     def test_substitute_preserves_original_movement_order_without_changing_history(self):
         self.peer.add("set-first","平板卧推",slot=1,kg=95)
         self.peer.add("second-exercise","哑铃肩推",3,kg=15,movement=2,pending=(1,3))

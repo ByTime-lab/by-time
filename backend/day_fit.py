@@ -192,6 +192,14 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
     if main is None:
         return rejected("找不到可保留的未完成主项，请核对动作。")
     required=[r.count if r.warmup and i<main else int(i==main) for i,r in enumerate(rows)]
+    protected=False
+    for i,r in enumerate(rows):
+        floor=r.entry.get("minimumOpenSets",0)
+        if floor:
+            if type(floor) is not int or not 1<=floor<=r.count:
+                return rejected("剩余组号已变化，请核对原记录。")
+            required[i]=max(required[i],floor)
+            protected=True
     for item,n in zip(rows,required):
         if n and not allowed(item):
             return rejected("主项或热身所需器械不可用，请改选动作或更换场地。")
@@ -207,6 +215,8 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
     shortest=cost(required)
     minimum=ceil(shortest/60)+commute
     if shortest>available:
+        if protected:
+            return rejected(f"保留已练组号和主项至少需要 {minimum} 分钟。请核对缺组或延长时间。",minimum)
         return rejected(f"保留主项和热身至少需要 {minimum} 分钟，还差 {minimum-minutes} 分钟。",minimum)
 
     selection=required[:]
@@ -257,6 +267,8 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
     prior,ambiguous=basis(selection)
     seconds,segments=_schedule(rows,selection,prior,rest_remaining,details=True)
     assumptions=[]
+    if protected:
+        assumptions.append("已练组保留原组号，只能减去后面还没做的组。")
     if not prior:
         assumptions.append("预留 5 分钟做准备和活动，已列热身组另计。")
     if any(r.guessed and n for r,n in zip(rows,selection)):

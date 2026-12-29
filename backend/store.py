@@ -720,6 +720,12 @@ class Store:
             if workout_sets.pending_step(db, uid, rec) and (
                     method=="DELETE" or {"date","sets","completedSets","done","failed","exerciseId"} & data.keys()):
                 raise workout_sets.StaleWorkout("有关联余组尚未同步，请先同步或从最后一组开始撤销。")
+            if uid==2 and (method=="DELETE" or "sets" in data) and not old.get("completedSets"):
+                open_count=0 if method=="DELETE" else number(data["sets"],"组数",1,100,True)
+                if open_count<old["sets"]:
+                    items=self.records(db,uid,"workouts",old["date"],old["date"])
+                    if any(w["id"]==rec and w.get("minimumOpenSets",0)>open_count for w in items):
+                        raise workout_sets.StaleWorkout("中间有缺组，请先核对原组号，保留后面已练的组。")
             progress=not (data.keys()-{"done","completedSets"})
             if not versioned and (not progress or grouped or linked or old.get("videoTiming")
                     or db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND local_id=?",

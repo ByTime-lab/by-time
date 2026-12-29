@@ -353,6 +353,8 @@ def save(store, db, uid, data):
         raise StaleWorkout("训练记录已经更新，请重新打开后再保存。")
     if any(pending_step(db, uid, w["id"]) for w in editable):
         raise StaleWorkout("有关联余组尚未同步，请先完成同步或逐组撤销。")
+    if any(w.get("minimumOpenSets") for w in editable):
+        raise StaleWorkout("中间有缺组，请在专注训练中逐组核对，保留后面已练的组号。")
     # Removing the original sets and adding new ones is also a move. It
     # produces no UPDATE on the old rows, so check the whole source group.
     if any(not can_move_workout(db, uid, w["date"], selected, w["id"]) for w in editable):
