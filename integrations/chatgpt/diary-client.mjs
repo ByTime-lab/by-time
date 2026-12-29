@@ -399,7 +399,8 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     }
     return copy;
   }
-  return {allow,call,connect,day,access,generation,assertScope,hasAttemptDetails,hasFailedSetAction,hasDayAdjustment,
+  return {allow,call,connect,day,access,generation,get connectedDay(){return connectedDay},
+    assertScope,hasAttemptDetails,hasFailedSetAction,hasDayAdjustment,
     hasLogVersion,hasMealRelease,hasOccurrence:()=>declared('log_day','occurrence'),
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
@@ -610,6 +611,13 @@ export function createDiary(host,{projectDay}={}) {
     receipts.set(receipt,state);
     return receipt;
   };
+  // The date of a deliberately backdated meal is not the day when the
+  // user confirmed it. Only the latter determines when its handle expires.
+  function expired(receipt,state){
+    receipts.delete(receipt);
+    return result('conflict',{date:state.date??state.before.date,
+      notice:'已跨日，请按原日期重新读取并核对记录，再确认本次操作。'});
+  }
   async function finish(s,state,ack,error) {
     const {before,edit}=state;
     const {date,version}=before;
@@ -646,7 +654,7 @@ export function createDiary(host,{projectDay}={}) {
     if(ack?.duplicate===false&&['add','change'].includes(edit.op)){
       // Keep only the affected meal with this in-memory receipt. Never send
       // its description, time or extra metadata back as part of an undo.
-      return bind(status,info,{access:s.access,generation:s.generation,date,version:after.version,id,edit,
+      return bind(status,info,{access:s.access,generation:s.generation,today:state.today,date,version:after.version,id,edit,
         savedMeal:after.meals.find(m=>m.id===id)});
     }
     return result(status,info);
@@ -699,7 +707,7 @@ export function createDiary(host,{projectDay}={}) {
       const last=await s.day(d.date,{confirmMealAbsence:edit.op==='add'});
       if(!sameSnapshot(last,d))return result('conflict');
     }
-    return commit(s,{access:s.access,generation:s.generation,before:d,edit,request});
+    return commit(s,{access:s.access,generation:s.generation,today:s.connectedDay,before:d,edit,request});
   }
   // A structured serving carries only catalogue numbers, weights and reviewed
   // preparation labels. Free text from the original meal is never forwarded.
@@ -813,7 +821,7 @@ export function createDiary(host,{projectDay}={}) {
     const state=receipts.get(receipt);
     if(!state||receipt.status!=='saved'||!state.id)return result('clarify');
     requireValid(s.access===state.access&&s.generation===state.generation,'authorization');
-    await s.connect();
+    if(await s.connect()!==state.today)return expired(receipt,state);
     const d=await s.day(state.date);
     const m=d.meals.find(x=>x.id===state.id);
     if (receipts.get(receipt)!==state||d.version!==state.version||!equal(m,state.savedMeal))return result('conflict');
@@ -827,7 +835,7 @@ export function createDiary(host,{projectDay}={}) {
     const state=receipts.get(receipt);
     if(!state||receipt.status!=='pending')return result('clarify');
     requireValid(s.access===state.access&&s.generation===state.generation,'authorization');
-    await s.connect();
+    if(await s.connect()!==state.today)return expired(receipt,state);
     const d=await s.day(state.before.date,{confirmMealAbsence:state.edit.op==='add'});
     if(receipts.get(receipt)!==state)return result('clarify');
     s.allow(state.request[0],true);

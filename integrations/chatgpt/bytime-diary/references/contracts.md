@@ -46,6 +46,23 @@
 
 保存分析后正式摄入保持原样。用户同意“只保存这张分析”时用 `bytime_resolve_analysis({"date":"2025-04-23","id":"sample-dish","version":5,"action":"仅留分析"})`。确认记入前如有改量，先向用户核对修订草稿，现有工具不支持修订时不要确认旧值。视频分析只保存标注，组数依据本人实述和已有实绩。
 
+## 单餐授权契约
+
+以下是能力名称和字段说明。按当前 `bytime_connect` 的 `desktopSync`、宿主工具参数定义及本机实际响应判断支持范围。旧连接可继续用已有功能。任一必要声明缺失时只读核对，不向旧工具补传新版参数。
+
+| 操作 | 所需声明和核对 |
+| --- | --- |
+| 将分析与已采纳计划一起记入 | `reviewMealTask = explicit/1`，且 `bytime_resolve_analysis` 接受 `taskId`。仅待确认分析可选“确认记入”。同日同餐别有多个待办时先让用户选。旧连接见[餐图流程](meal-review.md) |
+| 首次允许电脑接收 | `reviewMealRelease = per-meal-device`，宿主提供 `bytime_resolve_analysis` 的参数定义，含“同步已记餐食”、布尔参数 `syncMeal` 和字符串参数 `recipientVersion` |
+| 允许接收更正后的分量 | 还需 `revisedPhotoMeal = reviewed/1` 和支持 `verifiedPortions` 对象的工具定义。仅原餐的食材编号、名称、顺序、餐别、整锅出锅重及已有计划关联不变时可用 |
+| 电脑接收更正 | 电脑已授权餐食和分析，同步服务同时支持分析、按设备单餐授权、关联原任务和分量更正。仅在本次下载明确协商并得到 `reviewed/1` 回应后，才处理 `releasedMeals` 中标为 `revision = confirmed` 的那一餐 |
+
+1. 同一账号下读同日 `bytime_analyses` 和 `bytime_history` 完整明细。核对版本相同，照片分析已记入，`recordIds` 只有一个原餐编号，无其他分析引用该餐，同餐别没有第二份实绩。若有 `taskId`，必须对应唯一已完成的原用餐计划。原分析份量与正式日记不同时，按日记实吃调用 `bytime_estimate_meal`，核对能量和三大营养素。
+2. `mealRecipients.eligible` 为本次可接收台数，`approved` 为当前已授权台数。只有全部获准且 `released` 和原餐的 `reviewSync` 都为真才可说明已授权。可接收台数为零、仅部分电脑获准或结果矛盾时不签发。电脑替换后旧餐可能仍保留 `reviewSync`。有可接收的电脑且本次获准台数为零时，向用户重新确认。
+3. 单独确认后仅调用 `bytime_resolve_analysis` 的“同步已记餐食”。携带原 `date`、分析 `id`、最新日记 `version`、`syncMeal=true` 和当前 `mealRecipients.revision` 对应的 `recipientVersion`。分量已变时另传 `verifiedPortions`，字段仅含原餐 `id`、按原食材顺序排列的完整 `grams` 数组和整锅分餐时的 `portionGrams`。不附原图、备注、登录信息、设备清单或其他字段。
+4. 回读当天，核对版本只增一、回执编号是原餐编号、实吃与营养和其余日记保持不变、当前授权台数与本次确认一致且接收人修订值已更新。丢回执不能仅凭台数宣布成功。经用户要求重查时沿用原请求和原接收人修订值，先读取现状。已写入但响应丢失时，须核对同一请求的重复回执。不可用新授权重放旧决定。
+5. `authorizedForSync` 表示已核对私有日记的单餐许可。`desktop: 'unverified'` 表示没有电脑落库凭据。切换账号、跨午夜、改期或撤权后，丢弃旧预览并重读需要处理的原日期。内部编号、版本和接收人修订值留在宿主中。
+
 ## 只读与失败
 
 “假如我明天加一组会怎样”“原本想练腿”“这个例子帮我看看”均不写入。授权不足、工具缺失或被撤权时停止，告诉用户缺少哪一步。若写入后网络中断，先回查，不能确认时说“写入结果待核对”，不自动换编号重发。

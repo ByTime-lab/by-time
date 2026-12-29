@@ -849,6 +849,55 @@ test('指定单餐的试算绑定查看时账号、日期和版本，失败或�
   assert.equal(g.writes().length,1);
 });
 
+test('跨日后不能凭上次回执撤销或重试，按原日期重读才可更正那一餐',async()=>{
+  for(const date of [today,prior])for(const action of ['retry','undo']){
+    const f=fixture(),q=eatenBreakfast(f,date),diary=createDiary(f.host);
+    const p=await diary.correctPortion(q);
+    assert.equal(p.status,'preview');
+    if(action==='retry')f.before=name=>{if(name==='update_meals')throw Error('合成断线')};
+    const receipt=await diary.correctPortion(p,yes);
+    assert.equal(receipt.status,action==='retry'?'pending':'saved');
+    f.before=null;f.today=future;
+    const original=structuredClone(f.day(date)),count=f.calls.length;
+    const stop=await diary[action](receipt);
+    assert.equal(stop.status,'conflict');
+    assert.equal(stop.date,date);
+    assert.match(stop.notice,/原日期/);
+    assert.deepEqual(f.calls.slice(count).map(c=>c.name),['connect']);
+    assert.equal(f.writes().length,1);
+    assert.deepEqual(f.day(date),original);
+    f.today=today;
+    assert.equal((await diary[action](receipt)).status,'clarify');
+    f.today=future;
+    const fresh=await diary.correctPortion({...q,date,grams:135,version:original.version});
+    assert.equal(fresh.status,'preview');
+    assert.equal((await diary.correctPortion(fresh,yes)).status,'saved');
+    assert.equal(f.day(date).meals[0].items[0].grams,135);
+    assert.equal(f.day(future).meals.length,0);
+    assert.equal(f.writes().length,2);
+    assert.doesNotMatch(JSON.stringify([fresh,stop,f.writes()]),/合成私有|reviewSync|07:20/);
+  }
+});
+
+test('餐图关联的已更正餐食跨日也要求重读，明确指定旧日期的新更正在同一天可撤销',async()=>{
+  const f=fixture(),q=eatenBreakfast(f,prior);
+  const {item}=await f.save({...photo,dish:{slot:'早餐',items:[egg]}},prior);
+  const p=await f.agent.correctPortion(item,{mealNumber:1,foodId:1,grams:q.grams,confirm:false});
+  const r=await f.agent.correctPortion(p,yes);
+  assert.equal(r.status,'saved');
+  f.today=future;
+  const out=await f.agent.undoCorrection(r,yes);
+  assert.equal(out.status,'conflict');
+  assert.equal(f.day(prior).meals[0].items[0].grams,q.grams);
+  assert.equal(f.writes().length,2);
+  const fresh=await f.agent.correctPortion((await f.list({end:prior}))[0],{
+    mealNumber:1,foodId:1,grams:155,confirm:false});
+  const change=await f.agent.correctPortion(fresh,yes);
+  assert.equal(change.status,'saved');
+  assert.equal((await f.agent.undoCorrection(change,yes)).status,'saved');
+  assert.equal(f.day(prior).meals[0].items[0].grams,q.grams);
+});
+
 test('整锅保留原料重，仅按净重和出锅重分餐，整餐营养估值视为实吃合计',async()=>{
   const f=fixture(),a={...photo,netGrams:122,basis:['生重','按出锅重分餐'],dish:{...photo.dish,cookedGrams:244}};
   const draft=await f.stage(a);
