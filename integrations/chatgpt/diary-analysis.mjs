@@ -1,6 +1,6 @@
 // Host adapter for *structured* observations. Pass only facts the user
 // allowed in this private diary. No file, prompt, caption or arbitrary notes.
-import {diarySession, issueCode, result, validDate, writing, hasPendingMeal, hasPendingTraining} from './diary-client.mjs';
+import {createDiary, diarySession, issueCode, result, validDate, writing, hasPendingMeal, hasPendingTraining} from './diary-client.mjs';
 import {checkMove, trainingIssue, foodName, verifyTotals} from './diary-training.mjs';
 import foods from '../../data/foods.json' with {type:'json'};
 import exercises from '../../data/exercises.json' with {type:'json'};
@@ -19,7 +19,10 @@ const facts=['准备就绪','开始下放','到达最低点','可见停顿','开
   '轨迹向前偏移','轨迹向后偏移','左右高度不同','拍摄不完整','起点不清','结束点不清','用户手动标记'];
 const cues=['核对下放节奏','核对下次停顿','核对推起轨迹','核对左右高度','核对起身节奏','调整拍摄角度','保留完整动作'];
 const bases=['称重','用户称重','实际称重','用户提供','营养标签','包装标签','用户确认估值','价格换算',
-  '食堂价格换算','熟重','生重','按出锅重分餐','目测','照片估算','按份估算','配方参考','用油未知','未称重','份量待核对'];
+  '食堂价格换算','熟重','生重','按出锅重分餐','目测','照片估算','按份估算','配方参考','用油未知','未称重','份量待核对',
+  '食物库换算','用户确认无额外用油','按盛出量折算','已是实吃量','成品分量'];
+const portionLabels={weighed:'实称',user:'用户估计',image:'图像估算'};
+const density=new Map(foods.map(([id,,kcal,protein])=>[id,{kcal,protein}]));
 const rounded=n=>Math.round(n*100)/100;
 const number=(n,lo,hi)=>Number.isFinite(n)&&n>=lo&&n<=hi&&rounded(n)===n;
 const integer=(n,lo,hi)=>Number.isSafeInteger(n)&&n>=lo&&n<=hi;
@@ -209,14 +212,39 @@ function distribute(items,netGrams,weighedItems){
   }
   return items.map((item,i)=>({...item,grams:amounts[i]/100}));
 }
+// The existing analysis protocol accepts basis labels but not arbitrary
+// per-item metadata. Encode only a closed set of labels and item ordinals.
+function portionOrigins(a){
+  const labels=a.basis.filter(label=>!bases.includes(label));
+  if(!labels.length)return;
+  const items=a.dish?.items;
+  check(array(items,1,35)&&labels.length<=3&&!a.dish.cookedGrams&&a.basis.includes('食物库换算'));
+  const types=new Set(),origins=Array(items.length).fill(null);
+  for(const label of labels){
+    const match=typeof label==='string'&&label.match(/^第([1-9]\d?(?:、[1-9]\d?){0,34})项(实称|用户估计|图像估算)$/u);
+    check(match&&!types.has(match[2]));
+    types.add(match[2]);
+    let last=0;
+    for(const value of match[1].split('、')){
+      const n=Number(value);
+      check(n>last&&n<=items.length&&origins[n-1]===null);
+      origins[n-1]=match[2];last=n;
+    }
+  }
+  check(origins.every(Boolean)&&(!('netGrams' in a)||origins.every((v,i)=>
+    (v==='实称')===Boolean(a.weighedItems?.includes(i+1)))));
+  check(items.every((it,i)=>it.foodId!==8&&it.name!=='食用油'||origins[i]!=='图像估算'));
+  return origins;
+}
 function photo(a){
   const d=a.dish;
-  check(fields(a,['kind','dish','basis','netGrams','weighedItems'])&&array(a.basis,1,12)&&a.basis.every(b=>bases.includes(b))&&
+  check(fields(a,['kind','dish','basis','netGrams','weighedItems'])&&array(a.basis,1,12)&&
     new Set(a.basis).size===a.basis.length&&fields(d,['slot','time','description','items','cookedGrams','portionGrams','nutrients'])&&
     slots.includes(d.slot)&&(!('time' in d)||typeof d.time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.time))&&
     (!('description' in d)||catalogue.has(d.description))&&!('items' in d&&'nutrients' in d));
   const dish=pick(d,['slot','time','description']);
   const basis=[...a.basis];
+  const origins=portionOrigins(a);
   const net='netGrams' in a,pot='cookedGrams' in d;
   if(net)check(number(a.netGrams,.1,10000)&&('items' in d||'nutrients' in d)&&
     (!basis.includes('生重')||pot));
@@ -247,6 +275,9 @@ function photo(a){
   if(basis.includes('份量待核对')&&!missing.includes('grams'))missing.push('grams');
   const unknownOil=basis.includes('用油未知');
   const details={missing,unknownOil};
+  if(origins)Object.assign(details,{portionOrigins:origins,nutritionBasis:'食物库换算',
+    portionDisplay:origins.map((label,i)=>label==='实称'?dish.items[i].grams+' 克':
+      dish.items[i].grams<1?'不足 1 克':'约 '+Math.round(dish.items[i].grams)+' 克')});
   if(net){
     details.netGrams=a.netGrams;
     if(dish.items)details.portions=dish.items.map(item=>item.grams);
@@ -299,7 +330,7 @@ function brief(p){
 // labels oil and portion uncertainty and offers a less precise display.
 function estimateDisplay(p,totals){
   if(!totals||p.analysis.kind!==PHOTO||!p.analysis.basis.some(b=>
-    ['目测','照片估算','按份估算','未称重','用油未知','用户确认估值','份量待核对'].includes(b)))return {};
+    ['目测','照片估算','按份估算','未称重','用油未知','用户确认估值','份量待核对'].includes(b)||/项(?:图像估算|用户估计)$/.test(b)))return {};
   const units={kcal:'千卡',protein:'克',carbs:'克',fat:'克',fiber:'克'};
   const displayEstimate={};
   for(const [key,n] of Object.entries(totals)){
@@ -312,6 +343,82 @@ function estimateDisplay(p,totals){
 export function previewAnalysis(input){
   try{const q=data(input);return freeze(result('preview',{...pick(q,['date']),...brief(shape(q))}))}
   catch(e){return result(problem(e))}
+}
+
+// Compare a proportional portion change across unweighed dishes. With a
+// measured plate total, more of one food means less of the remaining foods.
+// This is a deterministic question order, not an error/confidence estimate.
+function portionQuestion(items,origins,hasTotal){
+  const free=items.map((item,i)=>({...item,i})).filter(it=>origins[it.i]!=='实称');
+  if(!free.length||hasTotal&&free.length===1)return;
+  const score=(item,nutrient)=>{
+    const own=density.get(item.foodId)[nutrient];
+    if(!hasTotal)return own*item.grams;
+    const others=free.filter(m=>m.i!==item.i);
+    const mean=others.reduce((n,m)=>n+m.grams*density.get(m.foodId)[nutrient],0)/
+      others.reduce((n,m)=>n+m.grams,0);
+    return Math.abs(own-mean)*item.grams;
+  };
+  const best=free.map(it=>({...it,energy:score(it,'kcal'),protein:score(it,'protein')}))
+    .sort((a,b)=>b.energy-a.energy||b.protein-a.protein||a.i-b.i)[0];
+  if(!(best.energy||best.protein))return;
+  return {itemNumber:best.i+1,name:best.name,question:'能核对一下'+best.name+'实际吃了多少克吗？'};
+}
+
+// Local-only preflight, separate from the wire protocol. A fraction is a
+// transformation of a served amount, never of a measured consumption total.
+export function preparePhotoPortions(input){
+  const clarify=guidance=>result('clarify',{guidance});
+  try{
+    const q=data(input);
+    check(fields(q,['date','observed','slot','time','netGrams','photoScope','items','oil'])&&q.observed===true&&
+      slots.includes(q.slot)&&array(q.items,1,35)&&(!('netGrams' in q)||number(q.netGrams,.1,10000))&&
+      (!('oil' in q)||['none','unknown'].includes(q.oil)));
+    const scope=q.photoScope;
+    if(!['served','eaten'].includes(scope))return clarify('照片里是刚盛出的分量，还是实际吃下的分量？');
+    const groups={weighed:[],user:[],image:[]};
+    const items=[];
+    let hasOil=false;
+    for(const [i,raw] of q.items.entries()){
+      check(fields(raw,['name','foodId','grams','portionBasis','eatenPercent'])&&
+        typeof raw.portionBasis==='string'&&Object.hasOwn(groups,raw.portionBasis));
+      const food=identify(raw),basis=raw.portionBasis;
+      hasOil||=food.foodId===8;
+      if(food.foodId===8&&basis==='image')return clarify('照片看不出用油克数。请移除该项并标注用油未知，或填写自己核对的用量。');
+      check(number(raw.grams,.1,10000));
+      if(basis==='image'&&!Number.isInteger(raw.grams))return clarify('目测请填写大致克数。确实称过的分量可单独固定。');
+      let amount=centigrams(raw.grams);
+      if('eatenPercent' in raw){
+        if(basis==='weighed')return clarify('单独实称的实吃克数已固定，请去掉这项的食用比例。');
+        check(number(raw.eatenPercent,.01,100));
+        if(scope==='served')amount=Math.floor((amount*centigrams(raw.eatenPercent)+5000)/10000);
+        if(amount<10)return clarify('折算后不足 0.1 克，请核对比例或移除未吃的项目。');
+      }
+      items.push({...food,grams:amount/100});
+      groups[basis].push(i+1);
+    }
+    if(hasOil&&q.oil)return clarify('用油已有克数，请核对用油标注。');
+    const hasTotal='netGrams' in q,locked=groups.weighed;
+    const fixed=locked.reduce((n,i)=>n+centigrams(items[i-1].grams),0),free=items.length-locked.length;
+    if(hasTotal){
+      const rest=centigrams(q.netGrams)-fixed;
+      if(rest<free*10||!free&&rest!==0)
+        return clarify('单独实称合计 '+fixed/100+' 克，整餐实吃 '+q.netGrams+' 克。请核对总重、固定项或漏记的菜品。');
+    }else if(items.reduce((n,m)=>n+centigrams(m.grams),0)>1000000){
+      return clarify('整餐超过 10000 克，请核对分量。');
+    }
+    const basis=['食物库换算','成品分量',scope==='served'?'按盛出量折算':'已是实吃量'];
+    if(!hasOil)basis.push(q.oil==='none'?'用户确认无额外用油':'用油未知');
+    for(const [key,positions] of Object.entries(groups))if(positions.length)
+      basis.push('第'+positions.join('、')+'项'+portionLabels[key]);
+    const staged={...pick(q,['observed','date']),analysis:{kind:PHOTO,basis,dish:{...pick(q,['slot','time']),items},
+      ...pick(q,['netGrams']),...(hasTotal&&locked.length?{weighedItems:locked}:{})}};
+    const p=shape(staged),final=p.analysis.dish.items;
+    const focus=portionQuestion(final,p.details.portionOrigins,hasTotal);
+    return freeze(result('preview',{input:{...staged,analysis:p.analysis},...p.details,
+      totalGrams:final.reduce((n,m)=>n+centigrams(m.grams),0)/100,...(focus?{focus}:{}),
+      guidance:'请核对是否漏菜。已称项目固定，其他分量为估算。'}));
+  }catch{return clarify('请核对菜品、分量依据与实际食用比例。未匹配的食材请手动选择。')}
 }
 
 // Separate local step. Only pass the returned input to prepare(). The
@@ -528,6 +635,42 @@ function collision(day,analysis){
   }
   return false;
 }
+// Never turn titles, notes or identifiers from history into a prompt. The host
+// can display safe ordinals, times and quantities. The exact plan stays bound
+// to this immutable view and is checked against the day again on submission.
+const clock=value=>typeof value==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)?{time:value}:{};
+function mealPlans(day,slot){
+  verify(day.meals.every(m=>slots.includes(m.slot)));
+  return day.tasks.filter(t=>{
+    if(t.meal!==undefined)verify(['待办','完成','跳过'].includes(t.status));
+    return hasPendingMeal([t],slot);
+  });
+}
+function mealBooking(s,row,view,day){
+  const {slot}=view.analysis.dish;
+  verify(day.date===row.date&&day.version===row.version);
+  const matches=day.meals.filter(m=>m.slot===slot);
+  verify(row.collision===(matches.length>0));
+  const keepLabel='仅保存分析';
+  if(matches.length)return {mode:'existing',label:'更正这餐',keepLabel,slot,
+    choices:matches.map((m,i)=>{
+      const supported=!m.dishes&&!m.cookedGrams&&!m.portionGrams&&!m.nutrients&&array(m.items,1,35)&&
+        m.items.every(it=>object(it)&&foodName(it.foodId)===it.name&&typeof it.name==='string'&&number(it.grams,.01,10000));
+      return {number:i+1,...clock(m.time),...(number(m.totals?.kcal,0,max.kcal)?{kcal:m.totals.kcal}:{}),
+        ...(supported?{items:m.items.map(x=>pick(x,['name','foodId','grams']))}:{notice:'请在原日记中编辑这餐。'})};
+    })};
+  const plans=mealPlans(day,slot);
+  if(!plans.length)return {mode:'new',label:'确认记入'+slot,keepLabel,slot};
+  const linked=s.hasMealTaskResolution();
+  const choices=plans.map((t,i)=>{
+    const items=t.meal.items;
+    const grams=array(items,1,35)&&items.every(m=>number(m?.grams,.01,10000))?
+      rounded(items.reduce((n,m)=>n+m.grams,0)):null;
+    return {number:i+1,...clock(t.start),...(grams?{grams}:{})};
+  });
+  return {mode:choices.length===1?'plan':'choose',slot,choices,label:'按实吃完成'+slot,keepLabel,
+    linksAnalysis:linked,...(!linked?{notice:'此连接能记实吃并完成计划。分析仍待确认，不会关联到日记。'}:{})};
+}
 function sameReview(a,b){
   if(a.kind!==b.kind)return false;
   if(a.kind===VIDEO)return a.name===b.name&&a.duration===b.duration&&equal(a.reps,b.reps);
@@ -558,7 +701,12 @@ function comparableReview(row){
 function verifyLedger(previous,day,state){
   const {action,p,estimate:expected}=state;
   const kind=action===RECORD?p.analysis.kind:null;
-  verify(equal(comparableDay(previous,kind),comparableDay(day,kind)));
+  const wanted=comparableDay(previous,kind);
+  if(state.mealTaskId){
+    verify(kind===PHOTO&&mealPlans(previous,p.analysis.dish.slot).some(t=>t.id===state.mealTaskId));
+    wanted.tasks=wanted.tasks.map(t=>t.id===state.mealTaskId?{...t,status:'完成'}:t);
+  }
+  verify(equal(wanted,comparableDay(day,kind)));
   if(!kind)return [];
   if(kind===PHOTO){
     verify(day.meals.length===previous.meals.length+1&&equal(day.meals.slice(0,-1),previous.meals));
@@ -592,14 +740,18 @@ function verifyChange(state,after,ack){
     verify(equal(pick(current,['date','summary','limits','analysis','tip']),params)&&current.state===p.state);
     if(p.analysis.kind===PHOTO)verify(equal(current.totals,state.estimate.totals));
   }else{
-    reviewId=params.id;
+    reviewId=state.legacyLog?params.occurrence:params.id;
     current=rows.find(r=>r.id===reviewId);
     if(action===REMOVE)verify(!current);
     else{
       const prev=before.rows.find(r=>r.id===reviewId);
       const project=r=>without(r,['version','state','recordIds','collision','mealRecipients','released']);
-      verify(current&&equal(project(current),project(prev))&&current.state===(action===KEEP?'仅分析':'已记入'));
-      if(action===RECORD)verify(equal(current.recordIds,added));
+      if(state.legacyLog){
+        verify(current&&equal(comparableReview(current),comparableReview(prev))&&current.collision===true);
+      }else{
+        verify(current&&equal(project(current),project(prev))&&current.state===(action===KEEP?'仅分析':'已记入'));
+        if(action===RECORD)verify(equal(current.recordIds,added));
+      }
     }
   }
   if(current){
@@ -608,7 +760,7 @@ function verifyChange(state,after,ack){
   }
   const others=list=>list.filter(r=>r.id!==reviewId).map(comparableReview);
   verify(equal(others(before.rows),others(rows)));
-  const ids=action===RECORD?added:[reviewId];
+  const ids=state.legacyLog?[...added,state.mealTaskId]:action===RECORD?added:[reviewId];
   if(ack)verify(equal(ack.ids,ids));
   return {current,recordIds:added};
 }
@@ -623,19 +775,23 @@ function permissions(s,state){
   // or actual sets. This is an authorization check, not a second write.
   if(state.action===RECORD)s.allow('log_day',true);
 }
-function bookable(p,row,day){
+function bookable(p,row,day,taskId){
   check(p&&p.state==='待确认'&&!p.details.missing.length&&
     row.state==='待确认'&&row.collision===false&&!row.released&&!row.mealRecipients?.approved);
   verify(!collision(day,p.analysis));
   // Existing scheduled items need the task-bound flow, otherwise the host
   // cannot atomically mark the adopted task and its reminder complete.
   const a=p.analysis;
-  if(a.kind===PHOTO)verify(!hasPendingMeal(day.tasks,a.dish.slot));
+  if(a.kind===PHOTO){
+    const plans=mealPlans(day,a.dish.slot);
+    verify(taskId?plans.some(t=>t.id===taskId):plans.length===0);
+  }
   else verify(!hasPendingTraining(day.tasks,m=>a.moves.some(w=>w.name===projected(m))));
 }
 
 export function createAnalysis(host){
   const drafts=new WeakMap(),items=new WeakMap(),pending=new WeakMap();
+  const corrections=new WeakMap();
   function bind(map,view,s,state){
     freeze(view);
     map.set(view,{access:s.access,generation:s.generation,...state});
@@ -648,10 +804,13 @@ export function createAnalysis(host){
     return s;
   }
   const canWrite=(s,key)=>{try{s.allow(key,true);return true}catch{return false}};
-  const expose=(s,today,row)=>{
+  const expose=(s,today,row,day)=>{
     const view=itemView(row),writable=canWrite(s,RESOLVE),log=writable&&canWrite(s,'log_day');
     s.assertScope();
-    return bind(items,{...view,canRecord:view.canRecord&&log},s,{today,row,writable,log});
+    const book=view.analysis?.kind===PHOTO&&row.state==='待确认'?mealBooking(s,row,view,day):undefined;
+    const ready=view.canRecord&&log;
+    return bind(items,{...view,...(book?{booking:book}:{}),canRecord:ready&&book?.mode!=='choose'},
+      s,{today,row,writable,log,ready,...(book?{day}:{})});
   };
   const list=(query={})=>safe(async()=>{
     query=data(query);
@@ -663,7 +822,17 @@ export function createAnalysis(host){
     const q={end:end??today,days,...(kind?{kind}:{}),...(key?{id:key}:{})};
     check(q.end<=today&&dateOK(shift(q.end,1-days)));
     const rows=await reviews(s,q);
-    return freeze(result('read',{first:shift(q.end,1-days),end:q.end,items:rows.map(r=>expose(s,today,r))}));
+    const dates=new Map();
+    for(const row of rows){
+      if(row.analysis.kind!==PHOTO||row.state!=='待确认'||dates.has(row.date))continue;
+      const day=await s.day(row.date,{confirmMealAbsence:true});
+      verify(day.version===row.version);
+      verifyTotals(day);
+      current(s,row.date,day.version);
+      dates.set(row.date,day);
+    }
+    return freeze(result('read',{first:shift(q.end,1-days),end:q.end,
+      items:rows.map(r=>expose(s,today,r,dates.get(r.date)))}));
   });
   const prepare=input=>safe(async()=>{
     input=data(input);
@@ -673,7 +842,7 @@ export function createAnalysis(host){
     const before=await snapshot(s,date,p.analysis.kind===PHOTO);
     const matches=before.rows.filter(r=>sameReview(returned(r)?.analysis??r.analysis,p.analysis));
     if(matches.length===1&&equal(returned(matches[0])?.analysis,p.analysis)&&matches[0].tip===p.tip)
-      return result('same',{date,item:expose(s,today,matches[0])});
+      return result('same',{date,item:expose(s,today,matches[0],before.day)});
     check(!matches.length,'conflict');
     const numeric=p.analysis.kind===PHOTO?await estimate(s,p.analysis.dish):{};
     const params={date,analysis:p.analysis,summary:p.summary,limits:p.limits,...pick(p,['tip'])};
@@ -687,9 +856,9 @@ export function createAnalysis(host){
   async function readback(s,state,ack,recovered){
     const {before,action,today}=state,date=before.day.date;
     if(ack){
-      const n=action===RECORD&&state.p.analysis.kind===TEXT?state.p.analysis.moves.length:1;
+      const n=state.legacyLog?2:action===RECORD&&state.p.analysis.kind===TEXT?state.p.analysis.moves.length:1;
       verify(ack.date===date&&ack.version===before.day.version+1&&typeof ack.duplicate==='boolean'&&
-        array(ack.ids,n,n)&&ack.ids.every(id)&&new Set(ack.ids).size===n&&
+        array(ack.ids,n,n)&&ack.ids.every((v,i)=>state.legacyLog&&i===1?v===state.mealTaskId:id(v))&&new Set(ack.ids).size===n&&
         (!action||action===RECORD||ack.ids[0]===state.params.id)&&
         (ack.currentVersion===undefined||ack.currentVersion===ack.version));
     }
@@ -708,7 +877,12 @@ export function createAnalysis(host){
     const {current,recordIds}=verifyChange(state,after,ack);
     const info={date,version:after.day.version,recorded:action===RECORD,removed:action===REMOVE,
       recordIds,notification:'unverified'};
-    if(current)info.item=expose(s,today,current);
+    if(current)info.item=expose(s,today,current,after.day);
+    if(state.mealTaskId){
+      info.taskCompleted=true;
+      info.analysisLinked=!state.legacyLog;
+      if(state.legacyLog)info.notice='实吃已记入，原计划已完成。分析仍待确认，无需再记一餐。';
+    }
     if(action===RECORD){
       if(state.p.analysis.kind===PHOTO)info.knownTotals=pick(after.day.nutrition.totals,macros);
       else info.training=pick(after.day.training,['completedSets','workSets','volumeKg']);
@@ -717,9 +891,10 @@ export function createAnalysis(host){
   }
   async function write(s,state){
     permissions(s,state);
+    if(state.mealTaskId)verify(state.legacyLog===!s.hasMealTaskResolution());
     current(s,state.before.day.date,state.before.day.version);
     let ack;
-    try{ack=await s.call(state.action?RESOLVE:SAVE,state.params,true)}
+    try{ack=await s.call(state.legacyLog?'log_day':state.action?RESOLVE:SAVE,state.params,true)}
     catch(e){
       if(problem(e)!=='failed')throw e;
       return readback(s,state,null,true);
@@ -768,15 +943,26 @@ export function createAnalysis(host){
   });
   const resolve=(view,options)=>safe(async()=>{
     options=data(options);
-    check(fields(options,['action','confirm'])&&options.confirm===true&&[KEEP,RECORD,REMOVE].includes(options.action));
+    check(fields(options,['action','confirm','planNumber'])&&options.confirm===true&&[KEEP,RECORD,REMOVE].includes(options.action));
     const action=options.action;
     return transaction(items,view,async(s,state)=>{
       const {row,today}=state;
       check(action===REMOVE||row.state==='待确认'&&(!view.restricted||action===KEEP));
       check(!row.released&&!row.mealRecipients?.approved,'unsupported');
-      const params={action,date:row.date,id:row.id,version:row.version};
+      let params={action,date:row.date,id:row.id,version:row.version};
       permissions(s,{action});
-      if(action===RECORD){check(state.log,'authorization');check(view.canRecord)}
+      if(action===RECORD){check(state.log,'authorization');check(state.ready)}
+      const booking=view.booking;
+      const plan=action===RECORD&&['plan','choose'].includes(booking?.mode);
+      check(plan||options.planNumber===undefined);
+      let mealTaskId,legacyLog=false;
+      if(plan){
+        const number=options.planNumber??(booking.mode==='plan'?1:undefined);
+        check(integer(number,1,booking.choices.length));
+        verify(s.hasMealTaskResolution()===booking.linksAnalysis);
+        mealTaskId=mealPlans(state.day,booking.slot)[number-1].id;
+        legacyLog=!booking.linksAnalysis;
+      }
       const p=returned(row);
       let numeric={};
       if(action===RECORD&&p?.analysis.kind===PHOTO){
@@ -786,11 +972,57 @@ export function createAnalysis(host){
       }
       const before=await snapshot(s,row.date,row.analysis.kind===PHOTO);
       verify(before.day.version===row.version&&equal(before.rows.find(r=>r.id===row.id),row));
-      if(action===RECORD)bookable(p,row,before.day);
+      if(action===RECORD){
+        if(state.day)verify(equal(before.day,state.day));
+        bookable(p,row,before.day,mealTaskId);
+        // Legacy servers accept taskId only in log_day. Do not try a second
+        // mutation to link the analysis, even on a timeout or a retry.
+        if(mealTaskId)params=legacyLog?
+          {date:row.date,taskId:mealTaskId,occurrence:row.id,meals:[{...p.analysis.dish,source:'照片估算'}]}:
+          {...params,taskId:mealTaskId};
+      }
       items.delete(view);
-      return write(s,{action,params,before,p,estimate:numeric,today});
+      return write(s,{action,params,before,p,estimate:numeric,today,mealTaskId,legacyLog});
     });
   });
-  return Object.freeze({list,prepare,resolve,confirm:(draft,options)=>submit(drafts,draft,options),
-    retry:(receipt,options)=>submit(pending,receipt,options)});
+  // Correct the selected existing entry only. Never request a second posting,
+  // mark the draft as linked, or repeat an earlier approval to send to a PC.
+  function retainCorrection(diary,view){
+    if(['preview','saved','pending'].includes(view.status))corrections.set(view,diary);
+    return view;
+  }
+  const correctPortion=(view,options)=>safe(async()=>{
+    const q=data(options);
+    const prior=corrections.get(view);
+    if(prior){
+      check(view.status==='preview'&&fields(q,['confirm'])&&q.confirm===true);
+      corrections.delete(view);
+      return retainCorrection(prior,await prior.correctPortion(view,q));
+    }
+    check(fields(q,['mealNumber','foodId','grams','confirm'])&&q.confirm===false);
+    const state=items.get(view),s=session(state);
+    check(view.booking?.mode==='existing'&&integer(q.mealNumber,1,view.booking.choices.length));
+    const choice=view.booking.choices[q.mealNumber-1];
+    check(choice.items?.some(it=>it.foodId===q.foodId));
+    const {day,row}=state;
+    s.allow('analyses');
+    verify(await s.connect()===state.today);
+    const before=await snapshot(s,row.date,true);
+    verify(equal(day,before.day)&&equal(row,before.rows.find(r=>r.id===row.id)));
+    const diary=createDiary(host);
+    const preview=await diary.correctPortion({date:row.date,version:row.version,slot:view.booking.slot,...q});
+    s.assertScope();
+    if(preview.status==='preview')verify(equal(preview.before.meal.items,choice.items));
+    return retainCorrection(diary,preview);
+  });
+  const follow=(receipt,options,action)=>safe(async()=>{
+    const diary=corrections.get(receipt);
+    if(!diary&&action==='retry')return submit(pending,receipt,options);
+    const q=data(options);
+    check(diary&&fields(q,['confirm'])&&q.confirm===true);
+    corrections.delete(receipt);
+    return retainCorrection(diary,await diary[action](receipt));
+  });
+  return Object.freeze({list,prepare,resolve,correctPortion,confirm:(draft,options)=>submit(drafts,draft,options),
+    retry:(receipt,options)=>follow(receipt,options,'retry'),undoCorrection:(receipt,options)=>follow(receipt,options,'undo')});
 }

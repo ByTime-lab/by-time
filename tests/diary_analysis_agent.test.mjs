@@ -3,8 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createAnalysis,previewAnalysis,weighPhotoMeal} from '../integrations/chatgpt/diary-analysis.mjs';
-import {writing} from '../integrations/chatgpt/diary-client.mjs';
+import {createAnalysis,previewAnalysis,weighPhotoMeal,preparePhotoPortions} from '../integrations/chatgpt/diary-analysis.mjs';
+import {createDiary,writing} from '../integrations/chatgpt/diary-client.mjs';
 
 const today='2025-02-13',prior='2025-02-12',future='2025-02-14';
 const yes={confirm:true};
@@ -23,7 +23,7 @@ const label={kind:'餐食照片',basis:['营养标签'],dish:{slot:'加餐',desc
   nutrients:{kcal:131,protein:5,carbs:22,fat:2}}};
 const keys=['kcal','protein','carbs','fat','fiber'];
 const tool=n=>'bytime_'+n;
-const mutations=['save_analysis','resolve_analysis','log_day'];
+const mutations=['save_analysis','resolve_analysis','log_day','update_meals'];
 const tools=['connect','history','nutrition','estimate_meal','analyses',...mutations].map(tool);
 const add=(xs,value)=>xs.reduce((n,x)=>n+value(x),0);
 const round=x=>Math.round(x*100)/100;
@@ -81,6 +81,8 @@ function fixture(){
       row.meals=d.meals;
       const totals=Object.fromEntries(keys.map(k=>[k,d.meals.every(m=>k in m.totals)?round(add(d.meals,m=>m.totals[k])):null]));
       row.nutrition={meals:d.meals.length,completed:!!d.completed,totals};
+      if(d.targets)row.nutrition.remaining=Object.fromEntries(keys.slice(0,4).map(k=>
+        [k,d.targets[k]==null||totals[k]==null?null:round(d.targets[k]-totals[k])]));
       row.breakdown={date:d.date,version:d.version,dayNutrients:keys.map(key=>({key,total:totals[key]}))};
     }
     if(d.workouts.length){
@@ -95,7 +97,8 @@ function fixture(){
     return {from:d.date,to:d.date,daily,truncated:false,daysWithRecords:daily.length};
   }
   function read(name,q){
-    if(name==='connect')return {diaryConnected:true,timezone:'Asia/Shanghai',today:f.today};
+    if(name==='connect')return {diaryConnected:true,timezone:'Asia/Shanghai',today:f.today,
+      ...(f.taskResolution?{desktopSync:{reviewMealTask:f.taskResolution}}:{})};
     if(name==='estimate_meal')return estimate(q);
     if(name==='nutrition'){
       const d=day(q.date);
@@ -118,6 +121,19 @@ function fixture(){
       const a=q.analysis;
       const row={...q,id:id(),state:a.kind==='餐食照片'||a.status==='已训练'?'待确认':'仅分析'};
       d.reviews.push(row);ids=[row.id];
+    }else if(name==='update_meals'){
+      const [{id:key,meal}]=q.updates;
+      const m=d.meals.find(m=>m.id===key);
+      if(d.version!==q.version||!m||meal.slot!==m.slot||q.updates.length!==1)return {isError:true};
+      Object.assign(m,meal,{totals:pictureTotals(meal)});delete m.reviewSync;
+      ids=[m.id];d.completed=false;
+    }else if(name==='log_day'){
+      const task=d.tasks.find(t=>t.id===q.taskId);
+      const [m]=q.meals;
+      if(!task||task.status!=='待办'||task.meal.slot!==m.slot||q.meals.length!==1)return {isError:true};
+      ids=[id(),task.id];
+      d.meals.push({...m,id:ids[0],totals:pictureTotals(m)});
+      d.completed=false;task.status='完成';
     }else{
       assert.equal(name,'resolve_analysis');
       const row=d.reviews.find(r=>r.id===q.id);
@@ -129,6 +145,11 @@ function fixture(){
         const a=row.analysis;
         if(row.state!=='待确认'||review(d,row).collision)return {isError:true};
         if(a.kind==='餐食照片'){
+          if(q.taskId){
+            const task=d.tasks.find(t=>t.id===q.taskId);
+            if(f.taskResolution!=='explicit/1'||!task||task.status!=='待办'||task.meal.slot!==a.dish.slot)return {isError:true};
+            task.status='完成';
+          }
           ids=[id()];d.completed=false;
           d.meals.push({...a.dish,id:ids[0],source:'照片估算',totals:pictureTotals(a.dish)});
         }else{
@@ -275,6 +296,284 @@ test('净重与实称项目贯穿预览、核对、确认和回读；只保存�
   assert.equal((await f.stage(a)).status,'same');
   assert.equal(f.day().meals.length,1);
   assert.deepEqual(f.writes().map(w=>w.name),['save_analysis','resolve_analysis']);
+});
+
+const mixedPlate={observed:true,slot:'午餐',date:today,photoScope:'served',netGrams:341.26,items:[
+  {...rice,grams:200,portionBasis:'image',eatenPercent:50},
+  {name:'鸡胸肉',grams:120,portionBasis:'user'},
+  {...egg,portionBasis:'weighed'}
+]};
+test('区分盛出和实吃，按整餐净重重新分配未称部分；明细依据安全跨过宿主契约',async()=>{
+  const prepared=preparePhotoPortions(mixedPlate);
+  assert.equal(prepared.status,'preview');assert.equal(prepared.totalGrams,341.26);
+  assert.deepEqual(prepared.portions,[132.39,158.87,50]);
+  assert.deepEqual(prepared.portionDisplay,['约 132 克','约 159 克','50 克']);
+  assert.equal(prepared.nutritionBasis,'食物库换算');
+  assert.deepEqual(prepared.portionOrigins,['图像估算','用户估计','实称']);
+  assert.deepEqual(prepared.input.analysis.weighedItems,[3]);
+  assert.equal(prepared.unknownOil,true);
+  assert.equal(prepared.focus.name,'鸡胸肉');
+  const eaten=preparePhotoPortions({...mixedPlate,photoScope:'eaten'});
+  assert.deepEqual(eaten.portions,[182.04,109.22,50]);
+  const more=preparePhotoPortions({...mixedPlate,items:[...mixedPlate.items,
+    {name:'西兰花',grams:100,portionBasis:'image'}]});
+  assert.equal(more.totalGrams,341.26);
+  assert.equal(more.portions[2],50);
+  assert.ok(more.portions[0]<prepared.portions[0]);
+  const f=fixture(),draft=await f.agent.prepare(prepared.input);
+  assert.equal(draft.status,'preview');
+  assert.match(draft.displayEstimate.kcal,/约/);
+  const pending=await f.agent.confirm(draft,yes);
+  assert.equal(pending.status,'saved');
+  assert.equal(f.writes().length,1);
+  assert.doesNotMatch(JSON.stringify(f.writes()),/portionBasis|eatenPercent|photoScope|servedGrams|用户原话/);
+  const [view]=await f.list();
+  assert.deepEqual(view.portionOrigins,prepared.portionOrigins);assert.equal(view.unknownOil,true);
+  const result=await f.agent.resolve(view,book);
+  assert.equal(result.status,'saved');
+  assert.deepEqual(f.day().meals[0].items.map(it=>it.grams),prepared.portions);
+});
+
+test('没有净重时，实称仍保留；实吃比例只用于盛出量，固定项和已知总重不重复折算',()=>{
+  const {netGrams,...noTotal}=mixedPlate;
+  const served=preparePhotoPortions(noTotal);
+  assert.equal(served.totalGrams,270);
+  assert.equal(served.input.analysis.dish.items[0].grams,100);
+  assert.deepEqual(served.portionOrigins,['图像估算','用户估计','实称']);
+  assert.equal('weighedItems' in served.input.analysis,false);
+  assert.deepEqual(previewAnalysis(served.input).portionOrigins,served.portionOrigins);
+  assert.equal(preparePhotoPortions({...noTotal,photoScope:'eaten'}).totalGrams,370);
+  const single=preparePhotoPortions({...mixedPlate,items:[mixedPlate.items[0]],netGrams:150});
+  assert.equal(single.totalGrams,150);assert.equal(single.focus,undefined);
+  const locked=preparePhotoPortions({...mixedPlate,items:[mixedPlate.items[2]],netGrams:50});
+  assert.equal(locked.totalGrams,50);assert.equal(locked.focus,undefined);
+  assert.ok(!JSON.stringify(locked).includes('约 50 克'));
+});
+
+test('不能把未知用油量、照片的细小读数或矛盾的称重约束伪装成可靠数据',()=>{
+  const q=mixedPlate;
+  const invalid=[
+    [{photoScope:'unknown'},/盛出/],[{netGrams:20},/50 克.*20 克/],
+    [{netGrams:80,items:[q.items[2]]},/50 克.*80 克/],
+    [{items:[{...q.items[2],eatenPercent:50}]},/固定/],
+    [{items:[{...q.items[0],grams:100.13}]},/大致/],
+    [{items:[{name:'食用油',portionBasis:'image',grams:10}]},/用油/],
+    [{items:[{...q.items[0],eatenPercent:0}]},/比例/],
+    [{items:[{...q.items[0],eatenPercent:101}]},/比例/],
+    [{items:[{...q.items[0],name:'未匹配菜品'}]},/手动选择/],
+    [{raw:'用户原话'},/核对/]
+  ];
+  for(const [patch,reason] of invalid){
+    const result=preparePhotoPortions({...q,...patch});
+    assert.equal(result.status,'clarify');assert.match(result.guidance,reason);
+    assert.doesNotMatch(JSON.stringify(result),/用户原话/);
+  }
+  const ready=preparePhotoPortions(q).input;
+  for(const basis of [
+    ['食物库换算','第1、2、3项实称'],['食物库换算','第3项实称','第1、1、2项图像估算'],
+    ['食物库换算','第3项实称','第1、2项图像估算用户原话'],['第3项实称','第1、2项图像估算']
+  ])assert.equal(previewAnalysis({...ready,analysis:{...ready.analysis,basis}}).status,'clarify');
+});
+
+function plannedBreakfast(f,id='aaaaaaaaaaaaaaaa'){
+  const d=f.day();
+  d.tasks.push({id,title:'一份早餐',type:'用餐',status:'待办',meal:{slot:'早餐',items:[rice,egg]}});
+  d.version++;
+  return d.tasks.at(-1);
+}
+test('有早餐待办时，按实吃完成原任务，净重只记一餐',async()=>{
+  const f=fixture(),task=plannedBreakfast(f);
+  f.taskResolution='explicit/1';
+  const saved=await f.save({...photo,netGrams:250.23,weighedItems:[2]});
+  assert.equal(saved.item.canRecord,true);
+  assert.equal(saved.item.booking.label,'按实吃完成早餐');
+  assert.equal(saved.item.booking.keepLabel,'仅保存分析');
+  assert.deepEqual(saved.item.portions,[200.23,50]);
+  const receipt=await f.agent.resolve(saved.item,book);
+  assert.equal(receipt.status,'saved');
+  assert.equal(f.day().meals.length,1);
+  assert.equal(task.status,'完成');
+  assert.equal(receipt.version,f.day().version);
+  assert.equal(receipt.analysisLinked,true);
+  assert.equal(receipt.taskCompleted,true);
+  assert.equal(receipt.item.state,'已记入');
+  assert.deepEqual(f.writes().map(w=>w.name),['save_analysis','resolve_analysis']);
+  assert.equal(f.writes().at(-1).args.taskId,task.id);
+  assert.deepEqual(receipt.knownTotals,estimate({items:[{...rice,grams:200.23},egg]}).totals);
+});
+
+test('旧服务只走有计划编号的日记路径，保留分析待确认及明确提示，不追加第二次写入',async()=>{
+  for(const capability of [undefined,'disabled']){
+    const f=fixture(),task=plannedBreakfast(f,'menu_breakfast');
+    f.taskResolution=capability;
+    const saved=await f.save({...photo,netGrams:250.23,weighedItems:[2]});
+    assert.equal(saved.item.booking.linksAnalysis,false);
+    assert.match(saved.item.booking.notice,/仍待确认/);
+    const receipt=await f.agent.resolve(saved.item,book);
+    assert.equal(receipt.status,'saved');
+    assert.equal(receipt.taskCompleted,true);assert.equal(receipt.analysisLinked,false);
+    assert.equal(receipt.desktop,'unverified');assert.equal(receipt.notification,'unverified');
+    assert.equal(receipt.item.state,'待确认');
+    assert.equal(receipt.item.booking.label,'更正这餐');
+    assert.equal(receipt.item.canRecord,false);
+    assert.equal((await f.agent.resolve(receipt.item,book)).status,'clarify');
+    assert.deepEqual(f.writes().map(w=>w.name),['save_analysis','log_day']);
+    assert.deepEqual(f.writes().at(-1).args,{date:today,taskId:task.id,occurrence:saved.item.id,
+      meals:[{slot:'早餐',items:[{...rice,grams:200.23},egg],source:'照片估算'}]});
+    assert.equal(f.day().meals.length,1);assert.equal(task.status,'完成');
+  }
+});
+
+test('同餐多计划须点选，在确认视图不展示任务编号、标题和私有备注',async()=>{
+  const f=fixture();
+  f.taskResolution='explicit/1';
+  const a=plannedBreakfast(f),b=plannedBreakfast(f,'bbbbbbbbbbbbbbbb');
+  a.title='合成保密标题';a.note='合成保密备注';a.start='08:00';
+  b.start='10:00';b.meal.items=[egg];
+  const {item}=await f.save(photo);
+  assert.equal(item.canRecord,false);
+  assert.equal(item.booking.mode,'choose');
+  assert.deepEqual(item.booking.choices,[{number:1,time:'08:00',grams:170},{number:2,time:'10:00',grams:50}]);
+  assert.doesNotMatch(JSON.stringify(item),/合成保密|aaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbb/);
+  for(const extra of [{},{planNumber:0},{planNumber:3},{planNumber:'2'},{taskId:'bbbbbbbbbbbbbbbb'}]){
+    assert.equal((await f.agent.resolve(item,{...book,...extra})).status,'clarify');
+  }
+  assert.equal(f.writes().length,1);
+  const saved=await f.agent.resolve(item,{...book,planNumber:2});
+  assert.equal(saved.status,'saved');
+  assert.equal(f.writes().at(-1).args.taskId,b.id);
+  assert.equal(a.status,'待办');assert.equal(b.status,'完成');assert.equal(f.day().meals.length,1);
+});
+
+test('选择仅保存分析不改计划，确认前能力、计划或档案变化都不能复用',async()=>{
+  for(const capability of [undefined,'explicit/1']){
+    const f=fixture(),task=plannedBreakfast(f);
+    f.taskResolution=capability;
+    const saved=await f.save(photo);
+    const kept=await f.agent.resolve(saved.item,keep);
+    assert.equal(kept.status,'saved');assert.equal(kept.item.state,'仅分析');
+    assert.equal(f.day().meals.length,0);assert.equal(task.status,'待办');
+    assert.equal(Object.hasOwn(f.writes().at(-1).args,'taskId'),false);
+    for(const change of [g=>g.taskResolution=capability?undefined:'explicit/1',g=>g.change(),
+      g=>g.day().tasks[0].start='06:00',g=>g.day().tasks[0].status='完成',
+      g=>g.day().meals.push({...egg,id:'cccccccccccccccc',slot:'早餐',totals:estimate({items:[egg]}).totals})]){
+      const g=fixture();plannedBreakfast(g);g.taskResolution=capability;
+      const {item}=await g.save(photo);
+      change(g);
+      assert.ok(['conflict','authorization'].includes((await g.agent.resolve(item,book)).status));
+      assert.equal(g.writes().length,1);
+    }
+  }
+});
+
+test('两种单次写入路径均能核对丢回执、原请求重放和另一端已记入',async()=>{
+  for(const [capability,route] of [[undefined,'log_day'],['explicit/1','resolve_analysis']]){
+    const f=fixture(),task=plannedBreakfast(f);
+    f.taskResolution=capability;
+    const {item}=await f.save(photo);
+    f.after=name=>{if(name===route)throw Error('合成丢失回执')};
+    const saved=await f.agent.resolve(item,book);
+    assert.equal(saved.status,'recovered');assert.equal(task.status,'完成');
+    assert.equal(saved.analysisLinked,!!capability);assert.equal(saved.version,f.day().version);
+    assert.equal(f.writes().length,2);assert.equal(f.day().meals.length,1);
+    for(const reached of [false,true]){
+      const g=fixture();plannedBreakfast(g);g.taskResolution=capability;
+      const before=await g.save(photo);
+      let written=false;
+      g.before=name=>{if(!reached&&name===route||written&&name==='history')throw Error('离线')};
+      g.after=name=>{if(name===route)written=true};
+      const pending=await g.agent.resolve(before.item,book);
+      assert.equal(pending.status,'pending');
+      g.before=null;g.after=null;
+      const retry=await g.agent.retry(pending,yes);
+      assert.equal(retry.status,reached?'recovered':'saved');
+      assert.equal(g.writes().length,reached?2:3);assert.equal(g.day().meals.length,1);
+      assert.deepEqual(g.writes()[1].args,g.writes().at(-1).args);
+    }
+  }
+});
+
+test('日记落账但原任务未完成、其他任务被改或返回了错计划，都不能宣称已核实',async()=>{
+  for(const [capability,route] of [[undefined,'log_day'],['explicit/1','resolve_analysis']]){
+    for(const corrupt of [(f,ack)=>f.day().tasks[0].status='待办',(f,ack)=>f.day().tasks[1].status='完成',
+      (f,ack)=>ack.ids[capability?0:1]='cccccccccccccccc']){
+      const f=fixture();plannedBreakfast(f);
+      f.day().tasks.push({id:'clock',type:'用餐',status:'待办',slotKey:'breakfast',start:'08:00'});
+      f.taskResolution=capability;
+      const {item}=await f.save(photo);
+      f.after=(name,r)=>{if(name===route)corrupt(f,r)};
+      assert.equal((await f.agent.resolve(item,book)).status,'conflict');
+      assert.equal(f.writes().length,2);
+    }
+  }
+});
+
+function eatenBreakfast(f,date=today){
+  const d=f.day(date);
+  d.version++;d.completed=true;
+  d.meals.push({...photo.dish,id:'cccccccccccccccc',description:'合成私有备注',source:'照片估算',
+    time:'07:20',reviewSync:true,totals:pictureTotals(photo.dish)});
+  d.targets={kcal:200,protein:110,carbs:300,fat:55};
+  return {slot:'早餐',version:d.version,date,mealNumber:1,foodId:1,grams:210,confirm:false};
+}
+test('更正这餐先试算再原位替换，回读营养和余量，撤销不恢复旧设备授权',async()=>{
+  const f=fixture(),request=eatenBreakfast(f,prior);
+  const {item}=await f.save({...photo,dish:{slot:'早餐',items:[egg]}},prior);
+  assert.equal(item.booking.label,'更正这餐');
+  assert.equal(item.booking.choices[0].number,1);
+  assert.doesNotMatch(JSON.stringify(item),/合成私有|cccccccccccccccc/);
+  const q={mealNumber:1,foodId:1,grams:request.grams,confirm:false};
+  const p=await f.agent.correctPortion(item,q);
+  assert.equal(p.status,'preview');
+  assert.ok(Object.isFrozen(p.after.meal.items[0]));
+  assert.equal(p.before.meal.items[0].grams,120);assert.equal(p.after.meal.items[0].grams,210);
+  assert.equal(p.unknown,false);assert.equal(p.before.completed,true);assert.equal(p.after.completed,false);
+  assert.match(p.syncNotice,/重新核对/);
+  assert.equal(p.after.remaining.kcal,round(200-p.after.totals.kcal));
+  assert.ok(p.after.remaining.kcal<0);
+  assert.doesNotMatch(JSON.stringify(p),/合成私有|cccccccccccccccc/);
+  assert.equal(f.writes().length,1);
+  assert.equal((await f.agent.correctPortion(structuredClone(p),yes)).status,'clarify');
+  const corrected=await f.agent.correctPortion(p,yes);
+  assert.equal(corrected.status,'saved');
+  assert.deepEqual(corrected.after,p.after);
+  const d=f.day(prior);
+  assert.equal(d.meals.length,1);assert.equal(d.meals[0].reviewSync,undefined);
+  assert.equal(d.meals[0].items[0].grams,210);assert.equal(d.meals[0].description,'合成私有备注');
+  assert.equal(d.reviews[0].state,'待确认');
+  assert.equal((await f.agent.undoCorrection(corrected,yes)).status,'saved');
+  assert.equal(d.meals[0].items[0].grams,120);assert.equal(d.meals[0].reviewSync,undefined);
+  assert.deepEqual(f.writes().map(w=>w.name),['save_analysis','update_meals','update_meals']);
+  assert.doesNotMatch(JSON.stringify(f.writes().slice(1)),/合成私有|syncMeal|reviewSync|07:20/);
+});
+
+test('指定单餐的试算绑定查看时账号、日期和版本，失败或权限变化不会另记一餐',async()=>{
+  const f=fixture(),request=eatenBreakfast(f),diary=createDiary(f.host);
+  f.change();
+  assert.equal((await diary.correctPortion(request)).status,'authorization');
+  for(const change of [g=>g.change(),g=>g.day().version++,g=>g.day().meals[0].time='08:50',
+    g=>g.day().targets.protein++,g=>g.access().write.delete(tool('update_meals'))]){
+    const g=fixture(),q=eatenBreakfast(g),api=createDiary(g.host);
+    const p=await api.correctPortion(q);
+    assert.equal(p.status,'preview');
+    change(g);
+    assert.ok(['authorization','conflict'].includes((await api.correctPortion(p,yes)).status));
+    assert.equal(g.writes().length,0);
+  }
+  const g=fixture(),q=eatenBreakfast(g),api=createDiary(g.host);
+  delete g.day().targets;
+  for(const bad of [{confirm:true},{mealNumber:0},{foodId:77},{grams:0},{grams:'125'},{slot:'午餐'},{extra:'字段'}]){
+    assert.equal((await api.correctPortion({...q,...bad})).status,'clarify');
+  }
+  assert.equal((await api.correctPortion({...q,version:q.version+1})).status,'conflict');
+  const p=await api.correctPortion(q);
+  assert.equal(p.unknown,true);assert.equal(p.after.remaining.kcal,null);
+  assert.equal((await api.correctPortion({...p},yes)).status,'clarify');
+  assert.equal((await api.correctPortion(p,{confirm:false})).status,'clarify');
+  assert.equal(g.writes().length,0);
+  const pair=await Promise.all([api.correctPortion(p,yes),api.correctPortion(p,yes)]);
+  assert.equal(pair.filter(v=>v.status==='saved').length,1);
+  assert.equal(g.writes().length,1);
 });
 
 test('整锅保留原料重，仅按净重和出锅重分餐，整餐营养估值视为实吃合计',async()=>{
@@ -571,7 +870,8 @@ test('跨日分页只读取请求的日期与类型，旧页重复必须被识�
   const offset=f.calls.length;
   const rows=await f.list({end:today,days:2});
   assert.equal(rows.length,5);assert.equal(rows[4].id,previous.item.id);
-  assert.deepEqual(f.calls.slice(offset).map(x=>x.name),['connect',...Array(5).fill('analyses')]);
+  assert.deepEqual(f.calls.slice(offset).map(x=>x.name),['connect',...Array(5).fill('analyses'),
+    'history','nutrition','history','history','nutrition','history']);
   assert.equal((await f.list({id:previous.item.id,end:prior})).length,1);
   assert.equal((await f.list({kind:'餐食照片',days:31})).length,2);
   assert.equal((await f.stage(video)).status,'same');
