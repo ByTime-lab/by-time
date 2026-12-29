@@ -445,6 +445,26 @@ test('同餐多计划须点选，在确认视图不展示任务编号、标题�
   assert.equal(a.status,'待办');assert.equal(b.status,'完成');assert.equal(f.day().meals.length,1);
 });
 
+test('运行时工具声明优先，缺少计划参数时不向对应接口发送未知参数',async()=>{
+  for(const permit of [false,true]){
+    const f=fixture();plannedBreakfast(f);
+    f.taskResolution='explicit/1';
+    f.access().inputSchemas={bytime_resolve_analysis:{properties:{action:{},version:{}}},
+      bytime_log_day:{properties:permit?{taskId:{},occurrence:{}}:{}}};
+    const {item}=await f.save(photo);
+    assert.equal(item.canRecord,permit);
+    if(!permit){
+      assert.equal(item.booking.mode,'unavailable');
+      assert.equal((await f.agent.resolve(item,book)).status,'clarify');
+      assert.equal(f.writes().length,1);
+    }else{
+      assert.equal(item.booking.linksAnalysis,false);
+      assert.equal((await f.agent.resolve(item,book)).status,'saved');
+      assert.equal(f.writes()[1].name,'log_day');
+    }
+  }
+});
+
 test('选择仅保存分析不改计划，确认前能力、计划或档案变化都不能复用',async()=>{
   for(const capability of [undefined,'explicit/1']){
     const f=fixture(),task=plannedBreakfast(f);

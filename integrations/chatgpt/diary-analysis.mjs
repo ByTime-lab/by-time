@@ -662,6 +662,8 @@ function mealBooking(s,row,view,day){
   const plans=mealPlans(day,slot);
   if(!plans.length)return {mode:'new',label:'确认记入'+slot,keepLabel,slot};
   const linked=s.hasMealTaskResolution();
+  if(!linked&&!s.hasMealTaskLog())return {mode:'unavailable',slot,keepLabel,
+    notice:'当前工具不能完成原用餐计划，请在原日记中核对。'};
   const choices=plans.map((t,i)=>{
     const items=t.meal.items;
     const grams=array(items,1,35)&&items.every(m=>number(m?.grams,.01,10000))?
@@ -808,7 +810,7 @@ export function createAnalysis(host){
     const view=itemView(row),writable=canWrite(s,RESOLVE),log=writable&&canWrite(s,'log_day');
     s.assertScope();
     const book=view.analysis?.kind===PHOTO&&row.state==='待确认'?mealBooking(s,row,view,day):undefined;
-    const ready=view.canRecord&&log;
+    const ready=view.canRecord&&log&&book?.mode!=='unavailable';
     return bind(items,{...view,...(book?{booking:book}:{}),canRecord:ready&&book?.mode!=='choose'},
       s,{today,row,writable,log,ready,...(book?{day}:{})});
   };
@@ -891,7 +893,7 @@ export function createAnalysis(host){
   }
   async function write(s,state){
     permissions(s,state);
-    if(state.mealTaskId)verify(state.legacyLog===!s.hasMealTaskResolution());
+    if(state.mealTaskId)verify(state.legacyLog===!s.hasMealTaskResolution()&&(!state.legacyLog||s.hasMealTaskLog()));
     current(s,state.before.day.date,state.before.day.version);
     let ack;
     try{ack=await s.call(state.legacyLog?'log_day':state.action?RESOLVE:SAVE,state.params,true)}
@@ -962,6 +964,7 @@ export function createAnalysis(host){
         verify(s.hasMealTaskResolution()===booking.linksAnalysis);
         mealTaskId=mealPlans(state.day,booking.slot)[number-1].id;
         legacyLog=!booking.linksAnalysis;
+        check(!legacyLog||s.hasMealTaskLog(),'unsupported');
       }
       const p=returned(row);
       let numeric={};

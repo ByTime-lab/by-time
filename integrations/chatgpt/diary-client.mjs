@@ -213,6 +213,17 @@ export function diarySession({getAccess,invoke}) {
     }
     return snap;
   }
+  // An adapter that has a tools/list snapshot may supply the declared input
+  // schemas. If provided, incomplete or conflicting declarations fail closed.
+  // No schema means the host still uses the baseline log_day contract.
+  const declared=(name,field)=>{
+    if(!Object.hasOwn(access,'inputSchemas'))return true;
+    const key='bytime_'+name;
+    const schema=access.inputSchemas;
+    if(!object(schema)||!Object.hasOwn(schema,key))return false;
+    const props=schema[key]?.properties;
+    return object(props)&&Object.hasOwn(props,field)&&object(props[field]);
+  };
   let mealTaskResolution=false;
   async function connect() {
     const c=await call('connect');
@@ -283,7 +294,9 @@ export function diarySession({getAccess,invoke}) {
     }
     return copy;
   }
-  return {allow,call,connect,day,access,generation,assertScope,hasMealTaskResolution:()=>mealTaskResolution};
+  return {allow,call,connect,day,access,generation,assertScope,
+    hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
+    hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
 }
 
 // Desktop slot rows are reminder clocks. The diary stores an adopted menu
@@ -399,8 +412,7 @@ function portionSummary(d,edit){
   const after={meal:meal(edit.input,edit.totals),totals,completed:false,remaining:four(k=>{
     if(totals[k]===null)return null;
     if(remaining[k]!==null)return (cents(remaining[k])+cents(total[k])-cents(totals[k]))/100;
-    const goal=d.nutrition?.targetKcal;
-    return k==='kcal'&&Number.isFinite(goal)&&goal>0&&nutrient(goal)?(cents(goal)-cents(totals[k]))/100:null;
+    return null;
   })};
   const unknown=[before,after].some(x=>macros.some(k=>x.totals[k]===null||x.remaining[k]===null||x.meal.totals[k]===null));
   return {before,after,unknown,...(unknown?{notice:'缺少摄入或目标依据的项目显示未知。'}:{}),
@@ -647,6 +659,7 @@ export function createDiary(host) {
     receipts.delete(receipt);
     if(d.version!==state.before.version||state.ack)return finish(s,state,state.ack,true);
     if(!sameSnapshot(d,state.before))return result('conflict');
+    if(state.edit.projection)return prepare(s,d,structuredClone(state.edit));
     return commit(s,state);
   }));
   return {said,undo,retry,extra,correctPortion};
