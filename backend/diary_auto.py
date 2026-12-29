@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS diary_training_remainder(
  day TEXT NOT NULL, version INTEGER NOT NULL, fingerprint TEXT NOT NULL,
  PRIMARY KEY(user_id,day)
 );
+-- Only a hold caused solely by this device's missing capability can be
+-- released on disconnect. Unknown, manual and ambiguous clocks stay held.
+CREATE TABLE IF NOT EXISTS diary_auto_window_wait(
+ user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, PRIMARY KEY(user_id,day),
+ FOREIGN KEY(user_id,day) REFERENCES diary_training_holds(user_id,day) ON DELETE CASCADE
+);
 -- Optional local browser transport. Never store a Site cookie, login URL or
 -- the browser's random tab key. Removing the grant also invalidates the tab.
 CREATE TABLE IF NOT EXISTS diary_browser(
@@ -261,10 +268,7 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
                    (UID,first,"training" not in target["scopes"]))
         db.execute("DELETE FROM diary_training_remainder WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
-        # A remote conflict cannot keep the local schedule locked once
-        # the user has explicitly removed that day from schedule sync.
-        db.execute("DELETE FROM diary_training_holds WHERE user_id=? AND (day<? OR ?)",
-                   (UID,first,"schedule" not in target["scopes"]))
+        release_window_waits(db,first,"schedule" not in target["scopes"])
         db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
         db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                    "WHERE user_id=? AND day>=? AND (day<? OR ?)", (UID,first,cfg["first"],changed))
@@ -278,9 +282,16 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
     return dict(again=True,conflicts=[],incoming=0,outgoing=0)
 
 
+def release_window_waits(db,first,all_days):
+    db.execute("""DELETE FROM diary_training_holds WHERE user_id=? AND (day<? OR ?)
+                  AND day IN (SELECT day FROM diary_auto_window_wait WHERE user_id=?)""",
+               (UID,first,all_days,UID))
+
+
 def disable(db):
     # Manual file transfers have separate consent. Do not remove their receipts.
     db.execute("DELETE FROM diary_outbox WHERE user_id=? AND json_extract(state,'$.auto') IS NOT NULL", (UID,))
+    release_window_waits(db,"",True)
     db.execute("DELETE FROM diary_auto WHERE user_id=?", (UID,))
 
 
@@ -892,6 +903,9 @@ class Cycle:
                 else:
                     self.wait_details.append(day)
             waiting=day in self.wait_minutes or day in self.wait_details
+            capability_only=waiting and not plan.get("trainingTimeHeld") and not any(
+                p["kind"]=="slot" and p["id"]=="training" and p["action"] in ("conflict","defer")
+                for p in plan["pairs"])
             if waiting:
                 self.holds.append(day)
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)",(UID,day))
@@ -909,7 +923,11 @@ class Cycle:
             # Even if no other operation can commit, an unresolved or
             # ambiguous clock must retire the stale local reminder now.
             if plan.get("trainingTimeHeld") and sync.hold_training(db,UID,day,True):
+                if capability_only:
+                    db.execute("INSERT INTO diary_auto_window_wait VALUES(?,?)",(UID,day))
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
+            if plan.get("trainingTimeHeld") and not capability_only:
+                db.execute("DELETE FROM diary_auto_window_wait WHERE user_id=? AND day=?",(UID,day))
             if "legacy-meals" in plan["warnings"]:
                 self.legacy.append(day)
             if "check-meals" in plan["warnings"] and day not in self.check_meals:

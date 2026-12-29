@@ -882,6 +882,9 @@ def acknowledge(store,db,uid,obj):
             consume_step_links(db,uid,day,state)
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
             if "schedule" in cfg["scopes"] and "trainingTimeHeld" in state:
+                if not state.get("auto") and state["trainingTimeHeld"]:
+                    # An independent manual review now owns the unresolved slot.
+                    db.execute("DELETE FROM diary_auto_window_wait WHERE user_id=? AND day=?",(uid,day))
                 hold_training(db,uid,day,state["trainingTimeHeld"])
             if "reviews" in state:
                 diary_reviews.save(db,uid,day,state["reviews"],automatic=bool(state.get("auto")))

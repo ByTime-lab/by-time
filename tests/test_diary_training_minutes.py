@@ -1,9 +1,10 @@
 """Per-day training time is schedule data. All profiles and transport here are synthetic."""
+from datetime import datetime
 from unittest import TestCase
 
 import test_day_agent as planner
 import test_diary_auto as fixture
-from backend import daily_tasks, diary_auto as auto, diary_records, diary_sync, week_agent
+from backend import daily_tasks, diary_auto as auto, diary_records, diary_sync, reminders, week_agent
 
 
 class Journal(fixture.Journal):
@@ -233,3 +234,39 @@ class TrainingMinutes(TestCase):
         self.cycle()
         self.assertIsNone(self.remote())
         self.assertFalse(any("trainingMinutes" in req for req in self.server.calls))
+
+    def test_disabled_legacy_sync_releases_only_its_own_wait_not_an_ambiguous_slot(self):
+        self.bind(supported=False)
+        self.edit(35)
+        self.cycle()
+        self.cycle()
+        with self.db:
+            auto.disable(self.db)
+        self.assertFalse(daily_tasks.training_time_held(self.db,2,self.day))
+        self.assertEqual(35,self.window())
+        now=datetime.fromisoformat(self.day+"T19:15")
+        with self.db:
+            event=reminders.claim(self.store,self.db,2,now,"test")
+            self.assertEqual(self.day+"T19:30",event["startAt"])
+            self.assertIsNone(reminders.claim(self.store,self.db,2,now,"web"))
+
+    def test_disabled_legacy_sync_cannot_release_a_hidden_slot(self):
+        self.bind(supported=False)
+        self.edit(35)
+        self.cycle()
+        self.server.records().update(hidden=[dict(kind="slot",id="training")],version=1)
+        self.cycle()
+        with self.db:
+            auto.disable(self.db)
+        self.assertTrue(daily_tasks.training_time_held(self.db,2,self.day))
+        self.assertEqual(35,self.window())
+
+    def test_manual_hold_predating_unsupported_automatic_sync_survives_disconnect(self):
+        self.bind(supported=False)
+        with self.db:
+            diary_sync.hold_training(self.db,2,self.day,True)
+        self.edit(35)
+        self.cycle()
+        with self.db:
+            auto.disable(self.db)
+        self.assertTrue(daily_tasks.training_time_held(self.db,2,self.day))
