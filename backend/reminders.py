@@ -600,6 +600,83 @@ def change(store, db, uid, data, now=None):
     return {'ok':True}
 
 
+def _slot_state(db, uid, day, key):
+    clocks = schedule.settings(db, uid)
+    meals = daily_tasks._meal_tasks(db, uid, day)
+    changes = {r[0]: r[1:] for r in db.execute(
+        "SELECT task,clock,status FROM daily_tasks WHERE user_id=? AND date=?", (uid,day))}
+    revision = daily_tasks._revisions(db,uid,day,changes,clocks,meals)[key]
+    start = day+'T'+(changes.get(key,(None,))[0] or meals.get(key,(None,))[0] or clocks[key])
+    return start, revision
+
+
+def _snooze_proof(db, uid, day, key):
+    # Changing the course may supersede the delivery row but must not restore
+    # it if the user changed the reminder, its controls or its authorization.
+    row = db.execute("""SELECT d.version,d.start_at,r.status,r.fire_at FROM reminder_delivery d
+        JOIN reminder_state r USING(user_id,date,task)
+        WHERE d.user_id=? AND d.date=? AND d.task=?""", (uid,day,key)).fetchone()
+    controls = db.execute("""SELECT date,setting,revision FROM reminder_controls WHERE user_id=? AND
+        ((date='' AND setting IN (?,'quietFrom','quietTo')) OR
+         (setting='mute' AND date BETWEEN date(?,'-1 day') AND date(?,'+1 day')))
+        ORDER BY date,setting""", (uid,TYPES[key][0],day,day))
+    return digest([uid,day,key,diary_guard.stamp(db,uid),tuple(row) if row else None,[tuple(r) for r in controls]])
+
+
+def day_undo_markers(db, uid, day, key, *, moved):
+    """Opaque evidence for a future snooze. No lease, claim ID or receipt."""
+    start, revision = _slot_state(db, uid, day, key)
+    at = _clock(datetime.fromisoformat(start) - timedelta(minutes=TYPES[key][1]))
+    saved = dict(start=start, at=at, moved=moved)
+    delivery = db.execute("""SELECT r.status,r.fire_at,s.task_revision FROM reminder_state r
+        JOIN reminder_delivery d USING(user_id,date,task)
+        LEFT JOIN reminder_snooze_guard s USING(user_id,date,task,version)
+        WHERE r.user_id=? AND r.date=? AND r.task=? AND d.start_at=? AND NOT d.superseded""",
+        (uid,day,key,start)).fetchone()
+    if delivery and delivery[0]=='later' and delivery[2]==revision:
+        saved.update(later=delivery[1], proof=_snooze_proof(db,uid,day,key))
+    elif moved and delivery and delivery[0] not in ('scheduled','cancel'):
+        saved['silenced'] = True
+    silent = db.execute("SELECT revision FROM reminder_controls WHERE user_id=? AND date=? AND setting=?",
+                        (uid,day,'silenced:'+key)).fetchone()
+    due = saved.get('later',at)
+    if silent and silent[0] in (_occurrence(db,uid,day,key,due),digest([uid,day,key,revision,due])):
+        saved['silenced'] = True
+    return saved
+
+
+def restore_day_markers(db, uid, day, key, saved, now):
+    """Bind only an unchanged, upcoming snooze to the restored local slot.
+
+    Moving away and back invalidates a pending dispatch. Never reopen that
+    lease or release an already elapsed alert during undo. A genuine later
+    edit has its own task revision and is not blocked by the silence marker.
+    """
+    start, revision = _slot_state(db, uid, day, key)
+    now = _local(now)
+    if saved is None:
+        # A pre-upgrade receipt proves only the restored slot. No previous
+        # lease/snooze is reusable; an elapsed alert may have been delivered.
+        due = datetime.fromisoformat(start) - timedelta(minutes=TYPES[key][1])
+        saved = dict(start=start, at=_clock(due), moved=True, silenced=due<=now)
+    if start != saved['start']:
+        return
+    due = saved['at']
+    if ('later' in saved and datetime.fromisoformat(saved['later']) >= now
+            and not saved.get('silenced') and saved['proof'] == _snooze_proof(db,uid,day,key)):
+        if saved['moved']:
+            _mark(db, uid, dict(date=day,task=key,at=saved['later'],startAt=start,attempts=0,
+                                channel=None,taskRevision=revision), 'later')
+        else:
+            # Shortening a workout does not change the time or the reminder.
+            db.execute("UPDATE reminder_snooze_guard SET task_revision=? WHERE user_id=? AND date=? AND task=?",
+                       (revision,uid,day,key))
+        return
+    if saved.get('silenced') or saved['moved'] and ('later' in saved or datetime.fromisoformat(due) < now):
+        db.execute("INSERT OR REPLACE INTO reminder_controls VALUES(?,?,?,?)",
+                   (uid,day,'silenced:'+key,_occurrence(db,uid,day,key,due)))
+
+
 def meal_undo_markers(db, uid, day, key):
     """Preserve only a valid snooze or missed-while-muted mark, never a claim."""
     if key not in daily_tasks.MEALS:
@@ -612,12 +689,7 @@ def meal_undo_markers(db, uid, day, key):
                         (uid,day,'silenced:'+key)).fetchone()
     if not silent and not (old and old['status']=='later' and old['task_revision']):
         return {}
-    clocks = schedule.settings(db, uid)
-    meals = daily_tasks._meal_tasks(db, uid, day)
-    changes = {r[0]: r[1:] for r in db.execute(
-        "SELECT task,clock,status FROM daily_tasks WHERE user_id=? AND date=?", (uid,day))}
-    revision = daily_tasks._revisions(db,uid,day,changes,clocks,meals)[key]
-    start = day+'T'+(changes.get(key,(None,))[0] or meals.get(key,(None,))[0] or clocks[key])
+    start, revision = _slot_state(db, uid, day, key)
     prior = old if old and start==old['start_at'] else None
     at = prior['fire_at'] if prior else start
     return dict(at=at, revision=revision,

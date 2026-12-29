@@ -9,7 +9,7 @@ import re
 from time import time
 
 from . import (daily_tasks, day_choices, day_context, diary_guard, diary_records, metric_changes,
-               next_training, schedule, week_agent, workout_sets)
+               next_training, reminders, schedule, week_agent, workout_sets)
 from .diary_sync import digest, encode
 
 SCHEMA="""
@@ -116,8 +116,10 @@ def _can_reduce(db,uid,row):
             (uid,key,uid,key)).fetchone()
 
 
-def _change_plan(store,db,uid,day,option,snap):
+def _change_plan(store,db,uid,day,option,snap,now):
     before,after=option["before"],option["after"]
+    moved=before["clock"]!=after["clock"]
+    marks=snap["alerts"]={"training":reminders.day_undo_markers(db,uid,day,"training",moved=moved)}
     snap["window"]=week_agent._raw_slot(db,uid,day)
     snap["removed"]=[]
     snap["reduced"]=[]
@@ -138,16 +140,23 @@ def _change_plan(store,db,uid,day,option,snap):
             snap["removed"].append(dict(id=ident,data=raw,stable=diary_records._linked_key(db,uid,"work",ident),
                 **{k:entry[k] for k in ("setGroup","setIndex","phaseOverride") if k in entry}))
             store.write(db,uid,"workouts","DELETE",ident,{})
-    if before["clock"]!=after["clock"]:
+    if moved:
         daily_tasks.update(db,uid,day,dict(task="training",clock=after["clock"]))
     if before["minutes"]!=after["minutes"]:
         _set_window(db,uid,day,after["minutes"])
+    if not moved:
+        reminders.restore_day_markers(db,uid,day,"training",marks["training"],now)
     if before["dinner"]!=after["dinner"]:
+        marks["dinner"]=reminders.day_undo_markers(db,uid,day,"dinner",moved=True)
         snap["dinner"]=_clock(db,uid,day,"dinner")
         daily_tasks.update(db,uid,day,dict(task="dinner",clock=after["dinner"]))
 
 
-def _revert_plan(store,db,uid,day,snap):
+def _revert_plan(store,db,uid,day,snap,now):
+    marks=snap.get("alerts",{})
+    if "training" in marks and not marks["training"]["moved"]:
+        # Keep a deliberate snooze or silence made since a duration-only change.
+        marks["training"]=reminders.day_undo_markers(db,uid,day,"training",moved=False)
     for row in snap["removed"]:
         target=row["id"]
         stable=row["stable"]
@@ -172,6 +181,8 @@ def _revert_plan(store,db,uid,day,snap):
     _set_window(db,uid,day,slot["minutes"])
     if "dinner" in snap:
         _restore_clock(db,uid,day,"dinner",snap["dinner"])
+        reminders.restore_day_markers(db,uid,day,"dinner",marks.get("dinner"),now)
+    reminders.restore_day_markers(db,uid,day,"training",marks.get("training"),now)
 
 
 def _undo(store,db,uid,now,data):
@@ -184,7 +195,7 @@ def _undo(store,db,uid,now,data):
         return dict(result,repeated=True)
     week_agent._safe(db,uid,[day])
     if "window" in snap:
-        _revert_plan(store,db,uid,day,snap)
+        _revert_plan(store,db,uid,day,snap,now)
     if "metric" in snap:
         metric=snap["metric"]
         if metric["created"]:
@@ -231,7 +242,7 @@ def _apply(store,db,uid,now,data):
     sleep=_sleep(store,db,uid,day,limits,data.get("recordSleep"),snap)
     blocked=data.get("lockDinner") and "dinner" in option["changed"]
     if not blocked:
-        _change_plan(store,db,uid,day,option,snap)
+        _change_plan(store,db,uid,day,option,snap,now)
     ctx=day_context.snapshot(store,db,uid,now)
     task=ctx["training"]
     result=dict(ok=not blocked and sleep!="conflict",sleep=sleep,applied=not blocked,date=day,
