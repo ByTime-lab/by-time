@@ -228,7 +228,19 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
     local:{slot:"午餐",dishes:[{name:"番茄牛肉",portionGrams:125}]},cloud:{slot:"午餐",dishes:[{name:"番茄牛肉",portionGrams:165}]}},
     {action:'conflict',date:"2026-01-12",kind:"work",token:"b".repeat(64),label:"训练",
      local:null,cloud:{name:"平板卧推",phase:"正式",sets:3,completedSets:3,reps:8,kg:70}}];
-  await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(changes)}});true`);
+  const paired=changes.map((p,i)=>({...changes[0],date:p.date,token:p.token,pairedWith:changes[1-i].date}));
+  await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(paired)},waitPairs:${JSON.stringify(paired.map(p=>p.date))}});true`);
+  await simulate();await has("有 2 项冲突");
+  await click('[name=decision-0][value=cloud]');
+  assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),true);
+  await has("还需选择 1 项");await fits();
+  await click('[name=decision-1][value=local]');
+  assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),false);
+  await js("info.conflicts[0].token='e'.repeat(64);info.conflicts[1].token='f'.repeat(64)");
+  await simulate();await sleep(100);
+  assert.equal(await js("document.querySelectorAll('.ad-conflict input:checked').length"),0);
+  assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),true);
+  await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(changes)},waitPairs:[]});true`);
   await simulate();await has("有 2 项冲突");await has("已删除");await fits();
   assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),true);
   await click('[name=decision-0][value=cloud]');

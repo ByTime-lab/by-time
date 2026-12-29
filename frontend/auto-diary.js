@@ -321,9 +321,19 @@
   function conflict(p,i){
     const overlap=p.action==='overlap';
     const options=overlap?['local','cloud','both']:['local','cloud'];
-    return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?(p.kind==='meal'?'餐食可能重复':'训练可能重复'):esc(p.label||'记录冲突'))+'</legend>'+
+    return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?(p.kind==='meal'?'餐食可能重复':'训练可能重复'):esc(p.label||'记录冲突'))+
+      (p.pairedWith?' · 关联 '+esc(p.pairedWith):'')+'</legend>'+
       options.map(k=>'<label><input type="radio" data-key="'+esc(p.token)+'" name="decision-'+i+'" value="'+k+'" '+(choices[p.token]===k?'checked':'')+'><span><b>'+
         ({local:'本机',cloud:'私有日记',both:'两份都保留'})[k]+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
+  }
+  function updateResolve(body,s){
+    const button=body.querySelector('[data-ad="resolve"]');
+    if(!button)return;
+    const paired=(s.conflicts||[]).filter(p=>p.pairedWith);
+    const started=new Set(paired.filter(p=>choices[p.token]).flatMap(p=>[p.date,p.pairedWith]));
+    const left=paired.filter(p=>started.has(p.date)&&!choices[p.token]).length;
+    button.disabled=!!left||!Object.keys(choices).length||s.code==='syncing';
+    button.textContent=left?'跨日改餐还需选择 '+left+' 项':'应用所选版本';
   }
   function render(s){
     if(s.enabled)selection=null;
@@ -380,8 +390,7 @@
     if(remaining)remaining.textContent=(s.claimed?'确认剩余 ':'链接有效期 ')+Math.floor(s.seconds/60)+' 分 '+s.seconds%60+' 秒';
     const summary=body.querySelector('.ad-last');
     if(summary)summary.textContent=(s.checked?'上次核对 ':'')+time(s.checked);
-    const resolve=body.querySelector('[data-ad="resolve"]');
-    if(resolve)resolve.disabled=!Object.keys(choices).length||s.code==='syncing';
+    updateResolve(body,s);
     const run=body.querySelector('[data-ad="sync"]');
     if(run)run.disabled=s.code==='syncing';
   }
@@ -456,7 +465,7 @@
       const el=e.target;
       if(el.dataset.key){
         choices[el.dataset.key]=el.value;
-        dialog.body.querySelector('[data-ad="resolve"]').disabled=false;
+        updateResolve(dialog.body,state);
       }
     });
     dialog.body.addEventListener('submit',e=>{

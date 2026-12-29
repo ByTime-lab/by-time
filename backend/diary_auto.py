@@ -553,7 +553,7 @@ def conflict_token(consent, version, item):
     return digest([consent,version,{k:v for k,v in item.items() if k!="token"}])
 
 
-def split_plan(plan, cfg, choices, db):
+def split_plan(plan, cfg, choices, db, *, meal_context=None):
     """Keep unresolved pairs on their old baseline, even on partially synced days."""
     from . import diary_guard
     consent = diary_guard.stamp(db,UID)
@@ -567,6 +567,10 @@ def split_plan(plan, cfg, choices, db):
             options[key] = "local" if item["local"] is None else "cloud"
         else:
             token = conflict_token(consent,plan["version"],item)
+            if meal_context and item["kind"] == "meal":
+                # Do not reuse a single-day decision for a paired change or
+                # vice versa. The client still receives only an opaque token.
+                token = digest([meal_context, token])
             chosen = choices.get(token)
             allowed = ("local","cloud","both") if item["action"] == "overlap" else ("local","cloud")
             if chosen in allowed:
@@ -661,6 +665,7 @@ class Cycle:
         self.wait_pairs = []
         self.meal_pairs = {}
         self.pair_index = {}
+        self.pair_context = {}
         self.checked_pairs = set()
         self.wait_details = []
         self.wait_minutes = []
@@ -1020,6 +1025,14 @@ class Cycle:
     def process(self, day):
         from . import diary_photo_dispatch
         if day in self.wait_pairs:
+            # Today runs first. A pending receipt on its peer can otherwise
+            # block that same peer on every restart. Drain only pre-existing
+            # automatic batches, then re-read both dates from a fresh index.
+            with self.locked() as db:
+                pending = db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?",
+                                     (UID,day)).fetchone()
+            if pending and not self.resume(day):
+                self.again=True
             return
         cfg = one(self.cfg,day)
         if self.resume(day):
@@ -1074,7 +1087,7 @@ class Cycle:
                 plan.pop("retryMetadata",None)
                 if "trainingTimeHeld" in plan:
                     plan["trainingTimeHeld"]=True
-            plan,options,issues = split_plan(plan,config,self.choices,db)
+            plan,options,issues = split_plan(plan,config,self.choices,db,meal_context=self.pair_context.get(day))
             self.conflicts.extend(issues)
             if waiting:
                 plan["partial"]=True

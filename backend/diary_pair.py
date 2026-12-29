@@ -44,7 +44,7 @@ def _pending(db, day):
             db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID, day)).fetchone())
 
 
-def _pick(cycle, db, day, data, marker):
+def _read(cycle, db, day, data, marker):
     config = auto.one(cycle.cfg, day)
     cfg, plans, _ = sync.compare(cycle.store, db, UID, {**config, "bundle":data})
     require(len(plans) == 1 and plans[0]["version"] == cycle.latest.get(day))
@@ -52,26 +52,30 @@ def _pick(cycle, db, day, data, marker):
     # The linked meal must be an ordinary, visible row on this exact day.
     rows = [p for p in plan["pairs"] if p["kind"] == "meal" and p["remoteId"] == marker["id"]]
     if len(rows) != 1 or plan["warnings"]:
-        return None, []
+        return None
     row = rows[0]
     require(row["cloud"] and not records.has_analysis("meal", row["cloud"]))
     # Leave all training, reminders, photo releases, and unrelated corrections
     # to the usual per-day merge, with its existing rules and receipt checks.
     meals = {**plan,"pairs":[p for p in plan["pairs"] if p["kind"] == "meal"]}
-    filtered, choices, conflicts = auto.split_plan(meals, cfg, cycle.choices, db)
+    return meals, cfg, row
+
+
+def _pick(cycle, db, meals, cfg, row, context):
+    filtered, choices, conflicts = auto.split_plan(meals, cfg, cycle.choices, db, meal_context=context)
     if conflicts:
-        return None, conflicts
+        return None
     related = [p for p in filtered["pairs"] if p is row or
                ("group" in row and p.get("group") == row["group"])]
     if not related:
-        return None, []
+        return None
     pulls, pushes, bases = sync.select_ops({**meals, "pairs":related}, choices)
     # A local choice still travels through the original outbox. Do not forge
     # a remote acknowledgement for it. Same rows need no second local write.
     if pushes or not pulls:
-        return (), []
+        return ()
     require(len(pulls) == len(bases) == 1 and pulls[0]["value"] == row["cloud"])
-    return (pulls[0], bases[0]), []
+    return pulls[0], bases[0]
 
 
 def _apply(store, db, day, op, base):
@@ -124,29 +128,42 @@ def receive(cycle, day, data):
     with cycle.locked() as db:
         if any(_pending(db, d) for d in days):
             return _hold(cycle, days)
-        waiting = False
+        inputs = {}
         slots = []
         for d, packet in ((day, data), (peer, other)):
-            patch, issues = _pick(cycle, db, d, packet, cycle.meal_pairs[d])
-            matches = [row["value"] for row in packet["days"][0]["records"] if row["kind"] == "meal" and
-                       row["id"] == cycle.meal_pairs[d]["id"]]
-            if len(matches) != 1:
+            inputs[d] = _read(cycle, db, d, packet, cycle.meal_pairs[d])
+            if not inputs[d]:
                 return _hold(cycle, days)
-            meal = matches[0]
+            meal = inputs[d][2]["cloud"]
             require(sum(i["foodId"] == marker["foodId"] for dish in meal["dishes"]
                         for i in dish.get("items", [])) == 1)
             slots.append(meal["slot"])
-            cycle.conflicts.extend(issues)
+        if slots[0] != slots[1]:
+            return _hold(cycle, days)
+        # Stable even if the next cycle reads the opposite day first. Bind
+        # both revisions, local snapshots, row identities and the pairing.
+        context = sync.digest(["meal-pair/1", [
+            [d, cycle.meal_pairs[d], inputs[d][0]["localHash"], inputs[d][0]["pairs"]]
+            for d in sorted(days)]])
+        waiting = False
+        for d in days:
+            patch = _pick(cycle, db, *inputs[d], context)
             if patch is None:
                 waiting = True
             elif patch:
                 accepted.append((d, *patch))
-        if waiting or slots[0] != slots[1]:
+        if waiting:
+            # Both decisions are needed in the same attempt. Return the
+            # complete list so a partially selected row stays on screen.
+            for d, (meals, cfg, _) in inputs.items():
+                _, _, issues = auto.split_plan(meals, cfg, {}, db, meal_context=context)
+                cycle.conflicts.extend({**issue, "pairedWith":cycle.meal_pairs[d]["day"]} for issue in issues)
             return _hold(cycle, days)
         for entry in accepted:
             _apply(cycle.store, db, *entry)
         if accepted:
             db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
+    cycle.pair_context.update(dict.fromkeys(days, context))
     cycle.incoming += len(accepted)
     cycle.checked_pairs.update((stamp, (peer, marker["version"], marker["key"], day, version)))
     return True
