@@ -212,6 +212,26 @@ class DayAgent(TestCase):
         self.assertEqual(override["context"]["previous"]["recordIds"],[self.old])
         self.assertEqual(override["options"][0]["mainExercise"],4)
 
+    def test_arrival_follows_consecutive_busy_spans_and_never_promises_a_full_session(self):
+        for a,b in [("19:15","19:30"),("19:35","20:00")]:
+            schedule.add_busy(self.db,self.uid,self.d,dict(start=a,end=b))
+        day=self.preview(commute=15)
+        self.assertEqual(day["options"],[])
+        self.assertEqual(day["reason"],"按忙闲和通勤，最早可在 20:15 到达。")
+        schedule.add_busy(self.db,self.uid,self.d,dict(start="20:20",end="20:40"))
+        short=self.preview(commute=15)
+        self.assertEqual(short["reason"],"按忙闲和通勤，最早可在 20:15 到达。该时段不足以完成主项和热身。")
+        self.assertEqual(self.preview(commute=15,lockDinner=True)["reason"],short["reason"])
+        schedule.add_busy(self.db,self.uid,self.d,dict(start="20:15",end="21:46"))
+        self.assertEqual(self.preview(commute=15)["reason"],"今天没有足够的出发时间。")
+
+    def test_late_departure_checks_other_events_and_locked_meal(self):
+        self.now=self.now.replace(hour=19,minute=25)
+        schedule.add_busy(self.db,self.uid,self.d,dict(start="19:38",end="20:20"))
+        self.assertEqual(self.preview(commute=10)["reason"],"按忙闲和通勤，最早可在 19:35 到达。该时段不足以完成主项和热身。")
+        self.assertEqual(self.preview(commute=15)["reason"],"按忙闲和通勤，最早可在 20:35 到达。")
+        self.assertEqual(self.preview(commute=15,lockDinner=True)["reason"],"按忙闲和通勤，最早可在 21:15 到达。")
+
     def test_transaction_rolls_back_all_writes_and_later_sleep_is_protected(self):
         view=self.preview()
         before=self.rows()

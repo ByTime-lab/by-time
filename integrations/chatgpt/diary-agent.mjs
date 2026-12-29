@@ -3,6 +3,8 @@
 import {createDiary,diarySession,issueCode,result,validDate,hasPendingMeal} from './diary-client.mjs';
 import {createTraining,dayLedger,trainingIssue,structuredInput} from './diary-training.mjs';
 import {reference,values} from './diary-food.mjs';
+import {createDayActions} from './diary-day.mjs';
+import {faults as dayIssues} from './diary-day-check.mjs';
 
 const slots=['早餐','午餐','晚餐','加餐','其他'];
 const four=fn=>Object.fromEntries(['kcal','protein','carbs','fat'].map(k=>[k,fn(k)]));
@@ -24,7 +26,7 @@ const check=(ok,code='clarify')=>{
 };
 const safe=async work=>{
   try{return await work()}
-  catch(e){return result(issues.get(e)??trainingIssue(e)??issueCode(e))}
+  catch(e){return result(issues.get(e)??dayIssues.get(e)??trainingIssue(e)??issueCode(e))}
 };
 const base=['intent','mode','date'];
 const authorized=opts=>{
@@ -92,6 +94,7 @@ export function createAgent(source){
     try{return await fn()}finally{active=null}
   }
   const diary=createDiary(host,{projectDay:chart}),training=createTraining(host);
+  const day=createDayActions(source);
   const drafts=new WeakMap(),handles=new WeakMap();
   let owner;
   try{owner=diarySession(host)}catch{/* report on first operation */}
@@ -216,6 +219,7 @@ export function createAgent(source){
   }
   async function prepare(raw,prior){
     const q=structuredInput(raw);
+    if(q.intent==='adjust')return day.prepare(q);
     check(only(q,[...base,'slot','foodId','grams','basis','mealNumber','items','taskId','setNumber',
       'name','movementNumber','successes','failedReps','kg','rpe','rir','side','remainingMinutes']));
     check(['apply','preview','simulate','read'].includes(q.mode));
@@ -266,6 +270,7 @@ export function createAgent(source){
   }
   async function commit(p,opts){
     scope();
+    if(day.hasDraft(p))return day.confirm(p,opts);
     const e=drafts.get(p);
     check(e&&authorized(opts));
     drafts.delete(p);
@@ -275,6 +280,7 @@ export function createAgent(source){
   }
   async function revisit(action,receipt,opts){
     scope();
+    if(day.hasReceipt(receipt))return day.revisit(action,receipt,opts);
     const e=handles.get(receipt);
     check(e&&authorized(opts)&&(action==='retry'?receipt.status==='pending':receipt.undoable));
     const {today}=await session();
@@ -286,7 +292,9 @@ export function createAgent(source){
   return Object.freeze({
     resume:(q={})=>safe(async()=>{scope();const r=await training.resume(q);scope();return r}),
     execute:(frame,opts,prior)=>safe(async()=>{
-      const q=structuredInput(frame),initial=authorized(opts);
+      const q=structuredInput(frame);
+      if(q.intent==='adjust')return prepare(q,prior);
+      const initial=authorized(opts);
       const p=await prepare(q,prior);
       return p.status==='preview'&&p.writable&&q.mode==='apply'&&initial&&authorized(opts)?commit(p,opts):p;
     }),

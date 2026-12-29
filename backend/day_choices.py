@@ -103,10 +103,6 @@ def preview(ctx,limits,now):
         return stop("已经开始训练，不再安排出发通勤。")
     travel=limits.get("commute",0)
     departure=start-travel
-    if departure<current:
-        return stop(f"算上路程，最早 {schedule.clock(current+travel)} 到达。" if current+travel<1440
-                    else "按这个通勤时间，今天来不及到达。")
-    earliest=departure
     spans=sorted((b["start"],b["end"]) for b in ctx["busy"])
     assumptions=[]
     if "meeting" in limits:
@@ -118,11 +114,6 @@ def preview(ctx,limits,now):
             spans=sorted(spans+[(a,b)])
         if "start" not in meet:
             assumptions.append("未给出开会时间，暂不在会议结束前安排新项目。")
-    conflict=_overlaps(spans,earliest,start+1)
-    if conflict:
-        proposed=conflict[1]+travel
-        return stop((f"按忙闲和通勤，最早可在 {schedule.clock(proposed)} 开始，请确认新的开练时间。"
-                     if proposed<1440 else "今天没有足够的出发时间。"))
     bed=minutes(ctx["bed"])
     bed=bed if bed>=12*60 else 1440
     limit=min(minutes(ctx["end"]),bed)
@@ -134,6 +125,31 @@ def preview(ctx,limits,now):
     # An adopted dinner with an explicit duration can only move intact.
     if dinner["accepted"]:
         meal_length=dinner["minutes"]
+    gear=limits.get("equipment",ctx["equipment"])
+    if "equipment" in limits and not set(gear)<=set(ctx["equipmentChoices"])|{"徒手"}:
+        raise ValueError("本次器械列表已变化，请重新选择。")
+    if departure<current or _overlaps(spans,departure,start+1):
+        # Another meeting may start during the new commute. Keep the locked
+        # dinner intact, and distinguish being able to arrive from being
+        # able to complete even the shortest training session.
+        obstacles=spans
+        if dinner["movable"] and locked:
+            obstacles=sorted(spans+[(old,old+meal_length)])
+        next_departure=max(current,departure)
+        for a,b in obstacles:
+            if a>next_departure+travel:
+                break
+            next_departure=max(next_departure,b)
+        arrival=next_departure+travel
+        if arrival>=limit:
+            return stop("今天没有足够的出发时间。")
+        until=min([arrival+length,limit]+[a for a,_ in obstacles if a>arrival])
+        check=day_fit.fit(task["rows"],until-next_departure,keep=limits.get("keep"),
+                          equipment=gear,commute=travel,rest_remaining=limits.get("restRemaining"))
+        reason=f"按忙闲和通勤，最早可在 {schedule.clock(arrival)} 到达。"
+        if not check["feasible"] and check["required"]:
+            reason+="该时段不足以完成主项和热身。"
+        return stop(reason)
     if dinner["movable"] and locked:
         if _overlaps(spans+[(departure,start+1)],old,old+meal_length) or old<current or old+meal_length>bed:
             return stop("固定晚餐和已知安排冲突，请调整开练时间或解除晚餐锁定。")
@@ -148,9 +164,6 @@ def preview(ctx,limits,now):
         assumptions.append(f"考虑后续安排，本次最多 {available} 分钟。")
     if travel:
         assumptions.append(f"另计单程通勤 {travel} 分钟，{schedule.clock(departure)} 出发。")
-    gear=limits.get("equipment",ctx["equipment"])
-    if "equipment" in limits and not set(gear)<=set(ctx["equipmentChoices"])|{"徒手"}:
-        raise ValueError("本次器械列表已变化，请重新选择。")
     if gear is None and ctx["equipmentChoices"]:
         assumptions.append("未提供器械，暂按现有动作所需器械可用。")
     if "sleep" in limits:

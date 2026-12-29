@@ -12,6 +12,7 @@ import {createAnalysis,weighPhotoMeal} from '../integrations/chatgpt/diary-analy
 import {createTraining} from '../integrations/chatgpt/diary-training.mjs';
 import {createDiaryCheck} from '../integrations/chatgpt/diary-check.mjs';
 import {v3Contract} from './worker_v3.mjs';
+import {adjustContract} from './worker_adjust.mjs';
 
 const driver=fileURLToPath(new URL('./desktop_site_worker.mjs',import.meta.url));
 const yes={confirm:true};
@@ -44,8 +45,9 @@ async function offline(){
     return next(id,ctx);
   }});
 }
-function worker(cwd){
-  const preload='await ('+offline.toString()+')()';
+function worker(cwd,adjust=false){
+  const preload='await ('+offline.toString()+')()'+(adjust?
+    ';const date=new Date(Date.now()+28800000).toISOString().slice(0,10);Date.now=()=>Date.parse(date+"T09:10:00+08:00");':'');
   const child=spawn(process.execPath,['--no-warnings','--permission',
     ...['drizzle','dist/server',driver].map(p=>'--allow-fs-read='+resolve(cwd,p)),
     '--import=data:text/javascript,'+encodeURIComponent(preload),driver],
@@ -424,18 +426,21 @@ async function integrated({send,automatic}){
 const root=process.argv[2]??process.env.BYTIME_WORKER_BUILD;
 const fullDay=process.argv[3]==="--day";
 const agentV3=process.argv[3]==="--v3";
-if(!root||process.argv.length>(fullDay||agentV3?4:3)){
+const adjust=process.argv[3]==="--adjust";
+if(!root||process.argv.length>(fullDay||agentV3||adjust?4:3)){
   console.error('缺少本机构建。请使用 Node 24，传入授权构建根目录或设置 BYTIME_WORKER_BUILD。');
   process.exitCode=2;
 }else{
   try{
-    const connection=worker(buildRoot(root));
+    const connection=worker(buildRoot(root),adjust);
     let count;
     try{
-      count=agentV3?await v3Contract(connection,adapter,label=>{stage=label}):
+      count=adjust?await adjustContract(connection,adapter,desktop,label=>{stage=label}):
+        agentV3?await v3Contract(connection,adapter,label=>{stage=label}):
         fullDay?await integrated(connection):await run(connection);
     }finally{await connection.close()}
-    if(agentV3)console.log('对话执行契约通过。已读 '+count+' 项声明，核对计划、餐图、改量、重放和逐组接续。无外部调用。');
+    if(adjust)console.log('当日试排与接续核对通过，共 '+count+' 次合成日回读。未向外发送任何提醒。');
+    else if(agentV3)console.log('对话执行契约通过。已读 '+count+' 项声明，核对计划、餐图、改量、重放和逐组接续。无外部调用。');
     else if(fullDay)console.log('合成日通过。已核对 '+count+' 组实绩、两次重启及空闲回读。未发送通知。');
     else console.log('离线契约通过。已核对一餐、两条分析、'+count+' 组训练及改期前后的只读提醒候选。未验证真实推送。');
   }catch{

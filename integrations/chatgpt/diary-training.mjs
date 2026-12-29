@@ -376,6 +376,10 @@ const goalTerms=new Set([
   ...exercises.flatMap(e=>e[5]), ...'fat-loss 减脂 muscle-gain 增肌 maintenance 维持体重 recomposition 改善身体组成 max-strength 提升最大力量 relative-strength 提升相对力量 power 提升爆发力 strength-endurance 提升力量耐力 aerobic 提升有氧耐力 running 跑步耐力 speed 短跑加速与速度 agility 敏捷与变向 hybrid 混合体能赛 powerlifting 力量举三项 squat 深蹲专项 bench 卧推专项 deadlift 硬拉专项 pull-up 引体向上专项 overhead-press 推举专项 rowing 划船机专项 movement-specialty 指定动作专项 technique 改善运动技术 mobility 改善活动度 consistency 建立训练习惯'.split(' ')
 ]);
 const equipmentTerms=new Set(['健身房','家用','徒手','弹力带',...exercises.map(e=>e[3])]);
+// Checked projections shared by the day planner and execution cards.
+export {id as recordId,readDay as readTrainingDay,mealLedger,exercise as knownExercise};
+export const isGoal=v=>goalTerms.has(v);
+export const isEquipment=v=>equipmentTerms.has(v);
 const terms=(values,dict)=>Array.isArray(values)?[...new Set(values.filter(x=>dict.has(x)))]:[];
 // Only fixed labels and projections of checked numbers can enter the model
 // context. Do not try to recognize all possible names, URLs or secrets.

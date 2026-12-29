@@ -36,6 +36,8 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & node tests/agent_worker_contract.mjs $WorkerBuild --v3
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node tests/agent_worker_contract.mjs $WorkerBuild --adjust
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             [Environment]::SetEnvironmentVariable('BYTIME_TEST_PY_LAUNCHER', $previousLauncher, 'Process')
         }
