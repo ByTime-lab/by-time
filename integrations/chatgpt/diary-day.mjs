@@ -42,6 +42,7 @@ export function createDayActions(host){
   async function prepare(q){
     const c=parseAdjust(q);
     const {s,date}=await session(q.date);
+    const start=Date.now();
     const p=await s.call('next_plan',{date,adjustDay:c});
     const d=await readTrainingDay(s,date);
     scope();
@@ -49,8 +50,10 @@ export function createDayActions(host){
     if(!data.options.length)return reply(data.question?'clarify':'preview',data);
     let writable=q.mode==='preview';
     try{s.allow('schedule',true)}catch{scope();writable=false}
-    const view=reply('preview',{...data,writable,validSeconds:p.validSeconds});
-    if(writable)drafts.set(view,{date,d,c,token:p.token});
+    const until=start+p.validSeconds*1000,now=Date.now();
+    check(start<=now&&now<until);
+    const view=reply('preview',{...data,writable,validSeconds:Math.ceil((until-now)/1000)});
+    if(writable)drafts.set(view,{date,d,c,token:p.token,start,until});
     return view;
   }
 
@@ -59,10 +62,20 @@ export function createDayActions(host){
     receipts.set(r,{op});
     return r;
   };
-  function validAck(ack,op){
-    check(ack?.current===true&&ack.date===op.date&&ack.version===op.before.version+1&&equal(ack.ids,op.ids)&&
-      typeof ack.duplicate==='boolean'&&integer(ack.undoSeconds,0,900));
+  function validAck(ack,op,duplicateOnly){
+    const version=op.before.version+1;
+    check(typeof ack?.current==='boolean'&&ack.date===op.date&&equal(ack.ids,op.ids)&&
+      typeof ack.duplicate==='boolean'&&(!duplicateOnly||ack.duplicate)&&integer(ack.undoSeconds,0,900));
+    // A repeated, superseded request can carry the *latest* version.
+    if(ack.current)check(ack.version===version);
+    else check(ack.undoSeconds===0&&(ack.duplicate?integer(ack.version,version+1,Number.MAX_SAFE_INTEGER):
+      ack.version===version));
   }
+  const valid=({start,until},now=Date.now())=>start<=now&&now<until;
+  const expired=op=>reply('conflict',{date:op.date,undoable:false,
+    notice:'本次操作已超时，请核对当日记录后重新选择。'});
+  const superseded=(op,d)=>reply('conflict',{date:op.date,version:d.version,accepted:true,undoable:false,
+    notice:'原请求已受理，随后日记有变动。请按最新记录核对，勿重复提交。'});
   async function refresh(op){
     if(op.action!=='apply')return reply('conflict',{date:op.date});
     try{
@@ -84,14 +97,24 @@ export function createDayActions(host){
       checkState(current,op.before,v);
     }else if(retry&&current.version===v+1){
       checkState(current,op.after,v+1);
+    }else if(retry&&op.ack&&current.version>v+1&&current.version>=op.ack.version){
+      return superseded(op,current);
     }else return refresh(op);
     if(!op.ack){
+      // Revalidate the signed-in day after a slow history read. A rollover
+      // here must not be discovered only after the schedule has changed.
+      check(await s.connect()===date);
+      check(s.hasDayAdjustment(),'unsupported');
       check(op.approved(),'authorization');
       scope();
+      const sent=Date.now();
+      if(!valid(op,sent))return expired(op);
       try{
         const ack=await s.call('schedule',op.args,true);
-        validAck(ack,op);
+        validAck(ack,op,current.version===v+1);
         op.ack=ack;
+        // Slow readback must consume rather than extend the undo window.
+        op.undo={start:sent,until:sent+ack.undoSeconds*1000};
       }catch(e){
         if(code(e)==='rejected'||code(e)==='conflict')return refresh(op);
         if(['authorization','unsupported'].includes(code(e)))throw e;
@@ -107,14 +130,15 @@ export function createDayActions(host){
       if(code(e)==='failed')return pending(op);
       throw e;
     }
+    if(after.version>v+1&&after.version>=op.ack.version)return superseded(op,after);
+    check(op.ack.current);
     checkState(after,op.after,v+1);
     const undo=op.action==='undo';
-    const undoable=!undo&&op.ack.undoSeconds>0&&Date.now()<op.expires;
     const item=op.option;
     const before=undo?item.after:item.before;
     const updated=!op.locked;
     const view={
-      date,version:after.version,action:op.action,undoable,ids:op.ids,taskId:item.changed[0],
+      date,version:after.version,action:op.action,ids:op.ids,taskId:item.changed[0],
       before:updated?before:item.before,after:updated?(undo?item.before:item.after):item.before,
       trainingChanged:updated,sleepChanged:op.ids.includes('recovery'),sleepHours:after.recovery.sleepHours??null,
       keptSets:updated&&!undo?item.keptSets:item.keptSets+item.removedSets,
@@ -128,7 +152,8 @@ export function createDayActions(host){
       catch(e){if(code(e)==='authorization')throw e;view.needsPreview=true}
     }
     scope();
-    const r=reply(retry||op.ack.duplicate?'recovered':'saved',view);
+    const undoable=!undo&&valid(op.undo);
+    const r=reply(retry||op.ack.duplicate?'recovered':'saved',{...view,undoable});
     if(undoable)receipts.set(r,{op,after});
     return r;
   }
@@ -145,7 +170,7 @@ export function createDayActions(host){
     const o=approved(opts,'apply');
     const option=p.options.find(r=>r.choice===o.choice);
     check(option,'clarify');
-    const {date,d,c,token}=e;
+    const {date,d,c,token,start,until}=e;
     const {next,ids,locked:fixed}=planned(d,option,c,o.recordSleep,o.lockDinner);
     const checkOptions=()=>equal(o,approved(opts,'apply'));
     return locked(async()=>{
@@ -154,7 +179,7 @@ export function createDayActions(host){
       if(fixed&&!ids.length)return prepare({intent:'adjust',mode:'preview',date,...c,lockDinner:true});
       const adjustDay={action:'apply',constraints:c,token,requestId:crypto.randomUUID(),...o};
       return submit({action:'apply',args:{date,version:d.version,adjustDay},ids,date,before:d,after:next,approved:checkOptions,
-        option,locked:fixed,expires:Date.now()+900000},false);
+        option,locked:fixed,start,until},false);
     });
   }
   async function revisit(action,r,opts){
@@ -167,12 +192,12 @@ export function createDayActions(host){
       const {op,after}=state;
       receipts.delete(r);
       if(action==='retry')return submit({...op,approved:again},true);
-      check(Date.now()<op.expires);
+      if(!valid(op.undo))return expired(op);
       const date=op.date;
       const adjustDay={action:'undo',requestId:crypto.randomUUID(),token:op.args.adjustDay.token,confirm:true};
       const ids=[...op.ids.filter(id=>id!=='recovery'),...op.ids.filter(id=>id==='recovery')];
       return submit({action:'undo',args:{date,version:after.version,adjustDay},ids,date,before:after,after:op.before,
-        option:op.option,locked:op.locked,approved:again},false);
+        option:op.option,locked:op.locked,approved:again,...op.undo},false);
     });
   }
   return {prepare,confirm,revisit,hasDraft:p=>drafts.has(p),hasReceipt:r=>receipts.has(r)};

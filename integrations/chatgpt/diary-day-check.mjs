@@ -70,6 +70,11 @@ function context(p,d,c){
     x.tasks.every((t,i)=>equalSummary(t,d.tasks[i]))&&d.tasks.every(t=>safeType(t.type)&&recordId(t.id)));
   const task=d.tasks.find(t=>t.id===x.taskId),meal=d.tasks.find(t=>t.id===x.dinnerId);
   check(!c.taskId||task?.id===c.taskId);
+  if(x.dinnerId!=null)check(meal&&isDinner(meal));
+  // A prior goal may carry forward without a target row for today.
+  const stated=d.targets?.goal;
+  if(isGoal(stated)&&isGoal(x.goal)&&/^[a-z-]+$/.test(stated)===/^[a-z-]+$/.test(x.goal))
+    check(stated===x.goal);
   check(x.completedSets===(d.training?.completedSets??0)&&x.fatigue===d.recovery.fatigue);
   check(Array.isArray(x.prior)&&x.prior.length<=3&&Array.isArray(x.sleep)&&x.sleep.length<=3);
   const prior=x.prior.map(r=>{
@@ -94,7 +99,7 @@ function context(p,d,c){
   check(!c.equipment||equal(c.equipment,kit));
   const common={date:d.date,version:d.version,readAt:p.readAt,taskId:task?.id,prior,sleep,nutrition,
     source:'已保存日记',spoken:pick(c,['sleep','fatigue','meeting','commute','equipment']),kit,
-    completedSets:x.completedSets,goal:isGoal(x.goal)?x.goal:null,
+    completedSets:x.completedSets,goal:isGoal(x.goal)?x.goal:isGoal(stated)?stated:null,
     bedTime:clock(x.bedTime)?x.bedTime:null,fatigue:integer(x.fatigue,1,10)?x.fatigue:null,
     tasks:d.tasks.map(t=>pick(t,['id','type','status','start','end']))};
   return {task,meal,common};
@@ -122,6 +127,44 @@ function checkTime(kept){
 }
 const sum=rows=>rows.reduce((n,r)=>n+r.sets,0);
 const seconds=parts=>Object.values(parts).reduce((a,b)=>a+b,0);
+function isDinner(t){
+  return t.type==='用餐'&&(t.meal?t.meal.slot==='晚餐':t.slotKey?t.slotKey==='dinner':t.title==='晚餐');
+}
+// The independent diary can include a block the proposed plan overlooked.
+// Reserve the entire window, including travel, not just estimated set time.
+function checkWindows(c,d,task,meal,context,departure,after){
+  const windows=[[time(departure),time(after.end)]];
+  let stop=context.bedTime&&context.bedTime>='12:00'?time(context.bedTime):1439;
+  const free=(start,end)=>check(end<=1440&&windows.every(([a,b])=>end<=a||b<=start));
+  if(after.dinner!=null){
+    check(clock(after.dinner)&&meal&&clock(meal.start));
+    const start=time(after.dinner),end=start+(span(meal.start,meal.end)??30);
+    free(start,end);
+    if(after.dinner!==meal.start||c.lockDinner){
+      check(after.dinner>=context.readAt);
+      windows.push([start,end]);
+    }
+    check(end<=stop);
+  }
+  if(c.meeting){
+    check(clock(c.meeting.end)&&(!c.meeting.start||c.meeting.start<c.meeting.end));
+    const start=time(c.meeting.start??context.readAt),end=time(c.meeting.end);
+    if(start<end)free(start,end);
+  }
+  for(const t of d.tasks){
+    if(t===task||t===meal||t.status!=='待办')continue;
+    if(t.type==='就寝'&&t.start>='12:00')stop=Math.min(stop,time(t.start));
+    if(t.type==='忙碌')check(clock(t.start)&&clock(t.end));
+    if(!t.start)continue;
+    const start=time(t.start);
+    if(t.end)free(start,time(t.end));
+    else if(t.type==='训练'){
+      check(integer(t.slotMinutes,1,360));
+      free(start,start+t.slotMinutes);
+    }else if(isDinner(t))free(start,start+30);
+  }
+  check(windows.every(([,end])=>end<=stop));
+}
 function option(o,c,d,task,meal,main,context){
   check(['focus','balance'].includes(o.choice)&&Array.isArray(o.counts)&&o.counts.length===task.movements.length);
   const counts=o.counts,kept=[],removed=[];
@@ -145,22 +188,15 @@ function option(o,c,d,task,meal,main,context){
   const after=o.after;
   check(equal(o.before,old)&&only(after,['clock','minutes','end','dinner'])&&after.clock===c.clock&&clock(after.end)&&
     after.minutes===span(after.clock,after.end)&&integer(after.minutes,1,c.minutes)&&o.seconds<=after.minutes*60&&
-    clock(o.departure)&&time(o.departure)+travel===time(c.clock)&&o.departure>=context.readAt&&
-    (!c.meeting?.end||c.meeting.end<=o.departure||c.meeting.start>=after.end));
+    clock(o.departure)&&time(o.departure)+travel===time(c.clock)&&o.departure>=context.readAt);
   const changed=[task.id];
   if(after.dinner!==old.dinner){
-    check(!c.lockDinner&&meal&&clock(old.dinner)&&clock(after.dinner)&&meal.status==='待办'&&meal.type==='用餐'&&
-      (meal.meal?.slot==='晚餐'||meal.slotKey==='dinner'||meal.title==='晚餐')&&
+    check(!c.lockDinner&&meal&&clock(old.dinner)&&clock(after.dinner)&&meal.status==='待办'&&
+      isDinner(meal)&&!['active','done','skipped'].includes(meal.slotStatus)&&
       !d.meals.some(m=>m.slot==='晚餐')&&!d.nutrition?.completed);
     changed.push(meal.id);
   }
-  const stop=context.bedTime&&context.bedTime>='12:00'?time(context.bedTime):1439;
-  check(time(after.end)<=stop);
-  if(after.dinner){
-    check(clock(after.dinner));
-    const dinner=time(after.dinner),end=dinner+(span(meal.start,meal.end)??30);
-    check((end<=time(o.departure)||dinner>=time(after.end))&&end<=stop);
-  }
+  checkWindows(c,d,task,meal,context,o.departure,after);
   const unchanged=d.tasks.filter(t=>!changed.includes(t.id)).map(t=>t.id);
   check(equal(o.changed,changed)&&equal(o.unchanged,unchanged));
   const reminders=[];
