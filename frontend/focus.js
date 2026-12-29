@@ -3,9 +3,36 @@
   const icon=window.btIcon;
   const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   const button=(key,text,cls='')=>`<button type="button" class="fx-btn ${cls}" data-focus-do="${key}">${text}</button>`;
-  function step(ctx,w,action,fields={},requestId=crypto.randomUUID()){
-    return ctx.api('workout-step',{method:'POST',body:JSON.stringify({id:w.id,date:w.date,action,
-      revision:ctx.state.workoutRevision,requestId,...fields})});
+  function request(ctx,w,action,fields,requestId=crypto.randomUUID()){
+    const body=JSON.stringify({id:w.id,date:w.date,action,revision:ctx.state.workoutRevision,requestId,...fields});
+    return {body,requestId,date:w.date,action,id:w.id};
+  }
+  function matches(r,op){
+    return r?.ok===true&&r.requestId===op.requestId&&r.action===op.action&&r.date===op.date&&
+      r.sourceId===op.id&&Number.isSafeInteger(r.id)&&r.id>0&&typeof r.alreadySaved==='boolean';
+  }
+  const rejected=e=>e?.status>=400&&e.status<500;
+  async function lookup(ctx,op){
+    try{
+      const r=await ctx.api('workout-step/receipt',{method:'POST',body:op.body});
+      if(r?.found===true&&r.alreadySaved===true&&matches(r,op))return r;
+      if(r?.found===false&&r.requestId===op.requestId&&Object.keys(r).length===2)return r;
+    }catch(e){if(rejected(e))throw e}
+    throw Error('暂时无法核对本组，请先查看训练进度。');
+  }
+  async function submit(ctx,op){
+    try{
+      const r=await ctx.api('workout-step',{method:'POST',body:op.body});
+      if(matches(r,op))return r;
+    }catch(e){if(rejected(e))throw e}
+    // A lost reply is not an invitation to start another set. This endpoint
+    // only reads the existing request and checks the affected row revisions.
+    const r=await lookup(ctx,op);
+    if(!r.found)throw Object.assign(Error('未查到本组回执，请核对后再试。'),{absent:true});
+    return r;
+  }
+  function step(ctx,w,action,fields={},requestId){
+    return submit(ctx,request(ctx,w,action,fields,requestId));
   }
   function counter(key,value,label,step,min,max,optional=false){
     const control=(delta,name,svg)=>`<button type="button" data-delta="${delta}" title="${name}${label}" aria-label="${name}${label}">${icon(svg,21)}</button>`;
@@ -33,7 +60,7 @@
     const m=window.ByTimeFeatures.layer('专注训练',ctx.mode==='demo'?'演示数据':'今日计划','正在读取训练…');
     m.dialog.classList.add('focus-dialog');
     const host=m.body,date=ctx.state.today;
-    let session,current,previous,restUntil=0,timer,busy=false,editing=false,dirty=false,checking=false;
+    let session,current,previous,restUntil=0,timer,busy=false,editing=false,dirty=false,checking=false,pending=null;
     const task=()=>session.agenda.items.find(t=>t.key==='training');
     const held=()=>task().timeHeld;
     const attempts=s=>JSON.stringify([s.retryChoices||[],s.retryFeedback||[]]);
@@ -49,12 +76,12 @@
     // A resume from another window can supersede the rest or the next movement.
     // Keep unsubmitted input on screen; a stale step is also rejected server-side.
     async function verify(){
-      if(document.hidden||!host.isConnected||busy||!session||checking)return;
+      if(document.hidden||!host.isConnected||busy||!session||checking||pending)return;
       checking=true;
       const first=session;
       try{
         const next=await ctx.api('state');
-        if(!host.isConnected||busy||session!==first)return;
+        if(!host.isConnected||busy||pending||session!==first)return;
         if(!valid(next)){showError('日期或档案已变更，请重新打开训练。');return}
         if(next.workoutRevision!==session.workoutRevision||next.focus?.version!==session.focus?.version||
             next.schedule.minutes!==session.schedule.minutes||attempts(next)!==attempts(session)){
@@ -209,6 +236,57 @@
       if(!valid(snapshot))throw Error('日期或档案已变更，请重新打开训练。');
       session=snapshot;
     }
+    function unresolved(absent){
+      stop();
+      const label={complete:'保存本组',fail:'记录未完成',undo:'撤销本组',correct:'更正本组',replace:'替换动作'}[pending.action];
+      const data=JSON.parse(pending.body),row=session.workouts.find(w=>w.id===pending.id);
+      const description=pending.action==='replace'?'换为'+(session.exercises.find(e=>e.id===data.exerciseId)?.name||'所选动作'):
+        shown({...row,...data,failed:pending.action==='fail'||row.failed,
+          weightUnknown:row.weightUnknown&&data.weight==null,
+          ...(['complete','fail'].includes(pending.action)?{effort:data.effort,reserve:data.reserve,failedReps:data.failedReps}:{})});
+      host.innerHTML=`<h3>${label}</h3><strong data-focus-pending>${esc(row.name)} · ${esc(description)}</strong>
+        <p role="status">${absent?'未查到本次记录。重试前会再次核对。':'暂时无法确认是否已保存。请先核对回执。'}</p>
+        <div class="focus-buttons">${button('reload','只看最新进度','fx-secondary')}
+          ${absent?button('retry-save','重试原请求','fx-primary'):button('check-save','核对回执','fx-primary')}</div>`;
+      m.dialog.scrollTop=0;
+    }
+    async function recordStep(action,fields){
+      const checking=action==='check-save'||action==='retry-save';
+      if(checking&&!pending)return false;
+      const w=['undo','correct'].includes(action)?previous:current;
+      const op=pending||request({state:session},w,action,{...fields,focusVersion:session.focus?.version??null});
+      pending=op;
+      try{
+        if(checking){
+          const found=await lookup(ctx,op);
+          if(!host.isConnected)return false;
+          if(!found.found){
+            const next=await ctx.api('state');
+            if(!host.isConnected)return false;
+            if(!valid(next)||next.workoutRevision!==session.workoutRevision||
+              next.focus?.version!==session.focus?.version||attempts(next)!==attempts(session)){
+              pending=null;showError('日期、组次或档案已变化，请重新读取。');return false;
+            }
+            if(action!=='retry-save'){unresolved(true);return false}
+            await submit(ctx,op);
+          }
+        }else await submit(ctx,op);
+      }catch(e){
+        if(!host.isConnected)return false;
+        if(ctx.isCurrent?.()!==false&&!rejected(e)){
+          unresolved(!!e.absent);
+          return false;
+        }
+        pending=null;throw e;
+      }
+      pending=null;
+      try{await refresh()}
+      catch{
+        if(host.isConnected)showError('已收到回执，暂时无法刷新训练。请重新读取。');
+        return false;
+      }
+      return true;
+    }
     async function perform(action,fields={}){
       if(busy)return;
       busy=true;m.error('');
@@ -239,13 +317,9 @@
             stop();ticking();return;
           }
           session=next;
-        }else{
-          if(action!=='reload'){
-            const w=['undo','correct'].includes(action)?previous:current;
-            await step({...ctx,state:session},w,action,{...fields,focusVersion:session.focus?.version??null});
-          }
-          await refresh();
-        }
+        }else if(action==='reload'){
+          pending=null;await refresh();
+        }else if(!await recordStep(action,fields))return;
         if(host.isConnected)draw();
       }catch(error){if(host.isConnected)showError(error.message)}
       finally{busy=false}

@@ -436,6 +436,11 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN IMMEDIATE")
                     feedback = bench_feedback.change(self.store, db, uid, data)
                     db.commit();self.json_out(200, feedback);return
+                if route == "workout-step/receipt" and method == "POST":
+                    data = self.data()
+                    db.execute("BEGIN")
+                    result = workout_sets.step_receipt(self.store, db, uid, data)
+                    db.commit();self.json_out(200,result);return
                 if route == "workout-step" and method == "POST":
                     data = self.data()
                     db.execute("BEGIN IMMEDIATE")

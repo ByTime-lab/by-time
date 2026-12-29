@@ -647,9 +647,10 @@ def _record_failure(store, db, uid, row, changes):
     return attempt_id
 
 
-def step(store, db, uid, data):
-    """An immediate transaction covers the receipt, revision check and actual set."""
+def _step_request(data):
     from .store import day
+    if not isinstance(data,dict):
+        raise ValueError('请重新读取本组训练。')
     action, ident, key = data.get('action'), data.get('id'), data.get('requestId')
     actual={'weight','reps','durationSeconds','effort','reserve','failedReps'}
     fields = {'complete':actual|{'retryOf'}, 'correct':actual|{'setNumber'}, 'fail':actual, 'undo': set(), 'replace': {'exerciseId'}}
@@ -660,7 +661,15 @@ def step(store, db, uid, data):
     selected = day(data.get('date'))
     if selected > date.today().isoformat():
         raise ValueError('不能在未来日期记录实际训练。')
-    signature = _digest(['step', data])
+    return selected, action, ident, key, _digest(['step', data]), fields[action]
+
+
+def _step_ack(data, ident, saved):
+    return dict(ok=True,id=ident,sourceId=data['id'],alreadySaved=saved,requestId=data['requestId'],
+                date=data['date'],action=data['action'])
+
+
+def _prior_step(store, db, uid, data, key, signature):
     prior = db.execute('SELECT signature,record_ids FROM workout_set_writes WHERE user_id=? AND request_key=?',
                        (uid, key)).fetchone()
     if prior:
@@ -671,8 +680,25 @@ def step(store, db, uid, data):
                                (uid,key)).fetchone()
             if not removed or removed[1]!=revision(db,uid,store.records(db,uid,"workouts")):
                 raise StaleWorkout("已撤销过这次尝试，请刷新训练。")
-            return dict(ok=True,id=removed[0],alreadySaved=True)
-        return dict(ok=True, id=proof(db, uid, 'step', key, json.loads(prior[1]))[0], alreadySaved=True)
+            return _step_ack(data, removed[0], True)
+        return _step_ack(data, proof(db, uid, 'step', key, json.loads(prior[1]))[0], True)
+
+
+def step_receipt(store, db, uid, data):
+    """Read-only lookup. Never run a missing command while checking a lost reply."""
+    _, _, _, key, signature, _ = _step_request(data)
+    prior = _prior_step(store,db,uid,data,key,signature)
+    return dict(prior,found=True) if prior else dict(found=False,requestId=key)
+
+
+def step(store, db, uid, data):
+    """An immediate transaction covers the receipt, revision check and actual set."""
+    selected, action, ident, key, signature, allowed = _step_request(data)
+    prior = _prior_step(store,db,uid,data,key,signature)
+    if prior:
+        return prior
+    if "focusVersion" in data and selected != date.today().isoformat():
+        raise StaleWorkout("已经跨日，请在训练日历核对原记录。")
     workouts = store.records(db, uid, 'workouts')
     if data.get('revision') != revision(db, uid, workouts):
         raise StaleWorkout('训练已变更，请重新读取后继续。')
@@ -688,7 +714,7 @@ def step(store, db, uid, data):
             action in ('undo','correct') and not (row['completedSets'] or row.get('failed'))) or (
             action not in ('undo','correct') and row['completedSets'] >= row['sets']):
         raise ValueError('这组训练当前无法执行该操作。')
-    changes = {k: data[k] for k in fields[action] if k in data}
+    changes = {k: data[k] for k in allowed if k in data}
     from . import diary_failed_set
     if "retryOf" in changes and type(changes["retryOf"]) is not int:
         raise ValueError("请核对原失败记录。")
@@ -793,4 +819,4 @@ def step(store, db, uid, data):
     focus_clock.after_step(db,uid,selected,clock,action,row,ident)
     if mark_retry:
         diary_failed_set.mark_intent(db,uid,row,action)
-    return dict(ok=True, id=ident, alreadySaved=False)
+    return _step_ack(data, ident, False)

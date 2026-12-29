@@ -30,7 +30,8 @@ await runBrowser(async({js,send,view,wait,click,fill,language,shot,url})=>{
         const payload=JSON.parse(opts.body);
         window.attempts.push(payload);
         s.retryChoices=[];s.agenda.exercise=null;
-        return {};
+        const {id,date,action,requestId}=payload;
+        return {id,sourceId:id,date,action,requestId,ok:true,alreadySaved:false};
       }});
     return row.id;
   })()`);
@@ -94,7 +95,10 @@ await runBrowser(async({js,send,view,wait,click,fill,language,shot,url})=>{
       api:async(route,opts)=>{
         if(route==='state')return s;
         if(route!=='workout-step')throw Error('非预期请求');
-        window.attempts.push(JSON.parse(opts.body));return {};
+        const payload=JSON.parse(opts.body);
+        window.attempts.push(payload);
+        const {id,date,action,requestId}=payload;
+        return {id,sourceId:id,date,action,requestId,ok:true,alreadySaved:false};
       }});
     return document.querySelector('[data-focus-last]').innerText;
   })()`);
