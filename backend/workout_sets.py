@@ -70,6 +70,7 @@ _PHASES = ("warmup", "work", "mobility")
 _MEASURES = ("reps", "seconds", "activity")
 _DETAILS = ("rest", "minutes", "effort", "effortMax", "reserve", "fatigue", "durationSeconds",
             "distanceMeters", "perSide", "side", "failedReps", "pain", "notes", "setRole", "targets", "weightUnknown")
+_FEEDBACK = ("effort", "effortMax", "reserve", "fatigue", "pain")
 _ROWS = {*_DETAILS, "id", "phase", "phaseOverride", "measure", "weight", "reps", "done", "failed"}
 
 
@@ -200,6 +201,12 @@ def _expanded(records, *, source, kind):
             if index:
                 # Legacy minutes describe the whole workout, not each set.
                 row.pop("minutes", None)
+                if index >= workout["completedSets"]:
+                    # Ratings belong to the completed prefix. Keep explicitly
+                    # prescribed effort on unstarted plans. Symptoms are never
+                    # an instruction for subsequent sets.
+                    for field in (_FEEDBACK if workout["completedSets"] else ("fatigue", "pain")):
+                        row.pop(field, None)
             rows.append(row)
     return rows
 
@@ -355,6 +362,9 @@ def save(store, db, uid, data):
         raise StaleWorkout("有关联余组尚未同步，请先完成同步或逐组撤销。")
     if any(w.get("minimumOpenSets") for w in editable):
         raise StaleWorkout("中间有缺组，请在专注训练中逐组核对，保留后面已练的组号。")
+    for item in editable:
+        if item["sets"] > 1:
+            _guard_legacy_split(db, uid, item)
     # Removing the original sets and adding new ones is also a move. It
     # produces no UPDATE on the old rows, so check the whole source group.
     if any(not can_move_workout(db, uid, w["date"], selected, w["id"]) for w in editable):
@@ -551,8 +561,32 @@ def _undo_unpublished(store, db, uid, row, workouts):
     return True
 
 
+def _guard_legacy_split(db, uid, workout):
+    """A shared aggregate cannot become unrelated rows if its owner changes it.
+
+    Only the explicit step protocol can bind a fresh remainder to its parent.
+    An unacknowledged upload can own the source even before there is a base.
+    A local identity alone (e.g. after preview) does not establish ownership.
+    """
+    ident, day = workout["id"], workout["date"]
+    if db.execute("""
+      SELECT 1 FROM diary_identity i WHERE i.user_id=? AND i.kind='work' AND i.local_id=? AND (
+        EXISTS(SELECT 1 FROM diary_base b WHERE b.user_id=i.user_id AND b.day=?
+               AND b.kind=i.kind AND b.local_id=i.stable_id)
+        OR EXISTS(SELECT 1 FROM diary_outbox o, json_each(o.state,'$.bases') b
+                  WHERE o.user_id=i.user_id AND o.day=? AND json_extract(b.value,'$[0]')='work'
+                  AND json_extract(b.value,'$[1]')=i.stable_id))""",
+      (uid, str(ident), day, day)).fetchone() or pending_step(db,uid,ident):
+        raise StaleWorkout("这条合并记录已关联日记，不能单独拆组。请在原日记核对已练和剩余组，再同步。")
+    if db.execute("""SELECT 1 FROM diary_review_links WHERE user_id=? AND kind='work' AND row_id=?
+                    UNION ALL SELECT 1 FROM bench_feedback WHERE user_id=? AND workout_id=?""",
+                  (uid,ident,uid,ident)).fetchone():
+        raise StaleWorkout("这条合并记录已有训练分析，请先核对关联的原组。")
+
+
 def _split_legacy(store, db, uid, workout):
     """Preserve the original row id and group order when one set diverges."""
+    _guard_legacy_split(db, uid, workout)
     group = db.execute('INSERT INTO workout_set_sessions(user_id) VALUES (?)', (uid,)).lastrowid
     for i, row in enumerate(_expanded([workout], source='record', kind='record'), 1):
         ident = row.pop('id', None)
@@ -677,7 +711,7 @@ def step(store, db, uid, data):
         # subsequent set is edited before the next exchange.
         row = dict(row,sets=1)
     elif row['sets'] > 1 and (action=='correct' or (action == 'complete' and (explicit_weight or
-            not row['completedSets'] and any(row.get(k) is not None for k in ('rest','effort','effortMax','reserve'))
+            any(row.get(k) not in (None, "") for k in ("rest", *_FEEDBACK))
             or any(row.get(k) != v for k,v in changes.items())))
                               or (action == 'replace' and row['completedSets'])):
         group = _split_legacy(store, db, uid, row)

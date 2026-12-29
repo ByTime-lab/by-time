@@ -80,6 +80,141 @@ class AttemptDetails(TestCase):
         self.submit(failure["id"],"undo")
         self.assertEqual(self.rows()[0]["rest"],0)
 
+    def test_resume_partial_legacy_row_does_not_invent_the_latest_ratings(self):
+        from backend import strength_history
+        first=self.plan(sets=4,completedSets=2,rest=240,effort=9,reserve=1,fatigue=8,pain="左侧",side="left")
+        with self.db:
+            key=diary_records.local_key(self.db,2,"work",first)
+        third=self.submit(first,"complete",weight=95,reps=5)
+        self.assertNotEqual(first,third)
+        before,earlier,last,pending=self.rows()
+        self.assertEqual(diary_records.local_id(self.db,2,"work",key),first)
+        self.assertEqual((before["id"],last["id"]),(first,third))
+        for item in (before,earlier):
+            self.assertEqual((item["rest"],item["effort"],item["reserve"],item["fatigue"],item["pain"]),
+                             (240,9,1,8,"左侧"))
+        self.assertEqual((pending["completedSets"],pending["rest"]),(0,240))
+        self.assertFalse(any(last.get(k) is not None for k in ("rest","effort","effortMax","reserve","fatigue")))
+        self.assertEqual((last["planRestSeconds"],last["pain"],last["side"]),(240,"","left"))
+        report=strength_history.query(self.db,2,self.store,dict(exerciseId=1,kind="last",side="left"))["session"]
+        self.assertEqual((report["sets"],report["volume"]),(3,1425))
+        self.assertEqual([b["recordIds"] for b in report["blocks"]],[[first,earlier["id"]],[third],[pending["id"]]])
+        self.assertEqual([(b["sets"],b["effort"]) for b in report["blocks"]],[(2,9),(1,None),(0,None)])
+        self.submit(third,"undo")
+        self.assertEqual(self.rows()[:2],[before,earlier])
+        self.assertEqual(self.rows()[2]["completedSets"],0)
+        self.submit(third,"complete",weight=97.5,reps=4,failedReps=1,effort=9.5)
+        retried=self.rows()[2]
+        self.assertEqual((retried["effort"],retried["failedReps"],retried["reserve"],retried["fatigue"]),
+                         (9.5,1,None,None))
+        self.assertEqual(self.rows()[:2],[before,earlier])
+
+    def test_partial_rating_or_zero_rest_is_not_reused_as_a_report(self):
+        for detail,value in (("effort",8),("reserve",0),("rest",0),("fatigue",7),("pain","右肩")):
+            with self.subTest(detail=detail):
+                first=self.plan(completedSets=1,**{detail:value})
+                second=self.submit(first,"complete",reps=5)
+                self.assertNotEqual(first,second)
+                by_id={w["id"]:w for w in self.rows()}
+                self.assertEqual(by_id[first][detail],value)
+                self.assertIn(by_id[second][detail],(None,""))
+
+    def test_linked_aggregate_cannot_send_an_unconfirmed_split_suffix(self):
+        peer=Desktop(self,self.other,{})
+        peer.journal.features["attemptDetails"]="explicit/1"
+        original=dict(name="平板卧推",phase="正式",kg=95,reps=5,sets=4,measure="reps",
+                      completedSets=2,rpe=9,rir=1,restSeconds=240,side="left")
+        peer.journal.change("work","old-press",original)
+        self.assertEqual(peer.sync()["incoming"],1)
+        self.db,self.store=peer.db,peer.store
+        first,=self.rows()
+        key=diary_records._linked_key(self.db,2,"work",first["id"])
+        peer.journal.change("work","old-press",dict(original,kg=100))
+        for action,fields in (("complete",dict(weight=97.5,reps=5)),("complete",dict(reps=5)),
+                              ("correct",dict(setNumber=2,weight=90)),("replace",dict(exerciseId=9))):
+            with self.subTest(action=action,fields=fields):
+                with self.assertRaisesRegex(workout_sets.StaleWorkout,"合并"):
+                    self.submit(first["id"],action,**fields)
+                self.assertEqual(self.rows(),[first])
+        edit=workout_sets.preview(self.store,self.db,2,TODAY,4,"record",first["id"])
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"合并"),self.db:
+            workout_sets.save(self.store,self.db,2,dict(date=TODAY,kind="record",exerciseId=4,
+                revision=edit["revision"],editId=first["id"],rows=edit["rows"],requestId="aggregate-bulk"))
+        result=peer.sync()
+        self.assertEqual((result["outgoing"],result["incoming"],result["conflicts"]),(0,1,[]))
+        self.assertEqual(diary_records.local_id(self.db,2,"work",key),first["id"])
+        row,=self.rows()
+        self.assertEqual((row["weight"],row["sets"],row["completedSets"],row["side"]),(100,4,2,"left"))
+        self.assertEqual(peer.journal.records()["records"],{("work","old-press"):dict(original,kg=100)})
+
+    def test_partial_upload_ack_loss_protects_original_but_not_independent_local_sets(self):
+        from backend import diary_auto
+        pc=Desktop(self,self.other,{})
+        pc.journal.features.pop("checkBatch")
+        self.db,self.store=pc.db,pc.store
+        first=self.plan(completedSets=1,rest=90)
+        def lost(q):
+            result=pc.journal(q)
+            if q["action"]=="upload":
+                raise diary_auto.LinkError("offline")
+            return result
+        with self.assertRaisesRegex(diary_auto.LinkError,"offline"):
+            pc.sync(send=lost)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM diary_base WHERE kind='work'").fetchone())
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"合并"):
+            self.submit(first,"complete",reps=5,weight=105)
+        self.assertEqual(len(self.rows()),1)
+        other=self.plan(exerciseId=9,completedSets=1,rest=60)
+        self.assertNotEqual(self.submit(other,"complete",weight=40,reps=8),other)
+        self.assertFalse(pc.sync()["invalid"])
+        self.assertFalse(pc.sync()["outgoing"])
+        original,=[v for v in pc.journal.records()["records"].values() if v["name"]==self.rows()[0]["name"]]
+        self.assertEqual((original["completedSets"],original["sets"],original["kg"]),(1,3,95))
+
+    def test_manual_confirmation_locks_only_the_shared_multi_group_entry(self):
+        import test_diary_sync as manual
+        bridge=manual.Sync()
+        bridge.db,bridge.store=self.db,self.store
+        bridge.bind()
+        first=self.plan(sets=3,completedSets=1,effort=9)
+        single=self.plan(exerciseId=9,sets=1,rest=90)
+        bridge.preview()
+        bridge.send()
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"合并"):
+            self.submit(first,"correct",setNumber=1,weight=105)
+        bridge.ack()
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"合并"):
+            self.submit(first,"complete",weight=95)
+        self.assertEqual(self.submit(single,"complete",weight=45),single)
+        self.assertEqual([(w["sets"],w["completedSets"],w["weight"]) for w in self.rows()],[(3,1,95),(1,1,45)])
+
+    def test_old_peer_plan_requires_atomic_split_but_plain_count_can_advance(self):
+        pc=Desktop(self,self.other,{})
+        pc.journal.features.pop("trainingSteps")
+        pc.journal.change("work","legacy-only",dict(name="平板卧推",kg=95,reps=5,sets=3,measure="reps",
+                                                      phase="正式",completedSets=0))
+        self.assertEqual(pc.sync()["incoming"],1)
+        self.db,self.store=pc.db,pc.store
+        ident=self.rows()[0]["id"]
+        with self.assertRaisesRegex(workout_sets.StaleWorkout,"合并"):
+            self.submit(ident,"complete",weight=105,reps=5)
+        self.assertEqual(self.submit(ident,"complete",weight=95,reps=5),ident)
+        self.assertEqual(pc.sync()["outgoing"],1)
+        self.assertEqual(pc.journal.records()["records"]["work","legacy-only"]["completedSets"],1)
+        self.assertEqual(len(pc.journal.records()["records"]),1)
+
+    def test_pending_form_and_first_attempt_never_copy_symptoms_to_future_sets(self):
+        ident=self.plan(sets=3,rest=120,effort=8,effortMax=9,fatigue=7,pain="手腕")
+        entry=workout_sets.preview(self.store,self.db,2,TODAY,1,"record",ident)
+        self.assertEqual([(w.get("fatigue"),w.get("pain")) for w in entry["rows"]],[(7,"手腕"),(None,None),(None,None)])
+        self.submit(ident,"complete",reps=5)
+        first,second,third=self.rows()
+        self.assertEqual((first["fatigue"],first["pain"]),(7,"手腕"))
+        for pending in (second,third):
+            self.assertEqual((pending["fatigue"],pending["pain"],pending["rest"]),(None,"",120))
+        self.submit(second["id"],"complete",reps=5)
+        self.assertEqual((self.rows()[1]["fatigue"],self.rows()[1]["pain"]),(None,""))
+
     def test_last_rep_failed_correction_preserves_siblings_and_volume(self):
         first = self.plan()
         self.submit(first, "complete")
