@@ -156,8 +156,13 @@ def catalog():
     }
 
 
+def window_start(end, days=28):
+    """Inclusive trailing window shared by the diary and local training drafts."""
+    return (date.fromisoformat(end) - timedelta(days=days-1)).isoformat()
+
+
 def working_rows(workouts, end):
-    earliest = (date.fromisoformat(end) - timedelta(days=28)).isoformat()
+    earliest = window_start(end)
     return [row for row in workouts if earliest<=row["date"]<=end
             and row.get("completedSets",0)>0 and not row.get("failed") and row.get("phase","work")=="work"]
 
@@ -183,10 +188,10 @@ def _average(rows, key):
 
 
 def readiness(workouts, metrics, end):
-    first = (date.fromisoformat(end)-timedelta(days=13)).isoformat()
+    first = window_start(end,14)
     session_days = sorted({row["date"] for row in workouts if first<=row["date"]<=end},reverse=True)[:3]
     active_rows = [row for row in workouts if row["date"] in session_days]
-    recovery_window = (date.fromisoformat(end)-timedelta(days=6)).isoformat()
+    recovery_window = window_start(end,7)
     recovery = sorted((row for row in metrics if recovery_window<=row["date"]<=end),
                       key=lambda row:row["date"],reverse=True)
     sleep_rows = [row for row in recovery if row.get("sleep") is not None or row.get("sleepQuality") is not None][:3]

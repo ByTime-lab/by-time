@@ -14,7 +14,7 @@ const localJSON = url=>new Promise((ok,no)=>{const req=get(url,{agent:false,time
   let chunks='';r.setEncoding('utf8');r.on('data',s=>chunks+=s);
   r.on('end',()=>{try{if(r.statusCode!==200)throw Error(String(r.statusCode));ok(JSON.parse(chunks))}catch(e){no(e)}})});
   req.on('error',no);req.on('timeout',()=>req.destroy(Error('本机请求超时')))});
-export async function runBrowser(suite,{onboarding=false}={}){
+export async function runBrowser(suite,{onboarding=false,agentDemo=false}={}){
 const testDir = join(root, 'test-results');
 const browserPath = [process.env.BYTIME_BROWSER,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -48,7 +48,9 @@ const wait = async (fn,reason,ms=15000) => {
 let app, chrome, ws;
 try {
   const port=await freePort(), url='http://127.0.0.1:'+port;
-  app=run(process.env.BYTIME_PYTHON||'python',['server.py','--port',String(port),'--db',join(tmp,'test.sqlite3')]);
+  app=run(process.env.BYTIME_PYTHON||'python',agentDemo
+    ? ['scripts/agent_demo.py','--port',String(port),'--temporary-root',tmp]
+    : ['server.py','--port',String(port),'--db',join(tmp,'test.sqlite3')]);
   await wait(async()=>app.exitCode===null && (await localJSON(url+'/api/state?mode=demo')).mode==='demo','应用启动失败');
   const userDir=join(tmp,'browser');
   chrome=run(browserPath,['--headless=new','--disable-gpu','--disable-extensions','--disable-background-networking',

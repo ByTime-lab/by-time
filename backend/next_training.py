@@ -364,17 +364,19 @@ def _calendar(db, uid, target):
     plan = {**schedule.DEFAULT, **overrides}
     at, duration = schedule.window(db, uid, target, plan)
     override = db.execute("SELECT 1 FROM training_windows WHERE user_id=? AND date=?", (uid, target)).fetchone()
+    lock = db.execute("SELECT locked,revision FROM week_task_locks WHERE user_id=? AND date=? AND task='training'",
+                      (uid, target)).fetchone()
     start, end = schedule.minutes(at), schedule.minutes(plan["end"])
     busy = schedule._ranges(db, uid, target)
     conflict = schedule.first_free(busy, start, end, duration) != start
     # The app's default display slot is not evidence of a user-set time limit.
-    detail = dict(date=target, clock=at, minutes=duration, conflict=conflict,
+    detail = dict(date=target, clock=at, minutes=duration, conflict=conflict, locked=bool(lock and lock[0]),
                   status=(task and task[1]) or "planned",
                   explicitTime=bool((task and task[0]) or "training" in overrides),
                   explicitDuration=bool(override or "duration" in overrides))
     if daily_tasks.training_time_held(db,uid,target):
         detail.update(timeHeld=True,clock=None,explicitTime=False,conflict=False,status=None)
-    return detail, _digest([uid, target, task and tuple(task), end, busy, detail])
+    return detail, _digest([uid, target, task and tuple(task), end, busy, detail, lock and tuple(lock)])
 
 
 def _planner_state(state):
@@ -571,13 +573,16 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
     if start > today + timedelta(days=90):
         raise ValueError("下一练的起始日期应在未来九十天内。")
     active = training_planner.working_rows(state["workouts"], today.isoformat())
+    ended = set() if db is None else {row[0] for row in db.execute(
+        "SELECT date FROM daily_tasks WHERE user_id=? AND date>=? AND task='training' AND status IN ('done','skipped')",
+        (uid, state["today"]))}
     last = max((date.fromisoformat(row["date"]) for row in active), default=None)
     pending_today = [row for row in state["workouts"] if row["date"] == state["today"]
-                     and row["completedSets"] < row["sets"] and not row.get("failed")]
+                     and row["date"] not in ended and row["completedSets"] < row["sets"] and not row.get("failed")]
     if last is not None and not (pending_today and start == today):
         start = max(start, last + timedelta(days=1))
     upcoming = [row for row in state["workouts"] if row["date"] >= start.isoformat()
-                and not row["completedSets"] and not row.get("failed")]
+                and row["date"] not in ended and not row["completedSets"] and not row.get("failed")]
     if start == today and pending_today:
         upcoming = pending_today
     note = ""
@@ -598,6 +603,10 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         if last is not None and frequency:
             start = max(start, last + timedelta(days=max(1, 7 // frequency)))
             note = f"上次完成训练在 {last.isoformat()}，按每周 {frequency} 天的频率安排。"
+        while start.isoformat() in ended and start <= today + timedelta(days=90):
+            start += timedelta(days=1)
+        if start > today + timedelta(days=90):
+            raise ValueError("近期没有待练的训练日，请先核对日历。")
         target = start.isoformat()
         candidates, missing = [], []
     if parts:
@@ -606,7 +615,8 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         draft = training_planner.recommend(_planner_state(state), target, manual_fatigue=manual_fatigue)["draft"]
         method = draft["method"]
         existing = {(row["date"], row["exerciseId"]) for row in state["workouts"]}
-        candidates = [row for row in draft["workouts"] if (row["date"], row["exerciseId"]) not in existing]
+        candidates = [row for row in draft["workouts"] if row["date"] not in ended
+                      and (row["date"], row["exerciseId"]) not in existing]
         if candidates:
             target = min(row["date"] for row in candidates)
         missing = draft["missing"]
@@ -619,6 +629,10 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         cue = bench["cue"]
         if cue and cue["date"] < target and cue["target"] in (None, target):
             context["benchCue"] = cue
+    locked = bool(calendar and calendar["locked"])
+    if locked:
+        candidates = _calendar_order([row for row in upcoming if row["date"] == target])
+        method = None
     configured = profile.get("sessionMinutes")
     limits = [value for value in (preferences["minutes"] or configured,
               calendar["minutes"] if calendar and calendar["explicitDuration"] else None) if value]
@@ -638,7 +652,7 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
     context["todayProgress"] = list(by_move.values())
     catalog = {exercise["id"]: exercise for exercise in state["exercises"]}
     references = training_planner.lift_references(state, state["today"], active)
-    earliest = (today - timedelta(days=28)).isoformat()
+    earliest = training_planner.window_start(state["today"])
     history = [r for r in state["workouts"] if earliest <= r["date"] <= state["today"]]
     options = []
     for row in candidates:
@@ -650,22 +664,22 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         item["equipment"] = exercise["equipment"]
         item["equipmentAvailable"] = exercise["equipment"] in available if equipment else None
         options.append(item)
-    if parts:
+    if parts and not locked:
         regions = _exercise_parts(state)
         options.sort(key=lambda option: min(parts.index(part) for part in regions[option["exerciseId"]] if part in parts))
     for item in options:
-        if item["completedSets"]:
+        if locked or item["completedSets"]:
             item.update(proposal=_remaining(item), reasons=[], canApply=False)
     _estimate_grouped_sets(options)
     available_rows = options
-    options = _time_limit(available_rows, limit)
+    options = available_rows if locked else _time_limit(available_rows, limit)
     retained = {item["key"] for item in options}
     deferred = [dict(key=item["key"], recordId=item["recordId"], name=item["name"], sets=item["remainingSets"])
                 for item in available_rows if item["key"] not in retained]
     regions = _exercise_parts(state)
     for order, item in enumerate(options, 1):
         item["order"] = order
-        item["editableFields"] = _editable(item)
+        item["editableFields"] = [] if locked else _editable(item)
         item["parts"] = [training_planner.BODY_PARTS[k] for k in regions[item["exerciseId"]]]
         item["restSeconds"] = _rest_seconds(item["proposal"])
     if method and method["active"] in ("interval","block") and not any(
@@ -701,7 +715,9 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         if option.get("setGroup") is None:
             option["estimatedMinutes"] = _estimated_minutes(option["proposal"])
     session_reasons = []
-    if parts:
+    if locked:
+        session_reasons.append("已锁定本次安排，可照常开始。调整前请先在未来七天中解锁。")
+    elif parts:
         session_reasons.append("已按本次选定的部位匹配动作。")
         covered = {part for option in options for part in regions[option["exerciseId"]]}
         skipped = [training_planner.BODY_PARTS[part] for part in parts if part not in covered]
@@ -888,6 +904,10 @@ def apply(db, uid, store, selected, data, *, require_context=False):
         draft = preview(store.state(db, uid, selected), selected, preferences)
     if draft["token"] != token:
         raise workout_sets.StaleWorkout("训练计划或恢复记录已更新，请重新查看下一练后确认。")
+    if db.execute("SELECT 1 FROM week_task_locks WHERE user_id=? AND date=? AND task='training' AND locked=1 "
+                  "UNION ALL SELECT 1 FROM daily_tasks WHERE user_id=? AND date=? AND task='training' "
+                  "AND status IN ('skipped','done') LIMIT 1", (uid,draft["date"],uid,draft["date"])).fetchone():
+        raise workout_sets.StaleWorkout("安排已锁定或结束，请先核对日历。")
     if _sync_pending(db, uid, draft["date"]):
         raise workout_sets.StaleWorkout("当天日记正在同步或待核对，请完成后再采纳。")
     changes = _review_selection(draft, set(choices), edits)

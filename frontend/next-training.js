@@ -300,7 +300,7 @@
       <div class="nt-decide" role="group" aria-label="${escape(row.name)}的安排">
         ${pick('keep',baseline?'按原计划':'暂不加入','checked')}
         ${row.canApply?pick('take',baseline?'采用调整':'加入计划','data-next-training-choose'):''}
-        ${pick('edit','修改')}
+        ${row.editableFields.length?pick('edit','修改'):''}
       </div>
       <div class="nt-edit" hidden>${editFields(row)}</div>
       <details class="nt-option-detail"><summary>执行提示与依据</summary><p class="fx-note">${escape(row.cue)}</p>
@@ -396,7 +396,8 @@
       ${escape(caption)}${conflict?'，文字提到'+(main?'主项':'共')+' '+format(reported.sets)+' 组。请核对，口述组数不计入记录。':''}
       ${conflict && main?.length>1?`<p>${escape(main.map(r=>groupName(r)+' '+unit(r.completedSets,'组')).join(' · '))}</p>`:''}
       ${conflict?button('按现有记录安排','data-nt-trust'):''}</div>` : '';
-    const flags = [schedule?.timeHeld?'训练时段待核对，训练准备提醒已暂停。':'',schedule?.conflict?'时间与日程冲突，请先核对时段。':'',
+    const flags = [schedule?.locked?'已锁定安排。如需调整，请先在未来七天中解锁。':'',
+      schedule?.timeHeld?'训练时段待核对，训练准备提醒已暂停。':'',schedule?.conflict?'时间与日程冲突，请先核对时段。':'',
       ['skipped','done'].includes(schedule?.status)?'当日日程已结束或跳过，请核对训练状态。':'',
       draft.items.some(item=>item.equipmentAvailable===false)?'部分器械未在档案中，练前请确认。':''];
     const deferred = draft.deferred.length ? `<details class="nt-deferred"><summary>暂缓 ${draft.deferred.length} 项 · 日历原计划保留</summary>

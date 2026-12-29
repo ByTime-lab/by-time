@@ -1,0 +1,68 @@
+.da-dialog{width:min(612px,calc(100vw - 28px));font-variant-numeric:tabular-nums}
+.da-dialog .fx-dialog-body,.da-dialog .fx-sheet,.da-dialog [data-day-adjust]{min-width:0}
+.da-dialog :where([data-day-adjust],.da-plan,.da-edit,.da-receipt){display:grid;gap:14px;overflow-wrap:anywhere}
+.da-dialog :where([hidden],[data-da-question]:empty){display:none}
+.da-dialog :is(.da-before,.da-tools,.da-checks,.da-track,li,.da-confirm){display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.da-dialog .da-before,.da-dialog li,.da-dialog .da-confirm{justify-content:space-between}
+.da-dialog .da-before,.da-dialog .da-change p{color:var(--muted);font-size:14px}
+.da-dialog .da-before>span+span{color:var(--lime)}
+.da-dialog :is(.da-fields,.da-options,.da-meeting){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.da-dialog .da-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+.da-dialog .da-meeting[hidden]{display:none}
+.da-dialog :is(.da-fields,.da-meeting) label{display:grid;align-content:start;gap:6px;min-width:0;font-size:13px;color:var(--muted)}
+.da-dialog :is(.da-fields,.da-meeting) :is(input,select){
+  width:100%;min-width:0;height:44px;padding:0 9px;background:var(--inset);
+  font:500 15px/1.4 var(--digits);color:var(--text);border-radius:9px;border:1px solid var(--line)
+}
+.da-dialog .da-check{display:flex;gap:7px;align-items:center;min-height:38px;color:var(--text);font-size:14px;cursor:pointer}
+.da-dialog .da-check input{width:18px;height:18px;accent-color:var(--lime)}
+.da-dialog .da-tools{gap:8px 18px}
+.da-dialog .da-gear{display:flex;flex-wrap:wrap;gap:5px 10px}
+.da-dialog .da-checks{border-top:1px solid var(--softline);padding-top:8px;gap:2px 16px}
+.da-dialog small,.da-dialog .da-sub,.da-dialog .da-rationale{color:var(--muted);font:400 13px/1.6 var(--digits)}
+.da-dialog .da-edit>small{text-align:center}
+.da-dialog .da-change h3{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:baseline;gap:4px;font:600 25px/1.65 var(--digits)}
+.da-dialog :is(.da-change,.da-sub) b,.da-dialog [data-da-question]{color:var(--lime)}
+.da-dialog :is(.da-change,.da-sub) s{color:var(--muted);text-decoration:none;font-weight:400}
+.da-dialog .da-change h3 span{font-size:18px}
+.da-dialog .da-options button{
+  display:grid;gap:5px;padding:12px;border-radius:12px;border:1px solid var(--line);text-align:left;
+  font-size:16px;background:var(--inset);color:var(--text)
+}
+.da-dialog .da-options button:only-child{grid-column:1 / -1}
+.da-dialog .da-options button[aria-pressed=true]{border-color:var(--lime);background:color-mix(in srgb,var(--lime) 9%,var(--surface));color:var(--lime)}
+.da-dialog .da-options button[aria-pressed=true] strong::after{content:"✓";float:right}
+.da-dialog .da-options button span{font-size:13px;color:var(--muted)}
+.da-dialog .da-track{font-size:13px;gap:6px}
+.da-dialog .da-track span{padding:5px 9px;background:var(--inset);border-radius:6px}
+.da-dialog summary{cursor:pointer;padding:7px 0;text-underline-offset:3px;font-size:14px}
+.da-dialog .da-detail summary{font-weight:600}
+.da-dialog :is(ul,ol){padding:0;margin:0;max-height:180px;overflow:auto}
+.da-dialog li{list-style:none;padding:7px 0;gap:2px 6px;font-size:13px}
+.da-dialog li+li{border-top:1px solid var(--softline)}
+.da-dialog li b{font-weight:500;color:var(--muted)}
+.da-dialog .da-detail h4{color:var(--muted);font-weight:500;padding-top:6px}
+.da-dialog :is(.da-tools,.da-rationale) summary:hover{color:var(--lime)}
+.da-dialog .da-confirm{gap:8px}
+.da-dialog .da-detail h4{margin:2px 0}
+.da-dialog .da-confirm{position:sticky;bottom:-1px;background:var(--surface);padding:6px 0}
+.da-dialog .da-confirm .fx-btn{min-height:44px}
+.da-dialog .da-confirm .fx-primary{flex:1 1 110px}
+.da-dialog .da-receipt+.da-plan{border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:530px){
+  .da-dialog .da-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .da-dialog :where([data-day-adjust],.da-plan,.da-edit,.da-receipt){gap:9px}
+  .da-dialog .da-options button{font-size:14px;padding:10px}
+  .da-dialog .da-options button span{font-size:12px}
+  .da-dialog .da-confirm .fx-btn{padding-inline:11px}
+  .task-stage[data-current-task=training] .task-primary{padding-inline:10px}
+  .task-stage[data-current-task=training] .task-secondary{padding-inline:9px}
+  .task-stage[data-current-task=training] .task-actions{gap:6px}
+}
+@media(max-width:405px){
+  .da-dialog .da-change h3{font-size:21px}
+  .da-dialog .da-change h3 span{font-size:15px}
+  .da-dialog .da-check{font-size:13px}
+  .da-dialog .da-options button{padding-inline:8px}
+  .task-stage[data-current-task=training] .task-actions [data-task-do=auto]{order:5}
+}

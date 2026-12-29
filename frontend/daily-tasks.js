@@ -38,13 +38,16 @@
     }else detail='体重 · 腰围 · 体脂率';
     const conflict=training&&ctx.state.schedule?.conflict;
     if(conflict){detail=`${task.time} 与忙碌时段或训练窗口冲突`;action='调整时段'}
-    const meta=task?.timeHeld?'时段待核对 · 提醒暂停':task?`${task.time}　${training&&w?'今日训练':labels[task.status]}`:'今日回顾';
+    const canAdjust=training&&w&&!task.timeHeld&&['planned','active'].includes(task.status);
+    const meta=task?.timeHeld?'时段待核对 · 提醒暂停':task?`${task.time}　${canAdjust?ctx.state.schedule.minutes+' 分钟':labels[task.status]}`:'今日回顾';
+    const changes=canAdjust?button('shorten','缩短训练','缩短','task-secondary')+
+      (task.status==='planned'?button('move-time','调整训练和晚餐时间','改时间','task-secondary'):''):'';
     return `<section class="task-stage" data-current-task="${task?.key||'review'}" aria-label="当前任务">
       <div class="task-line"><span>${icon('clock',16)}${meta}</span>${button('goal','管理目标',esc(goals||'设置目标')+icon('chevron',14),'task-goal')}</div>
       <div class="task-center"><div><h2>${heading}</h2><p>${detail}</p>${training?extra:''}</div>
       ${art||`<span class="task-symbol">${icon(symbols[task?.key]||(task?'nutrition':'check'),58)}</span>`}</div>
       <div class="task-actions">${button(conflict?'schedule':'execute',action,(training&&w&&!conflict?icon('play',16):'')+action,'task-primary')}${conflict?button('execute',w?'按原计划开始':'选择训练',w?'仍然开始':'选择训练','task-secondary'):''}${training||!task?'':extra}
-      ${pinned?button('auto','恢复按时间显示','自动','task-secondary'):''}</div></section>`;
+      ${changes}${pinned?button('auto','恢复按时间显示','自动','task-secondary'):''}</div></section>`;
   }
   function render(ctx){
     const {mode,state:s}=ctx, a=s.agenda;
@@ -142,6 +145,7 @@
         layout.querySelector('.task-primary').focus({preventScroll:true});
         if(innerWidth<880)layout.scrollIntoView({block:'start'});
       }else if(op==='goal')window.ByTimeFeatures.open('goal-settings',ctx);
+      else if(op==='shorten'||op==='move-time')window.ByTimeDayAgent.open(ctx,{shorten:op==='shorten'});
       else if(op==='schedule')window.ByTimeSchedule.open(ctx);
       else if(op==='execute'||op==='manual')execute(ctx,t,op==='manual');
       else options(ctx,t,op==='time');

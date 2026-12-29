@@ -118,9 +118,14 @@
       '<div><div class="macro-top">'+label+'</div><div class="macro-amount">'+
       (summary.known?.[key]!=null?(summary.completeByNutrient?.[key]?'':'已知 ')+n(summary.known[key],1):'—')+'<small><span class="macro-target"> / '+(s.dailyTargets&&s.dailyTargets[key]==null?'—':n(s.dailyTargets?.[key]??profile[key+'Target'],1))+'</span> 克</small></div><div class="bar"><span style="width:'+
       part(summary.known?.[key]??0,s.dailyTargets?s.dailyTargets[key]:profile[key+'Target'])+'%"></span></div></div>').join('');
+    const budget=today?.budget;
+    const available=budget?.available?.kcal;
+    const planned=budget?.plans?.length?
+      '<button class="day-budget" data-journal-route="nutrition"><span>已预留 <b>'+n(budget.reserved.kcal,1)+'</b> 千卡</span><span>'+
+        (available==null?'可安排待核对':(available<0?'安排已超 ':'还可安排 ')+'<b>'+n(Math.abs(available),1)+'</b> 千卡')+' ›</span></button>':'';
     return '<section class="dash-card energy-card entry-card">'+cardHead('flame','能量摄入',entryButton('meal','记饮食'))+
       gauge(value,target,automatic)+'<p class="energy-difference'+(!partial&&difference>0?' above':'')+'">'+caption+
-      '</p><div class="macro-grid">'+macros+'</div>'+pendingEnergy(s)+'</section>';
+      '</p>'+planned+'<div class="macro-grid">'+macros+'</div>'+pendingEnergy(s)+'</section>';
   }
   const workoutDoneSets=w=>w.failed?0:Number(w.completedSets??(w.done?w.sets:0));
   function workEntry(rows){
@@ -293,6 +298,7 @@
     if(action==='companion'){window.ByTimeCompanion.open(ctx);return}
     if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}
     if(action==='next-training'){window.ByTimeNextTraining.open(ctx);return}
+    if(action==='week-agent'){window.ByTimeWeekAgent.open(ctx);return}
     if(action==='training-planner'){
       window.ByTimeTrainingPlanner?.open(ctx,b.dataset.plannerGoal);return;
     }

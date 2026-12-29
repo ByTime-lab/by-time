@@ -55,6 +55,13 @@ class StrengthHistoryTests(unittest.TestCase):
         self.assertEqual([(b["weight"], b["sets"], b["reps"], b["recordIds"]) for b in actual["blocks"]],
                          [(105, 1, 5, [first]), (95, 3, 5, [second])])
 
+    def test_inclusive_28_day_limit_only_applies_to_new_recommendations(self):
+        old = self.workout(120, 4, -28)
+        self.assertEqual(self.query("last")["session"]["recordIds"], [old])
+        self.assertIsNone(self.next_squat()["actual"])
+        edge = self.workout(95, 3, -27)
+        self.assertEqual(self.next_squat()["actual"]["recordIds"], [edge])
+
     def test_generated_multi_set_load_does_not_borrow_the_heaviest_single_set(self):
         self.workout(105, 1)
         self.workout(95, 3)

@@ -607,6 +607,22 @@ class Handler(BaseHTTPRequestHandler):
                 if method=="POST" and route=="next-training/review":
                     db.execute("BEGIN")
                     self.json_out(200,next_training.review(db,uid,self.store,selected,data));return
+                if method=="POST" and route in ("day-agent/preview","day-agent/apply","day-agent/undo"):
+                    from backend import day_agent
+                    action=route.split("/")[1]
+                    db.execute("BEGIN" if action=="preview" else "BEGIN IMMEDIATE")
+                    result=day_agent.dispatch(self.store,db,uid,action,data)
+                    if action!="preview":
+                        db.commit()
+                    self.json_out(200,result);return
+                if method=="POST" and route in ("week-agent/preview","week-agent/lock","week-agent/apply","week-agent/undo"):
+                    from backend import week_agent
+                    action=route.split("/")[1]
+                    db.execute("BEGIN" if action=="preview" else "BEGIN IMMEDIATE")
+                    result=week_agent.dispatch(self.store,db,uid,action,data)
+                    if action!="preview":
+                        db.commit()
+                    self.json_out(200,result);return
                 if method=="POST" and route=="next-training/undo":
                     db.execute("BEGIN IMMEDIATE")
                     result=next_training.undo(db,uid,self.store,data)
