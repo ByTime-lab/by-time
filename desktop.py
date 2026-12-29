@@ -196,6 +196,8 @@ def show_window(paths, port):
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
         reminders = DesktopReminders(store, companion)
         diary = DesktopDiary(store, paths.cache, url, relay=relay)
+        # Notifications read connection freshness only. They cannot initiate a sync.
+        store.reminder_sync_status = diary.snapshot
         def open_private_diary():
             # Only the existing loopback UI, never an address from script arguments.
             import webbrowser

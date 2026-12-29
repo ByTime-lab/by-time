@@ -5,6 +5,7 @@ The channel claims before presentation and reports its own result afterwards.
 An absent receipt is deliberately not retried: the user may already have been alerted.
 """
 from datetime import date, datetime, timedelta
+import json
 from uuid import uuid4
 from threading import Lock
 from time import monotonic
@@ -37,6 +38,14 @@ CREATE TABLE IF NOT EXISTS reminder_delivery(
 CREATE TABLE IF NOT EXISTS reminder_attempt_guard(
     user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, task TEXT NOT NULL,
     version TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(user_id,date,task));
+CREATE TABLE IF NOT EXISTS reminder_snooze_guard(
+    user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, task TEXT NOT NULL,
+    version TEXT NOT NULL, task_revision TEXT NOT NULL, PRIMARY KEY(user_id,date,task));
+CREATE TABLE IF NOT EXISTS reminder_last_receipt(
+    user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, task TEXT NOT NULL,
+    start_at TEXT NOT NULL, fire_at TEXT NOT NULL, recorded_at TEXT NOT NULL,
+    channel TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('accepted','failed')),
+    PRIMARY KEY(user_id,date,task));
 CREATE TABLE IF NOT EXISTS reminder_quiet_days(
     user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL,
     PRIMARY KEY(user_id,date));
@@ -246,6 +255,8 @@ def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
         # Cancelling one service day's alert survives edits to the task.
         if start == row['start_at'] and not row['superseded']:
             status = _display_status(row['status'], row['claimed_at'], now, row['version'], offset)
+            if status == 'later' and row['snooze_revision'] and row['snooze_revision'] != task['revision']:
+                return None
             due = datetime.fromisoformat(row['fire_at'])
             attempts, channel, retry = row['attempts'], row['channel'], row['retry_at']
         elif row['status'] == 'cancel':
@@ -272,6 +283,52 @@ def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
                 revision=revision, taskRevision=task['revision'])
 
 
+def _sync_gate(store, db, uid, first, last):
+    """Read existing local evidence only. No transport, token, diary title or profile data.
+
+    Never use yesterday's connection after a restart, or replay a backlog while
+    the next cycle is waiting for its first owner-checked acknowledgement.
+    A purely local task should still work without any diary connection.
+    """
+    grant = db.execute("SELECT first,scopes,checked FROM diary_auto WHERE user_id=? AND first<=?",
+                       (uid, last)).fetchone()
+    if not grant:
+        return lambda day, key: False
+    start, raw, stamp = grant
+    try:
+        scopes = json.loads(raw)
+        if not isinstance(scopes, list) or not all(isinstance(k, str) for k in scopes):
+            raise ValueError
+    except (TypeError, ValueError, RecursionError):
+        return lambda day, key: day >= start
+    pending = {r[0] for r in db.execute("""
+        SELECT day FROM diary_dirty WHERE user_id=? AND day BETWEEN ? AND ?
+        UNION SELECT day FROM diary_outbox WHERE user_id=? AND day BETWEEN ? AND ?
+        UNION SELECT day FROM diary_decision WHERE user_id=? AND day BETWEEN ? AND ?""",
+        (uid, first, last) * 3)}
+    changing = diary_guard.changing(db, uid)
+    online = None
+
+    def suspended(day, key):
+        nonlocal online
+        scope = 'training' if key == 'training' else 'meals' if key in daily_tasks.MEALS else 'recovery'
+        if day < start or (scope not in scopes and 'schedule' not in scopes):
+            return False
+        if day in pending or changing or not stamp:
+            return True
+        if online is None:
+            try:
+                # The desktop bridge verifies its window, live grant, sync epoch,
+                # last check age, pending edits and unresolved conflicts together.
+                current = store.reminder_sync_status()
+                online = (current.get('verified') is True and current.get('enabled') is True
+                          and current.get('code') == 'on' and current.get('checked') == stamp)
+            except Exception:
+                online = False
+        return not online
+    return suspended
+
+
 def events(store, db, uid, now=None):
     instant = now or datetime.now()
     now, offset = _local(instant), _offset(instant)
@@ -279,6 +336,7 @@ def events(store, db, uid, now=None):
     if not any(plan[k] for k, _, _ in TYPES.values()):
         return []
     first, last = ((now.date()+timedelta(days=i)).isoformat() for i in (-1, 1))
+    suspended = _sync_gate(store, db, uid, first, last)
     quiet_days = {r[0] for r in db.execute(
         'SELECT date FROM reminder_quiet_days WHERE user_id=? AND date BETWEEN ? AND ?',
         (uid, first, last))}
@@ -286,9 +344,10 @@ def events(store, db, uid, now=None):
         "SELECT date,setting,revision FROM reminder_controls WHERE user_id=? AND (date='' OR date BETWEEN ? AND ?)",
         (uid, first, last))}
     history = {(r['date'], r['task']): r for r in db.execute(
-        'SELECT r.*,d.*,g.revision AS attempt_proof FROM reminder_state r '
+        'SELECT r.*,d.*,g.revision AS attempt_proof,s.task_revision AS snooze_revision FROM reminder_state r '
         'JOIN reminder_delivery d USING(user_id,date,task) '
         'LEFT JOIN reminder_attempt_guard g USING(user_id,date,task,version) '
+        'LEFT JOIN reminder_snooze_guard s USING(user_id,date,task,version) '
         'WHERE r.user_id=? AND r.date BETWEEN ? AND ?', (uid, first, last))}
     # Timing checks never need recipe text, ingredients, photos or calculations.
     meals = [dict(r) for r in db.execute('SELECT date,name FROM meals '
@@ -313,46 +372,67 @@ def events(store, db, uid, now=None):
                 continue
             event = _event(uid, task, day, plan, history.get((day, key)), now, quiet_days, controls, offset)
             if event:
+                if suspended(day, key):
+                    event.update(syncPending=True, retryAt=None)
                 result.append(event)
     return sorted(result, key=lambda row: row['at'])
 
 
-def history(db, uid, now=None):
-    """One local channel result per service day and slot, even after expiry."""
+def history(db, uid, now=None, *, store=None):
+    """Report the latest processing state and last confirmed channel result separately."""
     instant = now or datetime.now()
     now, offset = _local(instant), _offset(instant)
     first = (now.date()-timedelta(days=6)).isoformat()
-    rows = db.execute(
-        'SELECT date, task, fire_at, status, claimed_at, attempts, channel, superseded, retry_at, version '
-        'FROM reminder_state JOIN reminder_delivery USING(user_id,date,task) '
-        'WHERE user_id=? AND date>=? AND fire_at<=? ORDER BY fire_at DESC LIMIT 42',
-        (uid, first, now.isoformat(timespec='seconds')))
+    current = now.isoformat(timespec='seconds')
+    rows = db.execute("""
+        SELECT r.date, r.task, r.fire_at, r.status, d.claimed_at, d.attempts, d.channel,
+               d.superseded, d.retry_at, d.version, a.start_at, a.fire_at, a.recorded_at, a.channel, a.outcome
+        FROM reminder_state r JOIN reminder_delivery d USING(user_id,date,task)
+        LEFT JOIN reminder_last_receipt a USING(user_id,date,task)
+        WHERE r.user_id=? AND r.date>=? AND (r.fire_at<=? OR a.recorded_at<=?)""",
+        (uid, first, current, current))
     result = []
     live_retries = None
-    for day, task, at, status, claimed, attempts, channel, superseded, retry, version in rows:
-        if task not in TYPES or status in ('scheduled','later'):
+    for day, task, at, status, claimed, attempts, channel, superseded, retry, version, start, due, recorded, source, outcome in rows:
+        if task not in TYPES:
             continue
+        proof = None
+        if recorded and recorded <= current:
+            proof = dict(startAt=start, at=due, receivedAt=recorded, status=outcome, channel=source,
+                         delivery='unknown')
+        if status in ('scheduled','later') or at > current:
+            if not proof:
+                continue
+            # Snoozing, moving or restoring a reminder must not erase a receipt
+            # or offer actions for the old occurrence.
+            at, status, channel, attempts, superseded, retry = due, outcome, source, None, True, None
         status = _display_status(status, claimed, now, version, offset)
         if retry:
             if live_retries is None:
                 live_retries = {(e['date'], e['task']): e['retryAt']
-                                for e in events(None, db, uid, instant) if e['status']=='failed'}
+                                for e in events(store, db, uid, instant) if e['status']=='failed'}
             retry = live_retries.get((day, task))
         result.append(dict(date=day, task=task, at=at, status=status, attempts=attempts,
                            channel=channel, label=daily_tasks.SLOTS[task][0],
-                           superseded=bool(superseded), retryAt=retry))
-    return result
+                           superseded=bool(superseded), retryAt=retry, receipt=proof))
+    return sorted(result, key=lambda row: row['at'], reverse=True)[:42]
 
 
 def _mark(db, uid, event, status, *, claim_id=None, claimed_at=None, retry=None, version=None):
     key = (uid, event['date'], event['task'])
+    version = version or uuid4().hex
     db.execute('INSERT OR REPLACE INTO reminder_state VALUES(?,?,?,?,?)',
                (*key, event['at'], status))
     db.execute('''INSERT OR REPLACE INTO reminder_delivery
         (user_id,date,task,start_at,version,attempts,channel,claim_id,claimed_at,retry_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)''',
-        (*key, event['startAt'], version or uuid4().hex, event['attempts'], event['channel'],
+        (*key, event['startAt'], version, event['attempts'], event['channel'],
          claim_id, claimed_at, retry))
+    if status == 'later':
+        db.execute('INSERT OR REPLACE INTO reminder_snooze_guard VALUES(?,?,?,?,?)',
+                   (*key, version, event['taskRevision']))
+    else:
+        db.execute('DELETE FROM reminder_snooze_guard WHERE user_id=? AND date=? AND task=?', key)
 
 
 def _current(store, db, uid, data, now):
@@ -379,6 +459,8 @@ def claim(store, db, uid, now=None, channel='web'):
     if channel not in ('web', 'tray', 'test') or quiet(schedule.settings(db, uid), now) or muted(db, uid, now.date().isoformat()):
         return None
     for event in events(store, db, uid, instant):
+        if event.get('syncPending'):
+            continue
         due = datetime.fromisoformat(event['at'])
         retry = event['status'] == 'failed' and event['retryAt'] and datetime.fromisoformat(event['retryAt']) <= now
         if (not retry and event['status'] not in ('scheduled', 'later')) or event['quiet'] or event['muted'] or due > now:
@@ -407,7 +489,7 @@ def validate(store, db, uid, data, now=None):
     row = db.execute('SELECT claim_id FROM reminder_delivery WHERE user_id=? AND date=? AND task=?',
                      (uid, event['date'], event['task'])).fetchone()
     if (not row or not row[0] or row[0] != _claim_digest(event, data.get('claimId'))
-            or event['quiet'] or event['muted'] or datetime.fromisoformat(event['at']) > now
+            or event.get('syncPending') or event['quiet'] or event['muted'] or datetime.fromisoformat(event['at']) > now
             or quiet(schedule.settings(db, uid), now)
             or muted(db, uid, now.date().isoformat()) or event['status'] != 'claimed'):
         raise ValueError('提醒已变化。')
@@ -427,7 +509,7 @@ def receipt(store, db, uid, data, now=None):
         raise ValueError('领取已失效，请核对近期提醒。')
     if event['status'] == outcome:
         return event
-    if event['muted'] or event['quiet'] or quiet(schedule.settings(db, uid), now):
+    if event.get('syncPending') or event['muted'] or event['quiet'] or quiet(schedule.settings(db, uid), now):
         raise ValueError('提醒已变化。')
     retry = None
     if outcome == 'failed' and event['attempts'] <= len(RETRY):
@@ -435,6 +517,11 @@ def receipt(store, db, uid, data, now=None):
         if later <= datetime.fromisoformat(event['at']) + GRACE:
             retry = later.isoformat(timespec='seconds')
     _mark(db, uid, event, outcome, retry=retry, claim_id=row[0], version=row[1], claimed_at=row[2])
+    # An acknowledgement is evidence of channel acceptance or failure only.
+    # Replaying a receipt returns above and never advances its observed time.
+    db.execute('INSERT OR REPLACE INTO reminder_last_receipt VALUES(?,?,?,?,?,?,?,?)',
+               (uid, event['date'], event['task'], event['startAt'], event['at'],
+                now.isoformat(timespec='seconds'), event['channel'], outcome))
     return next(r for r in events(store, db, uid, instant)
                 if (r['task'], r['date']) == (event['task'], event['date']))
 
@@ -444,6 +531,8 @@ def change(store, db, uid, data, now=None):
     now = _local(instant)
     event = _current(store, db, uid, data, instant)
     action = data.get('action')
+    if event.get('syncPending') and action not in ('cancel', 'dismiss'):
+        raise ValueError('等待日记同步核对进度，请稍后再操作。')
     if 'claimId' in data:
         row = db.execute('SELECT claim_id FROM reminder_delivery WHERE user_id=? AND date=? AND task=?',
                          (uid, event['date'], event['task'])).fetchone()

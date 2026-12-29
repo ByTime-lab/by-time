@@ -34,7 +34,7 @@ def overview(store,db,uid):
                 revision=schedule.preference_revision(db,uid),muted=reminders.muted(db,uid,today),
                 muteRevision=reminders.mute_revision(db,uid,today),
                 otherBusy=other,
-                events=reminders.events(store,db,uid),deliveries=reminders.history(db,uid),
+                events=reminders.events(store,db,uid),deliveries=reminders.history(db,uid,store=store),
                 device=device_data.status(db,uid),
                 trends=device_data.trends(state['metrics'],today),today=today,
                 readings=next((m for m in state['metrics'] if m['date']==today),{}))
@@ -98,7 +98,7 @@ def dispatch(store,db,uid,selected,method,route,data):
         ('GET','reminders'):lambda:dict(events=reminders.events(store,db,uid)),
         ('GET','reminders/status'):lambda:reminder_status(db,uid),
         ('GET','reminders/history'):lambda:dict(events=reminders.events(store,db,uid),
-                                                deliveries=reminders.history(db,uid)),
+                                                deliveries=reminders.history(db,uid,store=store)),
         ('POST','reminders/claim'):lambda:dict(event=reminders.claim(store,db,uid)),
         ('POST','reminders/validate'):lambda:reminders.validate(store,db,uid,data),
         ('POST','reminders/receipt'):lambda:reminders.receipt(store,db,uid,data),

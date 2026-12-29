@@ -134,6 +134,12 @@ class Automatic(TestCase):
         slot=self.training_slot()
         self.assertEqual(slot["time"],"14:35")
         now=datetime.fromisoformat(TODAY+"T14:20")
+        # The browser relay is deliberately absent in this synthetic cycle.
+        # A saved check time alone does not prove the current session is online.
+        with self.db:
+            self.assertIsNone(reminders.claim(self.store,self.db,2,now,"test"))
+        self.store.reminder_sync_status = lambda: dict(code="on", enabled=True, verified=True,
+                                                      checked=self.row()["checked"])
         with self.db:
             event=reminders.claim(self.store,self.db,2,now,"test")
             self.assertEqual(event["task"],"training")

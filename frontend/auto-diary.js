@@ -141,7 +141,7 @@
   }
   new MutationObserver(setEditor).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
   const btn=(key,title,primary=false)=>'<button type="button" class="fx-btn '+(primary?'fx-primary':'fx-secondary')+'" data-ad="'+key+'">'+title+'</button>';
-  const inspectionText='只做一次连接检查。请先确认你能不能使用步时插件。如果能，调用 bytime_connect，再用 bytime_history 读取我今天已安排任务的数量和完成数量。仅告诉我读取时间、当天日期、来源和数量，不必展示私人记录。查不到时说明缺少什么。不要改日记、创建定时任务或发送通知。';
+  const inspectionText='只做一次连接检查。若能使用步时插件，调用 bytime_connect 核对上海日期，再用 bytime_history 仅读今天的「日程」，回读一次。日期、版本或完成状态不一致时请说明，别报确定数量。仅返回来源、读取时间、日期、总任务数和已完成数。总数含跳过，不含已删除。未提供跨端核对时间就写「同步时间未知」。不要展示明细、改日记、创建定时任务或发送通知。';
   const checkPanel=`<details class="ad-proof" hidden>
     <summary><span>连接与提醒</span><small data-proof-hint>跨端助手待核对</small></summary>
     <div class="ad-proof-inner">
@@ -150,15 +150,17 @@
         <div><dt>分析下载</dt><dd data-proof="analysis">未启用</dd></div>
         <div><dt>训练日程</dt><dd data-proof="schedule">未启用</dd></div>
         <div><dt>桌面提醒</dt><dd data-proof="local">等待核对</dd></div>
-        <div><dt>跨端助手</dt><dd>尚未验证</dd></div>
+        <div><dt>助手只读</dt><dd>尚未验证</dd></div>
+        <div><dt>定时授权</dt><dd>尚未验证</dd></div>
         <div><dt>手机推送</dt><dd>状态未知</dd></div>
+        <div><dt>设备送达</dt><dd>状态未知</dd></div>
       </dl>
       <div class="ad-proof-guide"><p data-proof="mode"></p>
         <button type="button" class="ad-proof-link" data-local-settings>管理桌面提醒</button>
       </div>
       <section class="ad-proof-action">
-        <h3>第一次核对</h3>
-        <p>将指令发给 Dot，只查今天的任务数和完成数。工具访问和定时授权尚未验证。</p>
+        <h3>跨端助手 · 只读核对</h3>
+        <p>复制到助手对话，核对今天的任务数和完成数。读取时间与同步时间分开看。</p>
         <p data-proof="advice"></p>
         <button type="button" class="fx-btn fx-secondary" data-read-check>复制只读检查指令</button>
         <textarea aria-label="只读检查指令" readonly hidden rows="5" spellcheck="false"></textarea>

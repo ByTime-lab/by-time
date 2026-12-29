@@ -8,8 +8,17 @@
   const status={scheduled:'待提醒',later:'已延后',cancel:'已取消',claimed:'已领取',
     accepted:'渠道已受理',failed:'受理失败',unknown:'回执未知',dismissed:'已关闭'};
   const clockAt=at=>at.slice(5,16).replace('T',' ');
+  function lastReceipt(row){
+    const proof=row.receipt;
+    if(!proof)return '';
+    const time=t=>esc(t.slice(0,10)===row.date?t.slice(11,16):clockAt(t));
+    const source={test:'测试',tray:'系统',web:'页面'}[proof.channel]||'渠道';
+    const result=proof.status==='failed'?'失败':proof.channel==='web'?'显示':'受理';
+    return `<small data-ag-receipt>安排 ${time(proof.startAt)} · 提醒 ${time(proof.at)} · ${source}${result} ${time(proof.receivedAt)}</small>`;
+  }
   function eventStatus(e){
     if(e.status==='cancel'||e.status==='dismissed')return status[e.status];
+    if(e.syncPending)return '暂停提醒 · 等待同步核对';
     if(e.status==='accepted'&&e.channel==='test')return '本机测试 · 未发送系统通知';
     if(e.status==='accepted')return e.channel==='web'?'页面已显示':'渠道已受理 · 无送达回执';
     if(e.status==='unknown'||e.status==='claimed')return status[e.status];
@@ -20,7 +29,7 @@
   const names={settings:'日程',calendar:'忙闲',reminders:'提醒',devices:'设备'};
   const eventTools=(e,i)=>`<div class="ag-line ag-event" data-event="${i}"><button type="button" data-agenda-op="view">${esc(e.label)}
     <small>${clockAt(e.at)} · ${eventStatus(e)}</small></button>
-    ${e.status==='cancel'?btn('restore','恢复'):btn('later','延后 10 分')+btn('cancel','取消')}</div>`;
+    ${e.status==='cancel'?(e.syncPending?'':btn('restore','恢复')):(e.syncPending?'':btn('later','延后 10 分'))+btn('cancel','取消')}</div>`;
   function conflict(data){
     const s=data.schedule;
     if(!s.conflict)return '';
@@ -47,17 +56,18 @@
   }
   function reminders(data){
     const p=data.settings;
-    const history=data.deliveries.map(e=>`<div class="ag-line"><span>${esc(e.label)} · ${esc(clockAt(e.at))}</span>
-      <span>${eventStatus(e)}${e.superseded?' · 原时段':''}</span></div>`).join('');
+    const history=data.deliveries.map(e=>`<div class="ag-line"><span>${esc(e.label)} · ${esc(clockAt(e.at))}
+      · ${eventStatus(e)}${e.superseded?' · 原时段':''}${lastReceipt(e)}</span></div>`).join('');
     return `<form data-agenda-alerts><h3>每日提醒</h3><div class="ag-alert-types">${Object.entries({notifyTraining:'训练前 15 分钟',notifyMeal:'餐次未记录',notifyBed:'就寝前 30 分钟',notifyRecovery:'晨间恢复待补'}).map(([k,v])=>`<label class="ag-switch"><input name="${k}" type="checkbox" ${p[k]?'checked':''}>${v}</label>`).join('')}</div>
       <div class="ag-grid">${clock('quietFrom','免打扰开始',p.quietFrom)}${clock('quietTo','免打扰结束',p.quietTo)}</div>
       <p>起止相同则关闭免打扰。桌面版最小化到托盘后仍可提醒，完全退出后停止。网页版仅在页面可见时提示。</p>
       <button class="fx-btn fx-primary">保存提醒</button></form>
       <div class="ag-line"><h3>近期提醒</h3>${btn('mute',data.muted?'恢复今天提醒':'今天静音')}</div>
       ${data.muted?'<p>今天已静音，明天自动恢复。</p>':''}
+      ${data.events.some(e=>e.syncPending)?'<p>关联日记的任务待核对。同步完成后只检查仍在提醒时段内的任务。</p>':''}
       ${data.events.map(eventTools).join('')||'<p>暂无提醒。训练提醒需先保存训练计划。</p>'}
       <details data-alert-history><summary>近七天的提醒状态</summary>
-        <p>每项只显示最近一次处理。未收到回执的提醒不会自动重发。</p>
+        <p>仅列最近一次处理和上次回执。系统受理后，设备是否送达仍未知。未收到回执时不自动重发。</p>
         ${history||'<p>暂无处理记录。</p>'}</details>`;
   }
   function devices(data){
@@ -174,7 +184,7 @@
     const {events}=await ctx.api('reminders');
     return events.find(e=>same(e,event));
   }
-  async function runTask(ctx,event,options=false){
+  async function runTask(ctx,event,op='run'){
     const state=await ctx.refresh();
     if(!state||state.mode!==ctx.mode||live?.mode!==ctx.mode||state.today!==event.date)
       throw Error('日期或档案已变化，请重新打开日程。');
@@ -182,10 +192,12 @@
     if(!task||task.revision!==event.taskRevision||task.status!=='planned'||task.actual)
       throw Error('这项日程已更新，请核对最新状态。');
     const current=await resolve(ctx,event);
-    if(!current||ctx.mode!==live.mode||current.status==='cancel')
+    if(!current||ctx.mode!==live?.mode||ctx.isCurrent?.()===false||
+       current.status==='cancel'||current.syncPending||current.taskRevision!==task.revision)
       throw Error('原提醒已变化，请打开日程核对。');
     if(document.querySelector('dialog[open]'))return;
-    if(options)return window.ByTimeDaily.options(live,task);
+    if(op==='options'||op==='reschedule')return window.ByTimeDaily.options(live,task,op==='reschedule');
+    if(op==='review')return window.ByTimeNextTraining.open(live);
     return window.ByTimeDaily.execute(live,task);
   }
   async function details(ctx,event){
@@ -200,16 +212,19 @@
       if(ctx.mode!==live?.mode){m.finish();return}
       const task=day.items.find(t=>t.key===event.task);
       if(!task)throw Error('未找到这项日程。');
-      const active=current&&current.taskRevision===task.revision&&current.status!=='cancel';
+      const active=current&&current.taskRevision===task.revision&&current.status!=='cancel'&&!current.syncPending;
       const today=day.date===day.today;
       const label=task.key==='training'&&day.total?` · 完成 ${day.completed} / ${day.total} 组`:'';
       m.body.innerHTML=`<section class="ag-summary"><strong>${esc(task.label)} · ${task.timeHeld?'时段待核对':esc(task.time)}</strong>
         <small>${esc(day.date)} · ${labels[task.status]}${label}</small>
-        <p>${active?'提醒 '+clockAt(current.at)+' · '+eventStatus(current):'原提醒已失效，以上为当前日程。'}</p></section>
+        <p>${current?.syncPending?'等待同步核对，暂不提醒。':active?'提醒 '+clockAt(current.at)+' · '+eventStatus(current):'原提醒已失效，以上为当前日程。'}</p></section>
         <div class="ag-actions">
-        ${active&&today?btn('run',primary(task.key),true)+btn('options','记录完成情况'):''}
+        ${active&&today?btn('run',primary(task.key),true):''}
+        ${active?btn('later','延后 10 分钟'):''}
+        ${active&&today?btn('reschedule','改时间'):''}
+        ${active?btn('skip',today?'今天跳过':'跳过这项日程'):''}
+        ${active&&today?btn('options','记录完成情况'):''}
         ${active&&today&&task.key==='training'?btn('review','复核下一练'):''}
-        ${active?btn('later','延后 10 分钟')+btn('skip',today?'今天跳过':'跳过这项日程'):''}
         ${btn('settings','查看近期提醒')}</div>`;
       m.body.onclick=async e=>{
         const op=e.target.closest('button')?.dataset.agendaOp;
@@ -218,8 +233,7 @@
         try{
           if(op==='settings'){m.finish();return open(ctx,'reminders')}
           if(!active||ctx.mode!==live?.mode)return;
-          if(op==='review'){m.finish();return window.ByTimeNextTraining.open(live)}
-          if(op==='run'||op==='options'){m.finish();await runTask(ctx,current,op==='options');return}
+          if(['run','options','review','reschedule'].includes(op)){m.finish();await runTask(ctx,current,op);return}
           await request(ctx,'reminders/change',{...current,action:op});
           m.finish();await ctx.refresh();ctx.toast(op==='skip'?'已跳过日程':'提醒已延后 10 分钟');
         }catch(error){if(m.body.isConnected)m.error(error.message);else ctx.toast(error.message)}
@@ -239,7 +253,7 @@
       const rows=data.deliveries;
       m.body.innerHTML=rows.map((row,i)=>`<div class="ag-line ag-event">
         <button type="button" data-delivery-row="${i}" data-agenda-op="view">${esc(row.label)} · ${esc(clockAt(row.at))}
-          <small>${eventStatus(row)}${row.superseded?' · 原时段':''}</small></button>
+          <small>${eventStatus(row)}${row.superseded?' · 原时段':''}</small>${lastReceipt(row)}</button>
         </div>`).join('')||'<p>近七天暂无提醒记录。</p>';
       m.body.onclick=e=>{
         const b=e.target.closest('[data-delivery-row]');
@@ -269,14 +283,14 @@
     el.innerHTML=`<button type="button" data-agenda-op="view"><strong>${ctx.mode==='demo'?'演示 · ':''}${esc(event.label)}</strong>
       <small>${clockAt(event.startAt)} · 查看日程</small></button>
       ${event.date===ctx.state.today?btn('run',primary(event.task),true):''}
-      ${btn('later','延后 10 分钟')}${btn('dismiss','关闭')}`;
+      ${btn('later','延后 10 分钟')}${event.date===ctx.state.today?btn('reschedule','改时间'):''}${btn('dismiss','关闭')}`;
     el.onclick=async e=>{
       const op=e.target.closest('button')?.dataset.agendaOp;
       if(!op||el.inert||ctx.mode!==live?.mode)return;
       el.inert=true;clearBanner();
       try{
         if(op==='view')return details(live,event);
-        if(op==='run')return await runTask(live,event);
+        if(op==='run'||op==='reschedule')return await runTask(live,event,op);
         await request(ctx,'reminders/change',{...event,action:op});
         if(op==='later')ctx.toast('提醒已延后 10 分钟');
       }catch(error){ctx.toast(error.message)}
@@ -289,7 +303,7 @@
     const old=banner;
     try{
       const found=await resolve(ctx,old.event);
-      if(old===banner&&(!found||found.muted||found.quiet||found.status!=='accepted'||found.channel!=='web'||
+      if(old===banner&&(!found||found.muted||found.quiet||found.syncPending||found.status!=='accepted'||found.channel!=='web'||
           found.taskRevision!==old.event.taskRevision||found.at!==old.event.at))clearBanner();
     }catch{if(old===banner)clearBanner()}
   }
@@ -314,7 +328,7 @@
       try{
         const checked=await request(ctx,'reminders/validate',event);
         if(same(checked,event)&&checked.status==='claimed'&&checked.at===event.at&&checked.channel==='web'&&
-            !checked.muted&&!checked.quiet&&!document.hidden&&ctx.mode===live.mode&&ctx.isCurrent?.()!==false&&
+            !checked.muted&&!checked.quiet&&!checked.syncPending&&!document.hidden&&ctx.mode===live.mode&&ctx.isCurrent?.()!==false&&
             !document.querySelector('dialog[open]')){
           surface(ctx,event);
           shown=banner;
@@ -325,7 +339,7 @@
           const receipt=await request(ctx,'reminders/receipt',{...event,outcome:shown?'accepted':'failed'});
           if(shown&&shown===banner){
             if(!same(receipt,event)||receipt.status!=='accepted'||receipt.channel!=='web'||receipt.muted||
-                receipt.quiet||document.hidden||ctx.isCurrent?.()===false)clearBanner();
+                receipt.quiet||receipt.syncPending||document.hidden||ctx.isCurrent?.()===false)clearBanner();
             else shown.el.inert=false;
           }
         }catch{

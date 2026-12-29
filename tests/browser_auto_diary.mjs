@@ -64,9 +64,17 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   const checkField=k=>js(`document.querySelector('[data-proof="${k}"]').textContent`);
   await click('.ad-proof summary');
   await has('复制只读检查指令');await has('状态未知');await has('尚未验证');
+  const remote=()=>js(`Array.from(document.querySelectorAll('.ad-proof dt')).slice(-4)
+    .map(n=>[n.textContent,n.nextElementSibling.textContent])`);
+  const initial=[['助手只读','尚未验证'],['定时授权','尚未验证'],['手机推送','状态未知'],['设备送达','状态未知']];
+  assert.deepEqual(await remote(),initial);
   await wait(async()=>await checkField('local')==='未开启','桌面开关未读取');
-  await fits();
+  await js("document.querySelector('.ad-proof dl').scrollIntoView({block:'start'});true");
+  await fits();await shot('diary-check-320');
   await click('[data-read-check]');await has('已复制指令');
+  assert.deepEqual(await remote(),initial);
+  assert.match(inspection,/同步时间未知/);
+  assert.match(inspection,/不要展示明细、改日记、创建定时任务或发送通知/);
   assert.equal(await js('window.copied'),inspection);
   assert.equal(await js("requests.some(([name])=>!['mode','open','status','editing'].includes(name))"),false);
   assert.equal(await js("!!document.querySelector('.ad-proof .ad-link')"),false);
@@ -114,12 +122,13 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   assert.equal(await checkField('diary'),'等待重新核对');
   const warning=()=>js("document.querySelector('[data-diary-status]').dataset.alert");
   assert.equal(await warning(),'true');
-  assert.equal(await js("document.querySelectorAll('.ad-proof dl>div').length"),6);
+  assert.equal(await js("document.querySelectorAll('.ad-proof dl>div').length"),8);
   assert.equal(await checkField('analysis'),'未启用');
   await has('使用内置窗口同步');
   await js(`Object.assign(info,{checked:new Date().toISOString(),verified:true,connectionCheck:{
     connected:true,verified:true,steps:true,clock:true},browser:true});true`);
   await simulate();await has('已连接 · 已核对');await has('关闭标签页');
+  assert.deepEqual(await remote(),initial);
   assert.equal(await warning(),'false');
   await js("window.temporaryFailure=true");
   await simulate();await has('暂时无法核对桌面连接');

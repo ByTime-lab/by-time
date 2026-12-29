@@ -40,12 +40,17 @@ def start(store, db, day):
 
 
 def sync(store, db):
+    store.reminder_sync_status = lambda: dict(code="syncing", enabled=True, verified=False)
     for _ in range(4):
         result = diary_auto.Cycle(store,diary_auto.grant(db),transfer).run()
         for name in ("invalid","legacy","holds","conflicts","checkMeals"):
             if result[name]:
                 raise ValueError(name)
         if not result["again"]:
+            # Stand in for the desktop's live session after this synthetic
+            # cycle has verified its owner, versions and outstanding changes.
+            store.reminder_sync_status = lambda: dict(code="on", enabled=True, verified=True,
+                                                       checked=result["checked"])
             return
     raise ValueError("loop")
 
