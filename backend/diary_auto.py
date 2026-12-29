@@ -252,6 +252,10 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
             abort_outbox(db,row[0])
         db.execute("DELETE FROM diary_work_splits WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
+        # A remote conflict cannot keep the local schedule locked once
+        # the user has explicitly removed that day from schedule sync.
+        db.execute("DELETE FROM diary_training_holds WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"schedule" not in target["scopes"]))
         db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
         db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                    "WHERE user_id=? AND day>=? AND (day<? OR ?)", (UID,first,cfg["first"],changed))

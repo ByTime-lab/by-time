@@ -216,3 +216,20 @@ class TrainingMinutes(TestCase):
         self.assertEqual(35,self.remote()["minutes"])
         for table in ("diary_window_baseline","diary_base","diary_outbox","diary_consent"):
             self.assertEqual(0,self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
+    def test_schedule_consent_narrowed_after_a_held_window(self):
+        self.bind("schedule","training",supported=False)
+        self.edit(35)
+        self.assertEqual(self.cycle()["waitMinutes"],[self.day])
+        self.assertTrue(daily_tasks.training_time_held(self.db,2,self.day))
+        with self.db:
+            auto.queue_policy(self.db,self.config,dict(first=self.day,scopes=["training"],confirm=True,
+                previous=auto.scope_of(self.config),device=self.config["device"][:8].upper()))
+        auto.apply_policy(self.store,self.config,auto.pending_policy(self.db),self.server)
+        self.config=auto.grant(self.db)
+        self.assertFalse(daily_tasks.training_time_held(self.db,2,self.day))
+        self.assertEqual(self.window(),35)
+        self.server.calls.clear()
+        self.cycle()
+        self.assertIsNone(self.remote())
+        self.assertFalse(any("trainingMinutes" in req for req in self.server.calls))
