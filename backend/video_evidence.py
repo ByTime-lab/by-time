@@ -19,6 +19,22 @@ CREATE TABLE IF NOT EXISTS bench_video_sources(
  FOREIGN KEY(user_id,day,source,review_id) REFERENCES diary_reviews ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_bench_video_ref ON bench_video_sources(user_id,day,source,review_id);
+-- Reusing a plan row after undo creates a new attempt. Keep the original
+-- timestamps, but never silently transfer the video to that new attempt.
+CREATE TRIGGER IF NOT EXISTS hold_replaced_video_attempt BEFORE UPDATE OF data ON workouts
+WHEN (COALESCE(json_extract(NEW.data,'$.completedSets'),json_extract(NEW.data,'$.done'),0)=0
+     AND COALESCE(json_extract(OLD.data,'$.completedSets'),json_extract(OLD.data,'$.done'),0)>0)
+ OR COALESCE(json_extract(NEW.data,'$.failed'),0)<>COALESCE(json_extract(OLD.data,'$.failed'),0)
+ OR json_extract(NEW.data,'$.side') IS NOT json_extract(OLD.data,'$.side')
+ OR COALESCE(json_extract(NEW.data,'$.perSide'),0)<>COALESCE(json_extract(OLD.data,'$.perSide'),0)
+ OR COALESCE(json_extract(NEW.data,'$.phase'),'work')<>COALESCE(json_extract(OLD.data,'$.phase'),'work')
+ OR COALESCE(json_extract(NEW.data,'$.measure'),'reps')<>COALESCE(json_extract(OLD.data,'$.measure'),'reps')
+BEGIN
+ UPDATE diary_review_links SET row_id=0 WHERE user_id=OLD.user_id AND kind='work' AND row_id=OLD.id
+   AND EXISTS (SELECT 1 FROM diary_reviews r WHERE (r.user_id,r.day,r.source,r.review_id)=
+     (diary_review_links.user_id,diary_review_links.day,diary_review_links.source,diary_review_links.review_id)
+     AND json_extract(r.data,'$.kind')='动作视频');
+END;
 -- A user-entered observation survives a removed source, but its next-session
 -- cue requires explicit reconfirmation. Never revive it when a row id is reused.
 CREATE TRIGGER IF NOT EXISTS hold_removed_bench_source AFTER DELETE ON bench_video_sources

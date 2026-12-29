@@ -194,3 +194,61 @@ class VideoEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("review-video", date="2025-04-07", **self.command())
         self.assertEqual(self.call(date="2025-04-07")["items"], [])
+
+    def test_undone_manual_link_does_not_attach_to_a_new_attempt_reusing_the_plan_row(self):
+        ident = self.workout()
+        self.call("review-video", **self.command(rowId=ident, revision=self.call()["revision"]))
+        self.feedback(ident, True)
+        for count in (0, 1):
+            self.store.write(self.db, 2, "workouts", "PUT", ident, dict(completedSets=count))
+            [clip] = self.call()["items"]
+            self.assertEqual(clip["linked"], [])
+            self.assertTrue(clip["detached"])
+            self.assertIsNone(self.feedback()["cue"])
+        chosen = self.call("review-link", source="local", id="local-clip",
+                           revision=self.call()["revision"], rowId=ident)
+        self.assertEqual(chosen["items"][0]["linked"], [ident])
+        self.assertIsNone(self.feedback()["cue"])
+
+    def _remote_marker(self):
+        ident = self.workout()
+        self.db.execute("INSERT INTO diary_consent VALUES(2,?,?,?)", ("fixture", "sample", "synthetic"))
+        item = {**CLIP, "kind":"动作视频","state":"仅分析","id":"received","recordIds":[],
+                "summary":"合成复盘","limits":"仅供核对",
+                "reps":[],"marks":[dict(at=3.2,label="回看",observation="手腕轨迹可见",cue="对照最低点")]}
+        diary_reviews.save(self.db, 2, DAY, [item])
+        source = dict(id="received",source="diary",date=DAY,revision=self.call()["revision"],confirm=True)
+        bench_feedback.change(self.store, self.db, 2, dict(id=ident, action="save", confirm=True, date=DAY,
+            revision=self.feedback()["revision"], goal=.6, outcome="unclear", remind=True, videoSource=source))
+        self.assertEqual(self.feedback()["cue"]["id"], ident)
+        return item, ident
+
+    def test_changed_marker_timeline_invalidates_link_even_when_duration_and_empty_reps_match(self):
+        item, ident = self._remote_marker()
+        for at in (2.4, 3.2):
+            diary_reviews.save(self.db, 2, DAY, [{**item, "marks":[{**item["marks"][0],"at":at}]}])
+            [clip] = self.call()["items"]
+            self.assertTrue(clip["detached"])
+            self.assertEqual(clip["linked"], [])
+            self.assertIsNone(self.feedback()["cue"])
+            self.assertTrue(self.feedback()["items"][0]["stale"])
+        self.assertEqual(ident, self.store.records(self.db,2,"workouts")[0]["id"])
+
+    def test_changed_evidence_holds_only_the_next_cue_not_the_manual_row(self):
+        item, ident = self._remote_marker()
+        diary_reviews.save(self.db, 2, DAY, [{**item, "summary":"修改标题"}])
+        self.assertEqual(self.feedback()["cue"]["id"], ident)
+        changed = {**item, "marks":[{**item["marks"][0], "observation":"手腕被遮挡"}]}
+        for revised in (changed, item):
+            diary_reviews.save(self.db, 2, DAY, [revised])
+            self.assertEqual(self.call()["items"][0]["linked"], [ident])
+            self.assertIsNone(self.feedback()["cue"])
+            self.assertTrue(self.feedback()["items"][0]["stale"])
+
+    def test_single_sided_and_missed_attempts_are_distinguishable_when_linking(self):
+        self.workout(side="left", failedReps=1)
+        self.workout(side="right")
+        first, second = self.call()["targets"]["work"]
+        self.assertIn("左侧", first["label"])
+        self.assertIn("未完成 1 次", first["label"])
+        self.assertIn("右侧", second["label"])

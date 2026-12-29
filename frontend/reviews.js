@@ -129,8 +129,8 @@
     const prompt=helper.launcher(m,ctx,input,kind);
     input.closest('.br-row').after(prompt);
     const status=m.body.querySelector('.rv-day > p');
-    let data, request=0;
-    async function load(action='reviews',params={}){
+    let data, request=0,feedbackState=ctx.state;
+    async function load(action='reviews',params={},refreshWorkouts=false){
       if(ctx.isCurrent?.()===false||!m.dialog.isConnected)return;
       const date=input.value;
       if(!date||!input.checkValidity())return;
@@ -143,6 +143,16 @@
       m.error('');list.textContent='正在读取本机记录…';
       try{
         const v=await post(action,{date,...params});
+        if(kind==='work'&&(refreshWorkouts||action==='review-link'||action==='review-delete')&&ctx.isCurrent?.()!==false){
+          // Relinking or deleting a clip can revoke a dependent pause cue.
+          // Refresh the training card even if the user already closed this panel.
+          // Bind the next feedback editor to the new state, never an older draft.
+          const current=await ctx.refresh();
+          if(seq===request&&ctx.isCurrent?.()!==false){
+            if(!current||current.mode!==ctx.mode)throw Error('复盘已更新，请重读本机后核对停顿反馈。');
+            feedbackState=current;
+          }
+        }
         if(!m.dialog.isConnected||seq!==request||ctx.isCurrent?.()===false||input.value!==date)return;
         if(v.date!==date)throw Error('分析日期与所选日期不一致，请重新读取。');
         data=v;
@@ -159,7 +169,7 @@
         badge(document);
       }catch(e){if(seq===request){list.textContent='';m.error(e.message)}}
     }
-    const refresh=()=>{if(m.dialog.open&&input.value&&input.checkValidity()&&!list.querySelector('.ra-editor'))load()};
+    const refresh=()=>{if(m.dialog.open&&input.value&&input.checkValidity()&&!list.querySelector('.ra-editor'))load('reviews',{},true)};
     window.addEventListener('bytime-diary-update',refresh);
     m.dialog.addEventListener('close',()=>window.removeEventListener('bytime-diary-update',refresh),{once:true});
     input.oninput=()=>{++request;data=null;list.replaceChildren();status.textContent='';helper.resetPrompt(prompt);};
@@ -169,7 +179,7 @@
       const box=b.closest('[data-rv-index]'),r=box&&data?.items[Number(box.dataset.rvIndex)];
       if(b.hasAttribute('data-rv-load')){
         if(list.querySelector('.ra-editor'))return m.error('请先完成核对或取消修改。');
-        load();
+        refresh();
       }
       if(b.hasAttribute('data-rv-sync')){
         if(list.querySelector('.ra-editor'))return m.error('请先完成核对或取消修改。');
@@ -183,7 +193,7 @@
       if(!r||box.querySelector('.ra-editor')||data.date!==input.value||ctx.isCurrent?.()===false)return;
       if(b.hasAttribute('data-rv-feedback')){
         const item=r.via==='手动' ? r.linked[0] : null;
-        window.ByTimeBenchFeedback.open(ctx,item,{fromDay:data.date,seconds:r.suggestedSeconds,
+        window.ByTimeBenchFeedback.open({...ctx,state:feedbackState},item,{fromDay:data.date,seconds:r.suggestedSeconds,
           videoSource:{id:r.id,source:r.source,revision:data.revision,date:data.date,confirm:true}});
         return;
       }

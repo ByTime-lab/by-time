@@ -238,7 +238,8 @@ def _link_identity(data):
     elif data["kind"] == "动作视频":
         # Two clips of the same movement may even have the same duration.
         # A changed timeline requires the user to select the matching set again.
-        subject = (exercise_key(data["name"]), data["duration"], data["view"], data["reps"])
+        subject = (exercise_key(data["name"]), data["duration"], data["view"], data["reps"],
+                   [mark["at"] for mark in data["marks"]])
     else:
         subject = frozenset(exercise_key(m["name"]) for m in data["moves"])
     return data["kind"], subject, data.get("status") == "计划", frozenset(data["recordIds"])
@@ -278,6 +279,12 @@ def save(db, uid, day, rows, *, automatic=False):
             db.execute("""UPDATE diary_review_links SET kind=?,row_id=0
                           WHERE user_id=? AND day=? AND source='diary' AND review_id=?""",
                        (_link_kind(updated), uid, day, rid))
+        elif previous["kind"]=="动作视频" and any(
+                previous.get(k)!=updated.get(k) for k in ("marks","limits","sampleSeconds")):
+            # Wording can change the observation without moving its timeline.
+            # Preserve the user's chosen row, but re-confirm any dependent cue.
+            db.execute("DELETE FROM bench_video_sources WHERE user_id=? AND day=? AND source='diary' AND review_id=?",
+                       (uid,day,rid))
     db.executemany("""INSERT INTO diary_reviews VALUES(?,?,'diary',?,?)
         ON CONFLICT(user_id,day,source,review_id) DO UPDATE SET data=excluded.data""",
                    ((uid, day, r["id"], json.dumps(r, ensure_ascii=False)) for r in rows))
@@ -317,7 +324,11 @@ def _targets(store, db, uid, day):
             label += f" · 主观强度 {intensity} 级"
         if w.get("phase") == "warmup":
             label += " · 热身"
-        if w.get("failed"):
+        if w.get("side"):
+            label += " · 左侧" if w["side"] == "left" else " · 右侧"
+        if w.get("failedReps"):
+            label += f" · 未完成 {w['failedReps']} 次"
+        elif w.get("failed"):
             label += " · 未完成"
         detail = {}
         if bench_feedback.eligible(w) and w.get("completedSets"):

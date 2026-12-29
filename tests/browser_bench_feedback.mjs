@@ -87,5 +87,55 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   assert.equal(await js(`document.querySelector('${goal}').value`),'');
   assert.equal((await get(plan.id)).completedSets,2);
   assert.equal((await get(ref.id)).volume,1143);
-  console.log('通过 仅分析不记账、正式组对照、停顿反馈溯源、卧推首组提示及逐组完成');
+  await click('dialog [data-close]');
+  const limb=side=>call('workouts','POST',{exerciseId:4,date:today,sets:1,reps:5,
+    weight:46,completedSets:1,side,...(side==='left'?{failedReps:1}:{})});
+  const left=await limb('left'),right=await limb('right');
+  const ledger=await read();
+  const select='.rv-picker select',update='[data-rv-link]';
+  await call('diary/review-video','POST',{date:today,id:'reassign-replay',clip});
+  await view(320,720);await reload('training');await see(review);await click(review);await see(comp);
+  const pointTo=async id=>{
+    await click('.rv-picker summary');await see(select);
+    const options=await js("document.querySelector('.rv-picker select').textContent");
+    assert.match(options,/左侧.*未完成 1 次/);assert.match(options,/右侧/);
+    await fill(select,String(id));await click(update);
+    await wait(()=>js("document.querySelector('.rv-picker select')?.value==="+JSON.stringify(String(id))),
+      '选定的组次未刷新');
+    await wait(()=>js("!document.querySelector('.rv-picker')?.open"),'组次选择未收起');
+  };
+  await pointTo(left.id);await click('[data-rv-feedback]');await see(goal);
+  assert.match(await js("document.querySelector('.br-feedback select').textContent"),/左侧.*未完成 1 次/);
+  await click(outcome+'[value=unclear]');await click(remind);await click(save);
+  await wait(async()=>!await visible(goal),'保存左侧反馈失败');
+  await wait(async()=>(await call('state')).benchFeedback.cue?.id===left.id,'未关联左侧');
+  await click(review);await see(comp);await pointTo(right.id);
+  assert.equal((await call('state')).benchFeedback.cue,null);
+  await click('[data-rv-feedback]');await see(goal);
+  assert.match(await js("document.querySelector('.br-feedback select').textContent"),/右侧/);
+  await click(outcome+'[value=met]');await click(remind);await click(save);
+  await wait(async()=>!await visible(goal)||await visible('dialog .fx-error'),'等待右侧反馈');
+  assert.equal((await call('state')).benchFeedback.cue?.id,right.id,'改组后应能直接核对新反馈');
+  assert.deepEqual(await read(),ledger);
+  await click(review);await see(comp);await click('[data-rv-delete]');
+  await see('.rv-none');await click('dialog [data-close]');
+  await wait(async()=>(await text(feedback+'[data-id="'+right.id+'"]'))==='重新核对','删除分析后提示状态未刷新');
+  assert.equal((await call('state')).benchFeedback.cue,null);
+  assert.deepEqual(await read(),ledger);
+  // A second writer committed while the review panel was still open.
+  await call('diary/review-video','POST',{date:today,id:'new-on-other-surface',clip});
+  await click(review);await see(comp);
+  const synced=await call('workouts','POST',{exerciseId:4,date:today,sets:1,reps:2,
+    weight:72,completedSets:1});
+  await js("window.dispatchEvent(new Event('bytime-diary-update'))");
+  await wait(()=>js("!!document.querySelector('.rv-picker select')?.textContent.includes('72 公斤')"),
+    '日记更新未带入新增组');
+  await click('[data-rv-feedback]');await see(goal);
+  assert.ok(await js("Array.from(document.querySelector('.br-feedback select').options).some(o=>Number(o.value)==="+synced.id+")"),
+    '分析弹窗和反馈弹窗使用了不同的卧推实绩');
+  await fill('.br-feedback select',String(synced.id));await click(outcome+'[value=met]');await click(save);
+  await wait(async()=>!await visible(goal),'新增组停顿反馈未保存');
+  assert.equal((await get(synced.id)).completedSets,1);
+  await language('视频改组核对');
+  console.log('通过 视频不记账、组次与侧别核对、改组与删除、首组提示和另一端新增组次');
 });

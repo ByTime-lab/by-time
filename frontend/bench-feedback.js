@@ -37,7 +37,9 @@
   }
   function dose(w,index,total){
     const prefix=w.setIndex?'第 '+w.setIndex+' 组':total>1?'记录 '+(index+1):'';
-    return [prefix,w.weightUnknown?'负重未填':w.weight+' 公斤',w.completedSets+' 组 × '+w.reps+' 次'].filter(Boolean).join(' · ');
+    return [prefix,w.side==='left'?'左侧':w.side==='right'?'右侧':'',
+      w.weightUnknown?'负重未填':w.weight+' 公斤',w.completedSets+' 组 × '+w.reps+' 次',
+      w.failedReps?'未完成 '+w.failedReps+' 次':''].filter(Boolean).join(' · ');
   }
   function open(ctx,id,{fromDay,seconds,videoSource,group=false}={}){
     const {workouts,benchFeedback:feedback}=ctx.state;
