@@ -230,9 +230,12 @@ def mute_revision(db, uid, day):
     return digest([uid, day, muted(db, uid, day), row[0] if row else None, diary_guard.stamp(db,uid)])
 
 
-def _occurrence(uid, day, key, revision, at):
-    # Quiet-hours edits change display permissions, never a missed occurrence.
-    return digest([uid, day, key, revision, at])
+def _occurrence(db, uid, day, key, at):
+    # A grant change invalidates delivery rights but does not create another
+    # workout. Only a real edit to this task or a different due time can do so.
+    mark = db.execute("SELECT revision FROM daily_task_revisions WHERE user_id=? AND date=? AND task=?",
+                      (uid, day, key)).fetchone()
+    return digest(['local', uid, day, key, mark[0] if mark else None, at])
 
 
 def mute(db, uid, data, now=None):
@@ -248,14 +251,14 @@ def mute(db, uid, data, now=None):
         # Capture the exact post-mute revisions, even after a suspended desktop
         # missed every poll. A later edit or new task at the same time is valid.
         missed = [(uid, e['date'], 'silenced:'+e['task'],
-                   _occurrence(uid, e['date'], e['task'], e['taskRevision'], e['at']))
+                   _occurrence(db, uid, e['date'], e['task'], e['at']))
                   for e in events(None, db, uid, instant)
                   if e['status'] in ('scheduled', 'later') and datetime.fromisoformat(e['at']) <= local]
         db.executemany('INSERT OR REPLACE INTO reminder_controls VALUES(?,?,?,?)', missed)
     return {'ok': True, 'muted': data['muted']}
 
 
-def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
+def _event(db, uid, task, day, plan, row, now, quiet_days, controls, offset):
     key = task['key']
     flag, lead, label = TYPES[key]
     if (task.get('timeHeld') or not plan[flag] or task['actual'] or task['status'] != 'planned'
@@ -279,9 +282,11 @@ def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
         return None
     when = _clock(due)
     silenced = controls.get((day, 'silenced:'+key))
-    if (silenced and status in ('scheduled', 'later')
-            and silenced == _occurrence(uid, day, key, task['revision'], when)):
-        return None
+    if silenced and status in ('scheduled', 'later'):
+        # Accept a previous build's grant-bound marker until it ages out.
+        if (silenced == _occurrence(db, uid, day, key, when)
+                or silenced == digest([uid, day, key, task['revision'], when])):
+            return None
     revision = digest([uid, day, key, start, when, task['revision'],
                        controls.get(('', flag)), controls.get(('', 'quietFrom')), controls.get(('', 'quietTo')),
                        controls.get((due.date().isoformat(), 'mute')),
@@ -388,7 +393,7 @@ def events(store, db, uid, now=None):
             key = task['key']
             if key not in TYPES or (key == 'training' and (not agenda['total'] or agenda['completed'])):
                 continue
-            event = _event(uid, task, day, plan, history.get((day, key)), now, quiet_days, controls, offset)
+            event = _event(db, uid, task, day, plan, history.get((day, key)), now, quiet_days, controls, offset)
             if event:
                 if suspended(day, key):
                     event.update(syncPending=True, retryAt=None)

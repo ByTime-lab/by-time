@@ -83,6 +83,35 @@ class ReminderSyncGuard(unittest.TestCase):
         self.toggle("17:45", False)
         self.assertEqual(self.claim("17:45")["task"], "training")
 
+    def test_silenced_occurrence_does_not_replay_on_revoke_or_reconnect(self):
+        self.bind()
+        self.toggle("17:40", True)
+        self.toggle("17:46", False)
+        self.restart()
+        self.db.execute("DELETE FROM diary_auto WHERE user_id=2")
+        self.assertIsNone(self.claim("17:47", "tray"))
+        self.db.execute("DELETE FROM diary_consent WHERE user_id=2")
+        self.bind('["training"]')
+        self.assertIsNone(self.claim("17:48", "web"))
+        self.store.write(self.db, 2, "workouts", "DELETE", self.work, {})
+        self.store.write(self.db, 2, "workouts", "POST", None, dict(
+            exerciseId=9, date=DAY, sets=3, reps=6, weight=45, completedSets=0))
+        self.assertIsNone(self.claim("17:48:50", "tray"))
+        # Simulate the new plan being acknowledged, leaving the grant intact.
+        self.assertEqual(self.db.execute("DELETE FROM diary_dirty WHERE user_id=2 AND day=?", (DAY,)).rowcount, 1)
+        self.assertEqual(self.claim("17:49", "tray")["task"], "training")
+        self.assertIsNone(self.claim("17:49:01", "web"))
+
+    def test_connecting_after_unmute_preserves_the_local_missed_alert(self):
+        self.toggle("17:40", True)
+        self.toggle("17:46", False)
+        self.bind()
+        self.assertIsNone(self.claim("17:47"))
+        daily_tasks.update(self.db, 2, DAY, dict(task="training", clock="19:30"))
+        self.assertIsNone(self.claim("19:15"))
+        self.assertEqual(self.db.execute("DELETE FROM diary_dirty WHERE user_id=2 AND day=?", (DAY,)).rowcount, 1)
+        self.assertEqual(self.claim("19:15:01")["task"], "training")
+
     def test_unmute_allows_new_plan_at_the_same_time_but_not_old_after_quiet_settings_change(self):
         self.toggle("17:40", True)
         self.toggle("17:46", False)
