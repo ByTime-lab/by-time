@@ -39,7 +39,9 @@
       p={today:t,selected:t,month:monthOf(t),end:t,span:7,metric:"kcal"};
       prefs.set(ctx.mode,p);
     }
-    if(!p.draftOwner?.()){p.menus=new Map();p.draftOwner=ctx.isCurrent}
+    if(!p.draftOwner?.()||p.grant!==ctx.state.journalVersion){
+      p.menus=new Map();p.draftOwner=ctx.isCurrent;p.grant=ctx.state.journalVersion;
+    }
     return p;
   }
   function group(list){const groups=new Map();for(const m of list){if(!groups.has(m.date))groups.set(m.date,[]);groups.get(m.date).push(m)}return groups}
@@ -313,6 +315,8 @@
   // A gram edit is local to this tab. Never carry a preview or consent into a new day revision.
   function menuEditor(card,p,ctx,plan){
     const key=plan.date+'/'+plan.key, draft=p.menus.get(key);
+    const slotRevision=plan.date===ctx.state.today&&ctx.state.agenda?.items.find(t=>t.key===plan.key)?.revision;
+    const original=JSON.stringify(plan.items.map(i=>[i.foodId,i.grams]));
     const fields=[...card.querySelectorAll('[data-grams]')],details=card.querySelector('details');
     const note=card.querySelector('[data-menu-preview]');
     const invalid=()=>fields.find(el=>!el.validity.valid);
@@ -320,7 +324,10 @@
       items:plan.items.map((item,i)=>({foodId:item.foodId,grams:fields[i].valueAsNumber})),
       extra:!!plan.matchedMealIds?.length});
     const names=()=>plan.items.map((item,i)=>item.name+' '+(fields[i].value||'—')+' 克').join('、');
-    const remember=()=>p.menus.set(key,{token:plan.token,open:details.open,values:fields.map(el=>el.value),text:names()});
+    function remember(){
+      if(fields.every((el,i)=>el.valueAsNumber===plan.items[i].grams))p.menus.delete(key);
+      else p.menus.set(key,{token:plan.token,slotRevision,original,open:details.open,values:fields.map(el=>el.value)});
+    }
     const current=()=>card.isConnected&&ctx.isCurrent()&&p.selected===plan.date;
     let request, timer, saving=false;
     function show(data){
@@ -358,12 +365,22 @@
       note.textContent=invalid()?'请核对克数。':'正在试算…';
       if(!invalid())timer=setTimeout(preview,180);
     }
-    if(draft?.token===plan.token){
+    function restore(open){
       fields.forEach((input,i)=>input.value=draft.values[i]);
-      details.open=draft.open;
+      details.open=open;
       changed();
+    }
+    if(draft?.token===plan.token&&draft.original===original)restore(draft.open);
+    else if(draft&&slotRevision&&draft.slotRevision===slotRevision&&draft.original===original){
+      // A different meal was saved. Require a click and a fresh server calculation.
+      const button=document.createElement('button');
+      button.type='button';button.className='nut-text';button.dataset.menuRestore='';
+      button.textContent='恢复刚填的份量';
+      button.onclick=()=>{restore(true);fields[0].focus()};
+      note.append('当日余量有变化。 ',button);
     }else if(draft){
-      note.textContent='当天已有变动。上次填写的份量未套用，请核对。'+draft.text;
+      p.menus.delete(key);
+      note.textContent='计划已变化，请重新核对。';
     }
     details.ontoggle=()=>{
       if(!current()||saving)return;

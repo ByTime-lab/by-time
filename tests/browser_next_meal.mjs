@@ -262,5 +262,50 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   await wait(async()=>/141\.76 千卡/.test(await read(preview)),'未恢复计划值');
   assert.equal(await read(grams,'value'),'140');
   assert.match(await read(alert),/蛋类/);
+  // The draft is in this profile and tab only. A changed grant, profile, or
+  // identical-looking replacement never automatically reuses an old portion.
+  await js('window.confirm=()=>true');
+  await fill(grams,88);
+  const yesterday=new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+  await click('[data-n-point="'+yesterday+'"]');
+  await wait(()=>js('!document.querySelector("[data-menu=lunch]")'),'昨天错误显示今天的计划');
+  await click('[data-n-today]');
+  await wait(()=>shown(grams),'返回当天没有恢复草稿');
+  assert.equal(await read(grams,'value'),'88');
+  await switchProfile('demo');
+  await click('dialog [data-close]');
+  await switchProfile('personal');
+  await click('dialog [data-close]');
+  await js('location.hash="#nutrition"');
+  const fresh=async()=>{
+    await wait(()=>shown(planned+'summary'),'未回到餐计划');
+    assert.equal(await read(grams,'value'),'140');
+    assert.equal(await shown(planned+'[data-menu-restore]'),false);
+    assert.equal(await read(planned+'details','open'),false);
+  };
+  await fresh();
+  await click(planned+'summary');
+  await fill(grams,29);
+  await js('location.hash="#home"');
+  await wait(()=>shown('[data-action=meal]'),'未返回首页');
+  const prior=(await api('state')).plannedMeals.find(p=>p.date===today&&p.key==='lunch');
+  await api('meal-plans','POST',{date:today,key:'lunch',action:'skip',token:prior.token,confirm:true});
+  await api('meal-plans','POST',{date:today,key:'lunch',action:'add',items:[{foodId:2000000037,grams:140}],confirm:true});
+  await js('location.hash="#nutrition"');
+  await fresh();
+  const changeGrant=async(action,info={})=>{
+    await click(planned+'summary');
+    await fill(grams,89);
+    await js('location.hash="#home"');
+    await wait(()=>shown('[data-action=meal]'),'未返回首页');
+    const options={method:'POST',headers:{'Content-Type':'application/json','X-ByTime':'diary'},
+      body:JSON.stringify({...info,confirm:true})};
+    assert.equal(await js("fetch('/api/diary/"+action+"?mode=personal',"+JSON.stringify(options)+").then(r=>r.status)"),200);
+    await js('location.hash="#nutrition"');
+    await fresh();
+  };
+  await changeGrant('authorize',{protocol:'bytime/1',origin:'https://sample.invalid.chatgpt.site',account:'1'.repeat(64)});
+  await changeGrant('revoke');
+  assert.equal((await api('meals')).items.length,2);
   console.log('通过 下一餐偏好、跨窗口冲突、切档案、过敏原、热量来源与保存后更新');
 });

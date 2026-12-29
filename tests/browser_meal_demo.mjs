@@ -55,6 +55,10 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   assert.equal((await api('state')).energyDay.budget.reserved.kcal,939);
   await js('document.querySelector("[data-menu=lunch]").scrollIntoView({block:"center"})');
   await snap('lunch-390');
+  const dinnerCard='[data-menu=dinner] ', fish=dinnerCard+'[data-grams="1"]';
+  await press(dinnerCard+'summary');
+  await fill(fish,130);
+  await wait(async()=>/436\.5 千卡/.test(await read(dinnerCard+'[data-menu-preview]')),'晚餐试算未更新');
   await press(card+' [data-menu-action=eat]');
   const actual=async grams=>{
     const corrected=grams===150;
@@ -75,6 +79,16 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
     return rows[0].id;
   };
   const id=await actual(100);
+  const recover=dinnerCard+'[data-menu-restore]';
+  assert.equal(await read(fish,'value'),'160');
+  assert.equal(await read(recover,'innerText'),'恢复刚填的份量');
+  await press(recover);
+  await shown(fish);
+  assert.equal(await read(fish,'value'),'130');
+  await wait(async()=>/436\.5 千卡.*903\.1 千卡/s.test(await read(dinnerCard+'[data-menu-preview]')),'恢复后没有使用新的午餐余量');
+  assert.equal((await api('state')).energyDay.budget.reserved.kcal,474);
+  await press(dinnerCard+'[data-menu-reset]');
+  assert.equal(await read(fish,'value'),'160');
   const correction=async()=>{
     await press('[data-n-source="'+id+'"]');
     await press('[data-rv-row="'+id+'"] [data-n-portion="0"]');
@@ -100,6 +114,8 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   await send('Page.reload');
   await shown('[data-n-confirm]');
   assert.equal(await actual(150),id);
+  assert.equal(await read(recover),undefined);
+  assert.equal(await read(fish,'value'),'160');
   await press('.nut-head [data-action=next-meal]');
   const replace='dialog [data-nm-replace=dinner]';
   await shown(replace);
