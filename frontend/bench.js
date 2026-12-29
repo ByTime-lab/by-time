@@ -96,13 +96,38 @@
     return [round(r.bottom-r.start),r.rise==null?null:round(r.rise-r.bottom),round(r.end-(r.rise??r.bottom))];
   }
   const phases=['下放','停顿','推起'];
+  const stamps=[['start','开始下放'],['bottom','最低点'],['rise','推起（可空）'],['end','结束']];
+  const points=(r,i,tools)=>stamps.filter(([k])=>r[k]!=null).map(([key,label])=>{
+    const attr=tools?'data-br-at':'data-rv-at';
+    const phase=key==='rise'?'推起':key==='start'?'下放':label;
+    return '<button type="button" '+attr+'="'+r[key]+'" '+(tools&&key==='bottom'?'data-br-seek="'+i+'" ':'')+
+      'aria-label="回看第 '+(i+1)+' 次'+phase+' '+sec(r[key])+' 秒"><span>'+phase+'</span><span>'+sec(r[key])+' 秒</span></button>';
+  }).join('');
+  // Compare exact bytes, including the last partial block. Keep memory bounded for
+  // 200 MB videos. The per-review id prevents a reusable identifier across clips.
+  async function fileProof(file,id,active=()=>true){
+    const chunk=4*1024*1024;
+    const header=new TextEncoder().encode('bytime-film/1:'+id+':'+file.size+':');
+    const parts=new Uint8Array(header.length+Math.ceil(file.size/chunk)*32);
+    parts.set(header);
+    for(let start=0;start<file.size;start+=chunk){
+      if(!active())throw Error('已切换视频。');
+      const bytes=await file.slice(start,start+chunk).arrayBuffer();
+      const block=await crypto.subtle.digest('SHA-256',bytes);
+      parts.set(new Uint8Array(block),header.length+start/chunk*32);
+    }
+    const hash=await crypto.subtle.digest('SHA-256',parts);
+    if(!active())throw Error('已切换视频。');
+    return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+  }
   function repCard(r,i,tools=true){
     const values=times(r);
     const segments=values[1]==null?
       '<div class="br-times br-unsplit"><span>下放 '+sec(values[0])+' 秒</span><span>最低点至结束 '+sec(values[2])+' 秒，可能含停留</span></div>':
       '<div class="br-times">'+values.map((v,k)=>'<span>'+phases[k]+' '+sec(v)+' 秒</span>').join('')+'</div>';
     return '<div class="br-rep"><div class="br-row"><b>第 '+(i+1)+' 次</b>'+
-      (tools?'<button data-br-seek="'+i+'">最低点 '+sec(r.bottom)+' 秒</button><button data-br-play="'+i+'" aria-label="半速回放第 '+(i+1)+' 次">半速回放</button>':'<small>最低点 '+sec(r.bottom)+' 秒</small>')+'</div>'+
+      (tools?'<button data-br-play="'+i+'" aria-label="半速回放第 '+(i+1)+' 次">半速回放</button>':'')+'</div>'+
+      '<div class="br-points">'+points(r,i,tools)+'</div>'+
       '<div class="br-bar" aria-hidden="true">'+values.map((v,k)=>v?'<i style="flex:'+v+'" class="br-seg-'+k+'"></i>':'').join('')+'</div>'+
       segments+'</div>';
   }
@@ -114,7 +139,7 @@
     '<p><b>画面范围</b>　看不到脚部时无法核对脚位。单段视频也不能确定负重、主观强度或当天总组数。</p>'+
     '<p><b>推起</b>　回放到手腕回到高位。对照第一和最后一次的用时，排除剪辑和遮挡的影响。</p></details>';
   const hints={multiple:'画面出现多人，请裁出单人片段，或手动标点。',unreadable:'手腕、肘或躯干不清楚。请换侧面机位，或手动标点。',partial:'没有看清完整的下放和推起。可以按原片手动标点。'};
-  function open(ctx, date, saved=null){
+  function open(ctx, date, saved=null, {revision,at}={}){
     const imported=!!saved;
     const dateValue = date && date<=ctx.state.today?date:ctx.state.today;
     const m=window.ByTimeFeatures.layer(imported?saved.name+'回放':'卧推逐次分析','动作视频',
@@ -130,24 +155,36 @@
       '<div data-br-edit hidden></div>'+(!imported||saved.name.includes('卧推')?teach:'')+
       (!imported?'<button class="br-link" data-br-squat>切换到深蹲分析</button>':'')+'</div>'+
       '<section class="br-right"><div class="br-row"><h3>逐次回看</h3><strong data-br-count>0 次</strong></div>'+
-      '<div data-br-list></div><div data-br-savebox hidden><p class="br-sub">仅存本机时间点，不增加训练组数。</p>'+
+      '<div data-br-list></div><div data-br-savebox hidden>'+
+      '<div class="br-row br-evidence"><label>画面<select data-br-angle><option value="limited">看不清或不确定</option>'+
+      '<option value="side">侧面清晰</option><option value="diagonal">斜侧面清晰</option></select></label>'+
+      '<label>重点回看<select data-br-focus></select></label></div>'+
+      '<div class="br-row"><button data-br-targets>关联训练组</button><span class="br-sub" data-br-target-note role="status"></span></div>'+
+      '<div data-br-picker hidden><select data-br-target aria-label="对应的卧推记录"></select><p class="br-sub" data-br-selected></p></div>'+
+      '<p class="br-sub">时间点和原片核对信息仅存本机，不增加训练量。</p>'+
       '<button class="fx-btn fx-primary" data-br-save>确认保存到当天</button></div></section></div>');
     m.dialog.classList.add('br-dialog');
     const q=key=>m.body.querySelector('[data-br-'+key+']'), v=q('video'), progress=m.body.querySelector('progress');
     let abort, url, clipEnd, frame, loaded=false, verified=false, editing=-1, rows=saved?.reps?.map(x=>({...x}))||[];
     let token=crypto.randomUUID(), sample=saved?.sampleSeconds??.04;
+    let original, method='manual', partial=false, choices, request=0;
+    const active=()=>m.dialog.isConnected&&ctx.isCurrent?.()!==false;
     const updatePrompt=!imported&&ctx.mode==='personal'&&window.ByTimeReviewAssistant?.localPrompt(
       m.body.querySelector('.br-right'),'动作视频',()=>({
         date:q('day').value,
-        text:loaded&&rows.length?'平板卧推，片长 '+sec(v.duration)+' 秒，时间点间隔约 '+sample+' 秒。'+
+        text:loaded&&rows.length?'平板卧推，片长 '+sec(v.duration)+' 秒，'+
+          (method==='manual'?'手动标点。':(method==='auto'?'手腕轨迹估算':'自动估算后手动调整')+'，取样间隔约 '+sec(sample)+' 秒。')+
+          q('angle').selectedOptions[0].textContent+'，'+(partial?'部分画面未计入。':'')+
           rows.map((r,i)=>'第 '+(i+1)+' 次，下放 '+sec(r.start)+' 秒，最低点 '+sec(r.bottom)+' 秒'+
             (r.rise!=null?'，推起 '+sec(r.rise)+' 秒':'')+'，结束 '+sec(r.end)+' 秒').join('。'):'尚无已核对时间点'
       }));
     if(updatePrompt)q('day').addEventListener('change',updatePrompt);
+    if(updatePrompt)q('angle').addEventListener('change',updatePrompt);
     const status=t=>q('status').textContent=t;
     const stop=()=>{clipEnd=null;cancelAnimationFrame(frame);v.pause()};
     function destroy(){
       abort?.abort();stop();loaded=false;verified=false;
+      original=null;
       v.removeAttribute('src');v.load();
       if(url)URL.revokeObjectURL(url);
       url=null;
@@ -172,20 +209,23 @@
     }
     function draw(){
       if(updatePrompt)updatePrompt();
-      q('count').textContent=rows.length+' 次';
+      q('count').textContent=rows.length?rows.length+' 次':imported?'无完整次数':'待标点';
       q('list').innerHTML=rows.map((r,i)=>'<div class="br-block">'+repCard(r,i)+
         (!imported?'<div class="br-edit-links"><button data-br-modify="'+i+'">调整标点</button><button data-br-drop="'+i+'">删除</button></div>':'')+'</div>').join('')+
         (saved?.marks||[]).map(mark=>'<div class="br-mark"><button data-br-at="'+mark.at+'">'+sec(mark.at)+' 秒　'+escapeText(mark.label)+'</button><p>'+escapeText(mark.observation)+'</p>'+(mark.cue?'<p>'+escapeText(mark.cue)+'</p>':'')+'</div>').join('')+
-        (!rows.length&&!saved?.marks?.length?'<p class="br-sub">选择视频后可自动拆解，也能逐个标记时间点。</p>':'');
+        (!rows.length&&!saved?.marks?.length?'<p class="br-sub">'+(imported?'没有可回看的时间点。':'选择视频后可自动拆解，也能逐个标记时间点。')+'</p>':'');
       q('confirm').hidden=!imported||!loaded||verified;
       q('list').querySelectorAll('button').forEach(b=>b.disabled=!loaded||!!abort||(imported&&!verified));
-      q('savebox').hidden=imported||ctx.mode!=='personal'||!rows.length||!!abort||!q('edit').hidden;
+      q('savebox').hidden=imported||!loaded||ctx.mode!=='personal'||!rows.length||!!abort||!q('edit').hidden;
+      if(q('focus').options.length!==rows.length){
+        q('focus').replaceChildren(...rows.map((_,i)=>new Option('第 '+(i+1)+' 次',String(i+1))));
+        q('focus').value=String(rows.length);
+      }
       q('add').disabled=!!abort||rows.length>=40;
       q('analyze').hidden=imported||!loaded||!q('edit').hidden;
       q('controls').hidden=!loaded||!!abort;
     }
     function closeEditor(){q('edit').hidden=true;q('edit').innerHTML='';draw()}
-    const stamps=[['start','开始下放'],['bottom','最低点'],['rise','推起（可空）'],['end','结束']];
     function editor(index){
       stop();m.error('');editing=index;
       const r=rows[index]||{};
@@ -205,25 +245,33 @@
       }
       const next=rows.filter((_,i)=>i!==editing).concat(r).sort((a,b)=>a.start-b.start);
       if(!next.every((x,i)=>valid(x,v.duration,next[i-1]?.end)))return m.error('请核对先后顺序和片长，各次不能重叠。');
-      rows=next;token=crypto.randomUUID();closeEditor();status('已标出 '+rows.length+' 次，保存前可逐次回放。');
+      if(method==='auto')method='adjusted';
+      rows=next;token=crypto.randomUUID();closeEditor();q('focus').value=String(next.indexOf(r)+1);
+      status('已标出 '+rows.length+' 次，保存前可逐次回放。');
     }
     q('file').onchange=()=>{
       const f=q('file').files[0];if(!f)return;
       q('file').value='';m.error('');
       if(!f.type.startsWith('video/')||!f.size||f.size>200*1024*1024)return m.error('请选择不超过 200 兆的视频文件。');
-      destroy();if(!imported)rows=[];
+      destroy();original=f;
+      if(!imported){
+        rows=[];method='manual';sample=.04;partial=false;
+        q('angle').value='limited';clearTargets();
+      }
       token=crypto.randomUUID();closeEditor();v.hidden=false;status('读取本机视频…');
       const active=url=URL.createObjectURL(f);
       const checkDuration=()=>{
         if(url!==active||v.currentSrc!==active)return;
         const duration=v.duration;
         if(!Number.isFinite(duration)||duration<=0||!v.videoWidth||(!imported&&duration>60.01)||
-           (imported&&(Math.abs(duration-saved.duration)>.5||rows.some(r=>r.end>duration+.05)))){
+           (imported&&(Math.abs(duration-saved.duration)>.5||rows.some(r=>r.end>duration+.01)||
+             saved.marks.some(mark=>mark.at>duration+.01)))){
           destroy();v.hidden=true;draw();
           status(imported?'片长不符，请选择对应的原片。':'请选用 60 秒以内的原速片段。');return;
         }
         loaded=true;half(false);draw();
-        status('片长 '+sec(duration)+' 秒。'+(imported?'片长接近不代表同一视频，请核对画面后启用定位。':'只分析手腕和手臂轨迹，最低点不代表触胸。'));
+        status('片长 '+sec(duration)+' 秒。'+(imported?(saved.localMatch?'核对画面后，将在本机比对原片。':
+          '没有原片核对信息，片长接近也可能是不同视频，请对照画面。'):'只分析手腕和手臂轨迹，最低点不代表触胸。'));
       };
       v.onloadedmetadata=()=>{
         if(v.duration!==Infinity){checkDuration();return}
@@ -251,6 +299,7 @@
         if(controller.signal.aborted)return;
         if(result.reason){status(hints[result.reason]);return}
         rows=result.reps;sample=1/window.ByTimeSquat.sampleRate;token=crypto.randomUUID();
+        method='auto';partial=!!result.partial;q('focus').replaceChildren();
         status('手腕轨迹估算，每秒取样 '+window.ByTimeSquat.sampleRate+' 帧。'+(result.partial?'部分画面未计入。':'')+'请核对最低点。');
       }catch(err){status(controller.signal.aborted?'已取消拆解。':'未能完成本机识别，可按原片手动标点。')}
       finally{
@@ -259,24 +308,86 @@
       }
     };
 
+    function clearTargets(){
+      request++;
+      choices=null;
+      q('target').replaceChildren();
+      q('picker').hidden=true;
+      q('targets').disabled=false;
+      q('targets').textContent='关联训练组';
+      q('target-note').textContent='';
+      q('selected').textContent='';
+    }
+    q('day').oninput=clearTargets;
+    q('target').onchange=()=>{
+      const selected=choices?.rows.find(w=>String(w.id)===q('target').value);
+      q('selected').textContent=selected?.label??'';
+    };
+    async function chooseTarget(){
+      if(!active()||!loaded||imported||ctx.mode!=='personal'||!q('day').reportValidity())return;
+      const day=q('day').value;
+      clearTargets();
+      const sequence=request, current=()=>active()&&request===sequence&&q('day').value===day;
+      q('targets').disabled=true;q('target-note').textContent='读取当天卧推…';
+      try{
+        const data=await window.ByTimeReviews.post('reviews',{date:day});
+        if(!current())return;
+        if(data.date!==day)throw Error('训练日期有变化，请重新选择。');
+        const rows=data.targets.work.filter(w=>w.name==='平板卧推');
+        q('targets').textContent='重新读取';
+        q('target-note').textContent=rows.length?'选中后与标点一起保存':'当天没有已记录的卧推';
+        if(!rows.length)return;
+        choices={date:day,revision:data.revision,rows};
+        q('target').replaceChildren(new Option('暂不指定训练组',''),
+          ...rows.map((v,i)=>new Option((i+1)+' · '+v.label,String(v.id))));
+        q('picker').hidden=false;
+      }catch(error){if(current()){clearTargets();m.error(error.message)}}
+      finally{if(current())q('targets').disabled=false}
+    }
+    async function verifyOriginal(){
+      if(!active()||!imported||!loaded||verified||!original||q('confirm').disabled)return;
+      const file=original,current=()=>active()&&loaded&&original===file;
+      q('confirm').disabled=true;
+      status('正在本机核对原片和标点…');
+      try{
+        const data={source:saved.source,id:saved.id,revision};
+        if(saved.localMatch)data.proof=await fileProof(file,saved.id,current);
+        if(!current())return;
+        const result=await window.ByTimeReviews.post('reviews',{date:dateValue,checkVideo:data});
+        if(!current())return;
+        if(result.matched!==!!saved.localMatch)throw Error('核对信息有变化，请重新打开分析。');
+        verified=true;draw();
+        if(Number.isFinite(at))jump(at);
+        status((result.matched?'已核对原片。':'仅按手动确认启用。')+
+          (Number.isFinite(at)?'已定位到 '+sec(at)+' 秒。':'点击时间点定位。'));
+      }catch(err){
+        if(!current())return;
+        destroy();v.hidden=true;draw();
+        status(err?.message||'核对失败，请重新选择原片。');
+      }finally{q('confirm').disabled=false}
+    }
     m.body.addEventListener('click',async e=>{
       const b=e.target.closest('button');
-      if(!b||b.disabled)return;
+      if(!b||b.disabled||!active())return;
       const d=b.dataset;m.error('');
-      if('brConfirm'in d&&imported&&loaded){
-        verified=true;draw();status('已手动核对原片，点击时间点定位。');
-      }
+      if('brConfirm'in d)return verifyOriginal();
+      if('brTargets'in d)return chooseTarget();
+      if(imported&&!verified&&('brSeek'in d||'brAt'in d||'brPlay'in d))return;
       if('brSquat'in d){window.ByTimeSquat.open(ctx);return}
       if('brAdd'in d)editor(-1);
       if('brModify'in d)editor(Number(d.brModify));
-      if('brDrop'in d){rows.splice(Number(d.brDrop),1);token=crypto.randomUUID();closeEditor();stop()}
+      if('brDrop'in d){
+        rows.splice(Number(d.brDrop),1);token=crypto.randomUUID();
+        if(!rows.length){method='manual';sample=.04;partial=false}
+        else if(method==='auto')method='adjusted';
+        closeEditor();stop();
+      }
       if('brKeep'in d)keep();
       if('brAbandon'in d)closeEditor();
       if('brStamp'in d){
         stop();m.body.querySelector('[data-br-val="'+d.brStamp+'"]').value=sec(v.currentTime);
       }
       if('brSkip'in d)jump(v.currentTime+Number(d.brSkip));
-      if('brSeek'in d)jump(rows[Number(d.brSeek)].bottom);
       if('brAt'in d)jump(Number(d.brAt));
       if('brHalf'in d)half(v.playbackRate!==.5);
       if('brPlay'in d){
@@ -285,22 +396,32 @@
         try{await v.play()}catch{m.error('请点击视频播放键回看。')}
       }
       if('brSave'in d){
-        if(!q('day').reportValidity()||imported||!loaded||!rows.length||ctx.isCurrent?.()===false)return;
+        if(!q('day').reportValidity()||imported||!loaded||!original||!rows.length||
+           ctx.mode!=='personal'||abort||!q('edit').hidden)return;
         const day=q('day').value,id=token;
-        const current=()=>m.dialog.isConnected&&ctx.isCurrent?.()!==false&&loaded&&token===id&&q('day').value===day;
+        const current=()=>active()&&loaded&&token===id&&q('day').value===day;
+        const selected=Number(q('target').value);
+        if(selected&&(!choices||choices.date!==day||!choices.rows.some(w=>w.id===selected))){
+          clearTargets();return m.error('训练日期有变化，请重新选择对应组。');
+        }
+        const linkage=selected?{rowId:selected,revision:choices.revision}:{};
+        const evidence={angle:q('angle').value,method,partial,rep:Number(q('focus').value)};
         b.disabled=true;
         m.body.inert=true;
         try{
-          await window.ByTimeReviews.post('review-video',{date:day,id,clip:{name:'平板卧推',
+          status('正在本机核对原片并保存…');
+          evidence.proof=await fileProof(original,id,current);
+          if(!current())return;
+          await window.ByTimeReviews.post('review-video',{date:day,id,evidence,...linkage,clip:{name:'平板卧推',
             duration:Math.ceil(v.duration*100)/100,sampleSeconds:sample,view:'本机视频',reps:rows,marks:[]}});
           if(!current())return;
           m.finish();ctx.toast?.('已保存时间点，训练组数未变。');
-          window.ByTimeReviews.open(ctx,day,'work');
-        }catch(error){if(current())m.error(error.message)}
+          window.ByTimeReviews.open(ctx,day,'work',null,id);
+        }catch(error){if(current()){status('请核对后重试。');m.error(error.message)}}
         finally{m.body.inert=false;b.disabled=false}
       }
     });
     draw();
   }
-  window.ByTimeBench=Object.freeze({analyzeSamples,valid,times,repCard,open});
+  window.ByTimeBench=Object.freeze({analyzeSamples,valid,times,repCard,open,fileProof});
 })();

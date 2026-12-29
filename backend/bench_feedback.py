@@ -48,23 +48,28 @@ def eligible(row):
     return attempt(row) and not row.get("failed")
 
 
-def _feedback(row):
+def _feedback(row, grant):
+    stamp = workout_sets._digest([row["stamp"], grant]) if row["remote"] else row["stamp"]
+    stale = row["source_stamp"] != stamp
     return {"id": row["workout_id"], "date": row["source_day"], "goal": row["goal"],
-            "outcome": row["outcome"], "remind": bool(row["remind"]), "stale": row["source_stamp"] != row["stamp"]}
+            "outcome": row["outcome"], "remind": bool(row["remind"]) and not stale, "stale": stale}
 
 
 def state(db, uid, workouts, today):
     """Present feedback only for a live matching source. Never infer the set shown on a clip."""
     rows = [w for w in workouts if attempt(w)]
     done = {w["id"]: w for w in rows if not w.get("failed") and w.get("completedSets", 0) and w["date"] <= today}
-    notes = db.execute("""SELECT b.*, s.version AS stamp FROM bench_feedback b
+    notes = db.execute("""SELECT b.*, s.version AS stamp, ref.source='diary' AS remote FROM bench_feedback b
                            JOIN workouts w ON w.id=b.workout_id AND w.user_id=b.user_id AND w.date=b.source_day
-                           JOIN workout_stamps s ON s.workout_id=w.id WHERE b.user_id=? AND b.source_day<=?
+                           JOIN workout_stamps s ON s.workout_id=w.id
+                           LEFT JOIN bench_video_sources ref ON ref.workout_id=b.workout_id AND ref.user_id=b.user_id
+                           WHERE b.user_id=? AND b.source_day<=?
                            ORDER BY b.source_day DESC, b.workout_id DESC""", (uid, today)).fetchall()
-    saved = [_feedback(r) for r in notes if r["workout_id"] in done]
+    grant = diary_guard.stamp(db, uid)
+    saved = [_feedback(r, grant) for r in notes if r["workout_id"] in done]
     history = [(r["workout_id"], r["version"]) for r in notes]
     stamps = workout_sets._versions(db, uid, [w["id"] for w in rows])
-    revision = workout_sets._digest([uid, today, diary_guard.stamp(db, uid), stamps, history])
+    revision = workout_sets._digest([uid, today, grant, stamps, history])
     # A cue is for the next session on a later day, only. Stop once a subsequent
     # session has already happened. A changed source needs explicit reconfirmation.
     cue = None
@@ -95,11 +100,12 @@ def change(store, db, uid, data):
     if data["revision"] != current["revision"] or diary_guard.changing(db, uid):
         raise workout_sets.StaleWorkout("卧推记录、提示或同步授权有更新，请重新打开。")
     ident = target["id"]
+    clip = None
     if "videoSource" in data:
         from . import diary_reviews
         fields.add("videoSource")
         clip = diary_reviews.verify_source(store, db, uid, data["videoSource"], data["date"], target["name"], feedback=True)
-        if clip["via"] == "手动" and target["id"] not in clip["linked"]:
+        if clip["via"] in ("手动", "编号") and target["id"] not in clip["linked"]:
             raise ValueError("本段视频已关联其他组，请先核对来源。")
     if data.get("action") == "remove" and set(data) == fields:
         db.execute("DELETE FROM bench_feedback WHERE user_id=? AND workout_id=?", (uid, ident))
@@ -111,6 +117,8 @@ def change(store, db, uid, data):
                                  or not isfinite(goal) or round(goal, 2) != goal):
             raise ValueError("停顿时长请填 0.1 至 30 秒，可留空。")
         stamp = workout_sets._versions(db, uid, [ident])[0][1]
+        if clip and clip["source"] == "diary":
+            stamp = workout_sets._digest([stamp, diary_guard.stamp(db, uid)])
         if remind:
             # A newly selected source replaces, never stacks with, prior cues.
             later = [w for w in rows if attempt(w) and w["date"] > target["date"]
@@ -119,11 +127,21 @@ def change(store, db, uid, data):
                 raise ValueError("此后已有卧推尝试，请在最近一次完成的正式组上设置提示。")
             db.execute("UPDATE bench_feedback SET remind=0,version=lower(hex(randomblob(16))) "
                        "WHERE user_id=? AND remind=1 AND workout_id<>?", (uid, ident))
+        # A direct edit becomes independent feedback. Remove old provenance before
+        # confirming the new observation to prevent an obsolete clip from muting it.
+        db.execute("DELETE FROM bench_video_sources WHERE workout_id=? AND user_id=?", (ident, uid))
         db.execute("""INSERT INTO bench_feedback VALUES(?,?,?,?,?,?,?,?)
                        ON CONFLICT(workout_id) DO UPDATE SET source_stamp=excluded.source_stamp, goal=excluded.goal,
                        outcome=excluded.outcome, remind=excluded.remind, version=excluded.version
                        WHERE bench_feedback.user_id=excluded.user_id AND bench_feedback.source_day=excluded.source_day""",
                    (uid, ident, target["date"], stamp, goal, outcome, int(remind), uuid4().hex))
+        if clip:
+            # Picking a row in feedback also pins the clip to that row. Looking
+            # at a same-day suggestion alone cannot select a set or turn on a cue.
+            record = (uid, target["date"], clip["source"], clip["id"])
+            if clip["via"] != "手动":
+                db.execute("INSERT OR REPLACE INTO diary_review_links VALUES(?,?,?,?,'work',?)", (*record, ident))
+            db.execute("INSERT INTO bench_video_sources VALUES(?,?,?,?,?)", (ident, *record))
     else:
         raise ValueError("请重新核对卧推反馈。")
     return {"ok": True, "benchFeedback": state(db, uid, rows, today)}

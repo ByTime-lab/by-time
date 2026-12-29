@@ -44,6 +44,7 @@
     const source=workouts.find(w=>w.id===Number(id));
     const when=fromDay||source?.date;
     const rows=workouts.filter(w=>w.date===when&&w.completedSets>0&&bench(w)&&
+      (!videoSource||!id||w.id===Number(id))&&
       (fromDay||w.id===source?.id||(group&&source?.setGroup!=null&&w.setGroup===source.setGroup)));
     if(!rows.length||!feedback)return ctx.toast('没有对应的平板卧推正式组，请先核对当天记录。');
     rows.sort((a,b)=>a.setGroup!=null&&a.setGroup===b.setGroup?a.setIndex-b.setIndex:a.id-b.id);
@@ -75,9 +76,10 @@
       remind.checked=!later&&!!prior?.remind;
       del.hidden=!prior;
       note.textContent=[
-        prior?.stale?'原训练有变化，请重新核对。':'',
+        prior?.stale?'训练或关联分析有变化，请重新核对。':'',
         selected?.completedSets>1?'针对这条记录整体反馈，不指定视频对应第几组。':'',
         seconds&&!prior?'已带入待核对的停顿时长。':'',
+        videoSource?'保存时将视频关联到所选记录。':'',
         later?'已有更新的卧推尝试，请从最近一次正式组设置提示。':
           feedback.cue&&feedback.cue.id!==selected?.id?'启用后替换已有的下次提示。':''
       ].join(' ');

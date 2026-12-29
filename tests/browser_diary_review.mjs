@@ -10,8 +10,9 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   await send('Page.navigate',{url:url+'/#training'});
   await see('[data-action=bench-video]');
   const {today}=await state();
-  await js(`window.photoSends=[];window.writes=[];const baseFetch=window.fetch;window.fetch=(u,c)=>{
+  await js(`window.photoSends=[];window.writes=[];window.clipWrites=[];const baseFetch=window.fetch;window.fetch=(u,c)=>{
     if(String(u).includes('/food-vision'))window.photoSends.push(String(u));
+    if(String(u).includes('/diary/review-video'))window.clipWrites.push(c.body);
     if(c?.method==='POST')window.writes.push(String(u));
     return baseFetch(u,c)
   };true`);
@@ -31,7 +32,9 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
     }
     recorder.stop();await finished;stream.getTracks().forEach(t=>t.stop());
     const file=new File(chunks,"合成片段.webm",{type:"video/webm"});
-    window.setTestVideo=()=>{const dt=new DataTransfer();dt.items.add(file);const input=document.querySelector("[data-br-file]");
+    window.setTestVideo=(other=false)=>{const dt=new DataTransfer();
+      dt.items.add(other?new File([file,new Uint8Array([0])],file.name,{type:file.type}):file);
+      const input=document.querySelector("[data-br-file]");
       input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}))};
     window.setTestVideo()
   })()`);
@@ -61,6 +64,11 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   assert.ok(!/合成片段|webm|blob:|data:|base64|127\.0\.0\.1/.test(copied));
   await click('[data-br-save]');
   await see('[data-rv-replay]');
+  const [payload]=await js('window.clipWrites');
+  assert.doesNotMatch(payload,/合成片段|webm|blob:|data:|base64|127\.0\.0\.1/);
+  assert.match(JSON.parse(payload).evidence.proof,/^[a-f0-9]{64}$/);
+  assert.match(await js('document.querySelector(".rv-day article").innerText'),/看不清/);
+  assert.match(await js('document.querySelector(".br-evidence-note").innerText'),/侧面/);
   assert.equal((await state()).workouts.length,0);
   await click('[data-ra-set]');
   await see('[data-set-field=weight]');
@@ -76,8 +84,26 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   await see('[data-br-confirm]');
   assert.ok(await js('document.querySelector("[data-br-seek]").disabled'));
   await click('[data-br-confirm]');
+  await see('[data-br-seek]:enabled');
   await click('[data-br-seek]');
   assert.ok(Math.abs(await js('document.querySelector("video").currentTime')-.8)<.01);
+  await click('dialog [data-close]');
+  // Another file with the same metadata must fail even if confirmed by hand.
+  await click('[data-rv-kind=work]');
+  await see('.rv-clip summary');
+  await click('.rv-clip summary');
+  await click('.rv-clip [data-rv-at="1"]');
+  await js('window.setTestVideo(true)');
+  await see('[data-br-confirm]');
+  await click('[data-br-confirm]');
+  await wait(()=>js('document.querySelector("[data-br-status]").innerText.includes("不是保存")'),'同片长错片未拦截');
+  assert.equal(await js('document.querySelector("video").hasAttribute("src")'),false);
+  assert.ok(await js('document.querySelector("[data-br-seek]").disabled'));
+  await js('window.setTestVideo()');
+  await see('[data-br-confirm]');
+  await click('[data-br-confirm]');
+  await wait(()=>js('Math.abs(document.querySelector("video").currentTime-1)<.01'),'未定位到推起时间');
+  await fits();await shot('review-clip-replay');
   await click('dialog [data-close]');
   await view(1280,860);
   await click('[data-action=training-import]');
@@ -101,6 +127,29 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   assert.equal(await js('document.querySelectorAll("[data-ra-set]").length'),0);
   await fits();await shot('review-day');
   await click('dialog [data-close]');
+  await click('[data-action=bench-video]');
+  await js('window.setTestVideo()');
+  await see('[data-br-add]');
+  await click('[data-br-add]');
+  for(const [key,value] of Object.entries({start:.2,bottom:.8,end:1.6}))await fill('[data-br-val='+key+']',value);
+  await click('[data-br-keep]');
+  await click('[data-br-targets]');
+  await see('[data-br-target]');
+  await fill('[data-br-target]',String(rows[0].id));
+  await fill('[data-br-angle]','side');
+  await view(320,720);await fits();await language('手机端关联卧推分析');
+  await js('document.querySelector("[data-br-save]").scrollIntoView({block:"end"})');
+  await shot('review-clip-set');
+  await click('[data-br-save]');
+  await see('[data-rv-replay]');
+  const firstReview=await js('document.querySelector(".rv-day article").innerText');
+  assert.match(firstReview,/已关联/);
+  assert.match(firstReview,/推起起点未标/);
+  assert.doesNotMatch(firstReview,/看不清|组序待核对/);
+  assert.deepEqual((await state()).workouts.filter(x=>x.exerciseId===4),rows);
+  await fits();await language('窄屏回看动作分析');
+  await click('dialog [data-close]');
+  await view(1280,860);
   await js('location.hash="nutrition"');
   await see('[data-action=photo-review]');
   await click('[data-action=photo-review]');
@@ -150,5 +199,5 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   assert.equal(await js('window.writes.filter(x=>x.includes("meal-photos")||x.includes("food-vision")).length'),0);
   await js('location.hash="home"');await see('.training-card');
   await wait(()=>js('document.body.innerText.includes('+JSON.stringify(String(Math.round(calories)))+')'),'首页热量未同步');
-  console.log('通过 本地模型、空视频、最低点和半速、只读复盘、自动拆解、同名配方、手动确认及首页联动');
+  console.log('通过 本地模型、空视频、逐次标点与半速、错片拦截、对应组复盘、同名配方、手动确认及首页联动');
 });

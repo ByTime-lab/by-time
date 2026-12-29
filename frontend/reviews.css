@@ -43,6 +43,22 @@
 .br-times{display:flex;gap:4px;justify-content:space-between;flex-wrap:wrap;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .br-times span:first-child{color:var(--lime)}
 .br-layout [data-br-savebox]{display:grid;gap:7px}
+.br-evidence{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+.br-evidence label{font-size:12px;color:var(--muted);min-width:0}
+.br-evidence select,.br-layout [data-br-target]{display:block;width:100%;margin-top:4px;min-height:38px}
+.br-layout [data-br-target]{box-sizing:border-box;min-width:0;overflow:hidden;color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.br-layout [data-br-picker],.br-layout [data-br-savebox]{min-width:0;grid-template-columns:minmax(0,1fr)}
+.br-points{display:grid;gap:3px;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);margin-block:5px}
+.br-points button,.rv-day .br-points button[data-rv-at],.rv-day .br-evidence-note button[data-rv-at]{
+  border:1px solid var(--line);border-radius:7px;padding:5px;line-height:1.4;min-height:38px;font-size:12px;cursor:pointer;
+  font-variant-numeric:tabular-nums;color:var(--text);background:var(--inset);overflow-wrap:anywhere
+}
+.br-points button,.rv-day .br-points button[data-rv-at]{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:0 4px;min-width:0;padding-inline:2px}
+.br-points button:nth-child(2),.rv-day .br-points button[data-rv-at]:nth-child(2),.rv-day .br-evidence-note button[data-rv-at]{color:var(--lime)}
+.br-points button:is(:focus-visible,:hover):enabled,.rv-day button[data-rv-at]:is(:focus-visible,:hover){border-color:var(--lime)}
+.br-points button:disabled{opacity:.65;cursor:default}
+.br-evidence-note{display:grid;gap:5px;justify-items:start;border-inline-start:2px solid var(--lime);padding-inline-start:10px}
+.br-evidence-note b{color:var(--lime)}
 .rv-day article,.rv-none{background:var(--fx-input);border:1px solid var(--line);border-radius:13px;margin:6px 0 12px;display:grid;gap:10px;padding:15px;overflow-wrap:anywhere}
 .rv-links{border-top:1px solid var(--line);padding-top:8px}
 .rv-macros{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;font-variant-numeric:tabular-nums}
