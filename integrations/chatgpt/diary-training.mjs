@@ -207,6 +207,66 @@ function publicPosition(w){
   return {taskId:m[1],movementNumber:+m[2],setNumber:+m[3],
     ...(w.priorStepKey?{priorAttempt:true}:{}),...(w.retryOf?{retryOf:w.retryOf}:{})};
 }
+// An adjusted slot and an individual set's frozen prescription are two
+// distinct facts. Keep both out of previews, copied objects and write inputs.
+const revisedSlots=new WeakSet(),prescribedAttempts=new WeakSet();
+const sameIdentity=(a,b)=>sameExercise(a,b)&&a.side===b.side&&!!a.perSide===!!b.perSide;
+function historyWorkout(w,existing){
+  const projected={...pick(w,['id',...record,'volumeKg','planRestSeconds']),...publicPosition(w),
+    ...(['top','backoff'].includes(w.details?.setRole)?{setRole:w.details.setRole}:{}),
+    name:names.has(canonicalName(w.name))?canonicalName(w.name):'自定义动作'};
+  if(existing){
+    // Compare the complete stored set including owner, position, side and
+    // any imported details. Only the scoped projection has plan evidence.
+    const {planMovement,planRestSeconds,...saved}=w;
+    require(equal(saved,existing),'conflict');
+  }
+  if('planMovement' in w){
+    const m=w.planMovement;
+    require((w.stepKey||w.priorStepKey)&&exact(m,['name','phase','perSide','side'])&&
+      typeof m.name==='string'&&m.name===canonicalName(w.name)&&(!('phase' in m)||phases.includes(m.phase))&&
+      (!('perSide' in m)||typeof m.perSide==='boolean')&&sameIdentity(w,m),'conflict');
+    if(names.has(m.name)){
+      prescribedAttempts.add(projected);
+      if(existing)prescribedAttempts.add(existing);
+    }
+  }
+  return projected;
+}
+function validSlot(row,m){
+  if(sameExercise(row,m))return (!m.side||m.side===row.side)&&!(m.perSide&&row.side);
+  // Do not reinterpret a failed set, change of phase, or unilateral work
+  // as a completion of the new prescription.
+  return revisedSlots.has(m)&&prescribedAttempts.has(row)&&row.completedSets===1&&!row.failed&&
+    samePhase(row,m)&&row.side===m.side&&!!row.perSide===!!m.perSide;
+}
+// The service's completed count is for the slot. In a mixed slot, show
+// separately what was actually done for each exercise at its own load.
+function exerciseBreakdown(m,rows){
+  if(!rows.some(w=>!sameExercise(w,m)))return {};
+  const completedByExercise=[];
+  let currentCompleted=0;
+  for(const row of rows){
+    if(!row.completedSets)continue;
+    const name=canonicalName(row.name);
+    require(names.has(name),'conflict');
+    let group=completedByExercise.find(v=>sameIdentity(v,row));
+    if(!group){
+      group={name,phase:row.phase??'正式',...pick(row,['side','perSide']),positions:[],knownVolumeKg:0,unknownLoadSets:0};
+      completedByExercise.push(group);
+    }
+    group.positions.push(row.setNumber??publicPosition(row).setNumber);
+    group.knownVolumeKg=rounded(group.knownVolumeKg+row.volumeKg);
+    if(group.phase==='正式'&&row.reps&&row.kg===undefined)group.unknownLoadSets++;
+    if(sameIdentity(m,row))currentCompleted++;
+  }
+  for(const group of completedByExercise){
+    group.positions.sort((a,b)=>a-b);
+    group.totalVolumeKg=group.unknownLoadSets?null:group.knownVolumeKg;
+  }
+  completedByExercise.sort((a,b)=>a.positions[0]-b.positions[0]);
+  return {currentCompleted,completedByExercise};
+}
 export function verifyTotals(d){
   const rows=d.workouts??[];
   require(Array.isArray(rows),'conflict');
@@ -258,9 +318,7 @@ function taskProgress(task,rows){
     if(!row.stepKey||ownerKey(row.stepKey)!==task.id)continue;
     const parts=row.stepKey.slice(task.id.length+1).match(/^([1-9]\d?)-([1-9]\d{0,2})$/);
     require(parts&&integer(+parts[1],1,progress.length)&&integer(+parts[2],1,progress[+parts[1]-1].sets)
-      &&sameExercise(row,task.movements[+parts[1]-1])&&!sets.has(row.stepKey),'conflict');
-    const plan=task.movements[+parts[1]-1];
-    require((!plan.side||row.side===plan.side)&&!(plan.perSide&&row.side),'conflict');
+      &&validSlot(row,task.movements[+parts[1]-1])&&!sets.has(row.stepKey),'conflict');
     sets.add(row.stepKey);progress[+parts[1]-1].completed+=row.completedSets;
   }
   return progress;
@@ -271,17 +329,33 @@ function validateTask(t){
     (t.start===undefined||clock(t.start))&&(t.end===undefined||clock(t.end)&&t.start<t.end),'conflict');
   if(t.movements!==undefined)require(t.type==='训练'&&Array.isArray(t.movements)&&integer(t.movements.length,1,40)&&
     t.movements.every(m=>validFields(m)&&typeof m.name==='string'&&!('completedSets' in m)&&!m.failed&&!m.failedReps),'conflict');
+  if(t.movements&&Array.isArray(t.originalMoves)&&t.originalMoves.length===t.movements.length){
+    t.movements.forEach((m,i)=>{
+      const old=t.originalMoves[i];
+      if(validFields(old)&&names.has(canonicalName(old.name))&&names.has(canonicalName(m.name))&&
+        samePhase(old,m)&&old.side===m.side&&!!old.perSide===!!m.perSide)revisedSlots.add(m);
+    });
+  }
 }
 async function readDay(s,date){
   const d=structuredClone(await s.day(date));
   require(Array.isArray(d.tasks)&&Array.isArray(d.workouts)&&Array.isArray(d.meals),'conflict');
   verifyTotals(d);
-  const planned=new Set(d.tasks.filter(t=>t?.type==='训练'&&t.movements).map(t=>t.id));
-  require(d.workouts.every(w=>w.stepKey===undefined||planned.has(ownerKey(w.stepKey))),'conflict');
-  for(const t of d.tasks){
-    validateTask(t);
-    if(t.movements)taskProgress(t,d.workouts);
+  for(const t of d.tasks)validateTask(t);
+  const planned=new Map(d.tasks.filter(t=>t.movements).map(t=>[t.id,t]));
+  let needProof=false;
+  for(const w of d.workouts){
+    if(!w.stepKey)continue;
+    const {taskId,movementNumber}=publicPosition(w);
+    const m=planned.get(taskId)?.movements[movementNumber-1];
+    require(m,'conflict');
+    if(!sameExercise(w,m)){
+      require(revisedSlots.has(m),'conflict');
+      needProof=true;
+    }
   }
+  if(needProof)await trainingHistory(s,{end:date,days:1,details:true},date,d);
+  for(const t of planned.values())taskProgress(t,d.workouts);
   return d;
 }
 
@@ -301,8 +375,11 @@ async function scheduleView(s,date){
     require(!ids.has(t.id),'conflict');
     ids.add(t.id);
     if(t.type!=='训练')continue;
-    tasks.push({...pick(t,['id','start','end','status']),movements:(t.movements??[]).map((m,i)=>({
-      ...pick(m,movement),movementNumber:i+1,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'}))});
+    tasks.push({...pick(t,['id','start','end','status']),movements:(t.movements??[]).map((m,i)=>{
+      const slot={...pick(m,movement),movementNumber:i+1,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'};
+      if(revisedSlots.has(m))revisedSlots.add(slot);
+      return slot;
+    })});
   }
   return freeze(result('read',{date,version:d.version,tasks}));
 }
@@ -327,6 +404,8 @@ async function resumeTraining(s,q,today){
   if(actual)require(actual.version===day.version,'conflict');
   else require(equal(day,await scheduleView(s,date)),'conflict');
   const rows=actual?.workouts??[];
+  const sessions=new Map(day.tasks.map(t=>[t.id,t.movements]));
+  require(rows.every(w=>!w.taskId||w.setNumber<=sessions.get(w.taskId)?.[w.movementNumber-1]?.sets),'conflict');
   if(tasks.some(t=>t.status==='待办'))tasks=tasks.filter(t=>t.status==='待办');
   const options=[];
   for(const t of tasks){
@@ -344,13 +423,12 @@ async function resumeTraining(s,q,today){
   const progress=task.movements.map(m=>{
     const records=linked.filter(w=>w.movementNumber===m.movementNumber);
     const taken=new Set(records.map(w=>w.setNumber));
-    require(taken.size===records.length&&records.every(w=>w.setNumber<=m.sets&&
-      sameExercise(w,m)&&(!m.side||m.side===w.side)&&!(m.perSide&&w.side)),'conflict');
+    require(taken.size===records.length&&records.every(w=>w.setNumber<=m.sets&&validSlot(w,m)),'conflict');
     let next=1;
     while(taken.has(next))next++;
     return {name:m.name,movementNumber:m.movementNumber,sets:m.sets,
       completed:records.reduce((n,w)=>n+w.completedSets,0),failed:records.filter(w=>w.failed).length,
-      nextSetNumber:next<=m.sets?next:null};
+      nextSetNumber:next<=m.sets?next:null,...exerciseBreakdown(m,records)};
   });
   const allDone=finished(progress);
   require(task.status!=='完成'||allDone,'conflict');
@@ -382,8 +460,9 @@ async function resumeTraining(s,q,today){
     canRetry:canAct('step')}));
   const canStopAfter=linked.at(-1)?.failed&&canAct('correct')
     ?linked.at(-1).id:null;
-  const canRest=last&&!last.failed&&current.nextSetNumber!==null;
-  const restSeconds=canRest?last.restSeconds??last.planRestSeconds??movement.restSeconds??null:null;
+  const canRest=last&&!last.failed&&current.nextSetNumber===last.setNumber+1;
+  const fallback=canRest&&sameExercise(last,movement)?movement.restSeconds:null;
+  const restSeconds=canRest?last.restSeconds??last.planRestSeconds??fallback??null:null;
   return freeze(result('read',{date,version:day.version,taskId:task.id,movementNumber:chosen.movementNumber,
     movement,nextSetNumber:current.nextSetNumber,progress,last,finished:allDone,reviewRequired,failedSets,canStopAfter,
     ...(q.includeUpcoming&&!reviewRequired?{upcoming}:{}),
@@ -452,7 +531,7 @@ function profileView(p,date){
     nutrition:{targets:macros(p.nutrition?.effective),missing:selected(p.nutrition?.missing,'missing')}};
 }
 
-async function trainingHistory(s,q,today){
+async function trainingHistory(s,q,today,existing){
   const {end=today,days=28,details=true}=q;
   require(exact(q,['end','days','exercise','details','match'])&&dateOK(end)&&end<=today&&integer(days,1,366)&&
     dateOK(shift(end,1-days))&&typeof details==='boolean');
@@ -471,6 +550,9 @@ async function trainingHistory(s,q,today){
       ...(q.match?{match:q.match}:{})});
     require(res.from===from&&res.to===to&&res.truncated===false&&Array.isArray(res.daily)&&
       res.daily.length<=count&&res.daysWithRecords===res.daily.length,'conflict');
+    if(existing)require(details&&!name&&res.daily.length===1&&res.daily[0].date===existing.date&&
+      res.daily[0].version===existing.version&&res.daily[0].workouts?.length===existing.workouts.length&&
+      equal(res.daily[0].training,existing.training),'conflict');
     let sets=0,volume=0,sessions=0,active=0,unknown=0;
     for(const d of res.daily){
       require(exact(d,['date','version','training',...(!name?['reportedSessions']:[]),...(details?['workouts']:[])])&&
@@ -491,10 +573,7 @@ async function trainingHistory(s,q,today){
       if(d.training.workSets||d.reportedSessions)active++;
       daily.push({date:d.date,version:d.version,completedSets:d.training.completedSets,
         volumeKg:d.training.volumeKg,...totals,workSets:d.training.workSets,...pick(d,['reportedSessions']),
-        ...(details?{workouts:d.workouts.map(w=>({
-          ...pick(w,['id',...record,'volumeKg','planRestSeconds']),...publicPosition(w),
-          ...(['top','backoff'].includes(w.details?.setRole)?{setRole:w.details.setRole}:{}),
-          name:names.has(canonicalName(w.name))?canonicalName(w.name):'自定义动作'}))}:{})});
+        ...(details?{workouts:d.workouts.map((w,i)=>historyWorkout(w,existing?.workouts[i]))}:{})});
     }
     require(res.stats?.sets===sets&&close(res.stats?.volumeKg,rounded(volume))&&
       (!('sessions' in res.stats)||res.stats.sessions===sessions)&&
@@ -869,6 +948,8 @@ function prepareFix(d,q){
     if(old.details)require(sameExercise(old,workout)&&samePhase(old,workout)&&
       ['side','perSide','sets','seconds','distanceM'].every(k=>old[k]===workout[k]),'unsupported');
     if(task&&workout.side!==old.side||old.retryOf&&!!workout.perSide!==!!old.perSide)require(false,'unsupported');
+    if(task&&!sameExercise(old,task.movements[publicPosition(old).movementNumber-1]))
+      require(workout.completedSets===1&&!workout.failed&&!!workout.perSide===!!old.perSide,'unsupported');
     if(equal(workout,original))return {same:target};
     return {tool:'correct',args:{...base,action:'替换',workout},task,old,preview:{original,workout}};
   }
@@ -913,7 +994,8 @@ function prepareFix(d,q){
   if(equal(change,m))return {same:target};
   const input={movementNumber:q.movementNumber,...pick(change,remaining)};
   return {tool:'correct',task,args:{...base,action:'调整余组',remaining:input},change,
-    preview:{original:m,remaining:change,done,...(failed?{failed}:{}),setsLeft:m.sets-done-failed}};
+    preview:{original:m,remaining:change,done,...exerciseBreakdown(m,attempts),
+      ...(failed?{failed}:{}),setsLeft:m.sets-done-failed}};
 }
 
 function collision(d,task,skip){
@@ -1134,7 +1216,10 @@ async function checkReceipt(before,after,op,ack){
   require(!ack||equal(ack.ids,ids),'conflict');
   const unknownLoadSets=after.workouts.reduce((total,w)=>total+((!w.phase||w.phase==='正式')&&w.reps&&
     w.kg===undefined?w.completedSets:0),0);
-  return {date,version,ids,...(budget?{budget}:{}),progress:progress?.map(m=>({...m,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'})),
+  return {date,version,ids,...(budget?{budget}:{}),progress:progress?.map((m,i)=>({...m,
+      name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作',
+      ...exerciseBreakdown(op.task.movements[i],after.workouts.filter(w=>w.stepKey&&
+        ownerKey(w.stepKey)===taskId&&publicPosition(w).movementNumber===i+1))})),
     completedSets:after.training?.completedSets??0,volumeKg:after.training?.volumeKg??0,
     ...volumeFields(after.training,unknownLoadSets),notification:'unverified',
     ...(op.stopAction?{stopped:op.stopAction==='stop'}:{}),...(args.retryOf?{retryOf:args.retryOf}:{})};

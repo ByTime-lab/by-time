@@ -6,6 +6,181 @@ import {createTraining,parseTraining} from '../integrations/chatgpt/diary-traini
 
 import {today,yesterday,yes,move,simple,plan,step,calls,writers,key,shift,sum,round,fixture,attempts} from './agent_training_scenario.mjs';
 
+// Only the dedicated training history knows what was prescribed when a
+// specific set was saved. Subsequent changes retain the very first plan.
+function changedMovement(){
+  const f=fixture(),original={...move,sets:4},second={...original,name:'俯卧撑',kg:0,reps:12,restSeconds:90},
+    third={...original,name:'哑铃肩推',kg:12,reps:10,restSeconds:120};
+  f.assign({...plan,movements:[second],originalMoves:[original]});
+  const task=f.day().tasks[0];
+  const one=f.add({...original,sets:1});
+  delete one.restSeconds;
+  one.stepKey=task.id+'-1-1';
+  const performed=new Map([[one.id,original]]);
+  f.after=(name,r,args)=>{
+    if(name!=='history'||args.category!=='训练'||!args.details)return;
+    for(const row of r.daily[0].workouts){
+      const m=performed.get(row.id);
+      if(!m)continue;
+      row.planMovement={name:m.name,phase:m.phase};
+      row.planRestSeconds=m.restSeconds;
+    }
+    f.alter?.(r);
+  };
+  return {f,task,one,original,second,third,performed};
+}
+
+test('余组两次更换动作，原实绩分列，继续、撤销和再次读取只认所在场次与组号',async()=>{
+  const {f,task,one,original,second,third,performed}=changedMovement();
+  const resume=()=>f.agent.resume({taskId:task.id,includeUpcoming:true});
+  const before=await resume();
+  assert.equal(before.status,'read');
+  assert.equal(before.nextSetNumber,2);
+  assert.equal(before.movement.name,second.name);
+  assert.equal(before.last.name,original.name);
+  assert.equal(before.restSeconds,original.restSeconds);
+  assert.equal(before.progress[0].currentCompleted,0);
+  assert.equal(before.upcoming[0].sets,3);
+  assert.deepEqual(f.calls.filter(c=>c.name==='history').map(c=>c.args.category),['日程','训练']);
+  const actual=m=>({name:m.name,reps:m.reps,kg:m.kg});
+  f.calls.length=0;
+  const draft=await f.agent.prepare(step(2,actual(second)));
+  assert.equal(draft.status,'preview');
+  assert.deepEqual(f.calls.filter(c=>c.name==='history'&&c.args.category).map(c=>c.args),
+    [{category:'训练',end:today,days:1,details:true}]);
+  const saved=await f.agent.confirm(draft,yes);
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.progress[0].currentCompleted,1);
+  assert.equal(saved.progress[0].completed,2);
+  assert.equal(saved.totalVolumeKg,136);
+  assert.deepEqual(saved.progress[0].completedByExercise.map(e=>[e.name,e.positions,e.totalVolumeKg]),
+    [[original.name,[1],136],[second.name,[2],0]]);
+  performed.set(saved.ids[0],second);
+  task.movements[0]=third;
+  f.day().version++;
+  const after=await resume();
+  assert.equal(after.status,'read');
+  assert.equal(after.nextSetNumber,3);
+  assert.equal(after.restSeconds,90);
+  assert.equal(after.progress[0].currentCompleted,0);
+  assert.equal(after.upcoming[0].sets,2);
+  const another=await f.confirm(step(3,actual(third)));
+  assert.equal(another.status,'saved');
+  assert.equal(another.totalVolumeKg,256);
+  assert.deepEqual(another.progress[0].completedByExercise.map(e=>[e.name,e.positions,e.totalVolumeKg]),
+    [[original.name,[1],136],[second.name,[2],0],[third.name,[3],120]]);
+  assert.equal((await f.agent.undo(another,yes)).status,'saved');
+  assert.equal((await resume()).nextSetNumber,3);
+  assert.equal(f.day().workouts[0].id,one.id);
+  assert.equal(JSON.stringify([after,saved,...f.writes()]).includes('planMovement'),false);
+});
+
+test('日程改名后的旧版、伪造证明和不一致的版本、日期或组次一律先核对',async()=>{
+  for(const alter of [
+    d=>delete d.workouts[0].planMovement,
+    d=>d.workouts[0].planMovement.name='俯卧撑',
+    d=>d.workouts[0].planMovement.note='禁止转发',
+    d=>d.workouts[0].planMovement.side='left',
+    d=>d.workouts[0].planMovement.phase='热身',
+    d=>d.workouts[0].planMovement.perSide=true,
+    d=>d.version++,d=>d.date=yesterday,
+    d=>d.workouts[0].id='other',d=>d.workouts[0].stepKey=plan.id+'-1-2',
+    d=>d.workouts[0].stepKey='other-1-1',d=>d.workouts[0].rpe=8
+  ]){
+    const {f}=changedMovement();
+    f.alter=r=>alter(r.daily[0]);
+    assert.equal((await f.agent.prepare(step(2,{name:'俯卧撑',kg:0,reps:12}))).status,'conflict');
+    assert.equal(f.writes().length,0);
+  }
+  const {f,one}=changedMovement();
+  const draft=await f.agent.prepare(step(2,{name:'俯卧撑',kg:0,reps:12}));
+  assert.equal(draft.status,'preview');
+  f.alter=r=>delete r.daily[0].workouts[0].planMovement;
+  assert.equal((await f.agent.resume()).status,'conflict');
+  assert.equal((await f.agent.confirm(draft,yes)).status,'conflict');
+  assert.equal(f.writes().length,0);
+  assert.deepEqual(f.day().workouts,[one]);
+});
+
+test('没有明确的余组修改、原组失败、动作阶段或单侧变化均不得套用另一动作的实绩',async()=>{
+  for(const alter of [
+    ({task})=>delete task.originalMoves,
+    ({task})=>task.originalMoves=[null],
+    ({task})=>task.movements[0].phase='热身',
+    ({task})=>task.movements[0].side='right',
+    ({one})=>Object.assign(one,{failed:true,completedSets:0,volumeKg:0})
+  ]){
+    const state=changedMovement(),{f}=state;alter(state);
+    assert.equal((await f.agent.resume()).status,'conflict');
+    assert.equal((await f.agent.prepare(step(2,{name:'俯卧撑',kg:0,reps:12}))).status,'conflict');
+    assert.equal(f.writes().length,0);
+  }
+});
+
+test('同日重复安排先选场次，旧动作没有休息依据不套用新动作时长',async()=>{
+  const {f,task,second}=changedMovement();
+  f.assign({...plan,id:'task-2',movements:[second]});
+  f.alter=r=>delete r.daily[0].workouts[0].planRestSeconds;
+  assert.equal((await f.agent.resume()).status,'clarify');
+  const first=await f.agent.resume({taskId:task.id});
+  assert.equal(first.status,'read');
+  assert.equal(first.restSeconds,null);
+  assert.equal(first.progress[0].completed,1);
+  const empty=await f.agent.resume({taskId:'task-2'});
+  assert.equal(empty.nextSetNumber,1);
+  assert.equal(empty.progress[0].completed,0);
+  assert.equal(empty.progress[0].completedByExercise,undefined);
+  assert.equal(f.writes().length,0);
+});
+
+test('余组恢复时旧组指向已不存在的场次，先核对日程再继续',async()=>{
+  const {f}=changedMovement();
+  f.alter=r=>r.daily[0].workouts[0].stepKey='other-1-1';
+  assert.equal((await f.agent.resume({taskId:plan.id})).status,'conflict');
+  assert.equal(f.writes().length,0);
+});
+
+test('更换前的未知负重与更换后的零负重分开；更正、换回原动作均沿用原组号',async()=>{
+  const {f,one,task,performed,second,original}=changedMovement();
+  delete one.kg;
+  one.volumeKg=0;
+  const saved=await f.confirm(step(2,{name:second.name,reps:12,kg:0}));
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.totalVolumeKg,null);
+  assert.deepEqual(saved.progress[0].completedByExercise.map(g=>g.totalVolumeKg),[null,0]);
+  assert.equal((await f.agent.prepare({action:'correct',version:saved.version,id:one.id,
+    patch:{perSide:true}})).status,'unsupported');
+  const corrected=await f.confirm({action:'correct',version:saved.version,id:one.id,patch:{kg:20}});
+  assert.equal(corrected.status,'saved');
+  assert.equal(corrected.totalVolumeKg,80);
+  performed.set(saved.ids[0],second);
+  task.movements[0]=original;
+  f.day().version++;
+  const back=await f.confirm(step(3));
+  assert.equal(back.status,'saved');
+  assert.deepEqual(back.progress[0].completedByExercise.map(g=>[g.positions,g.totalVolumeKg]),[[[1,3],216],[[2],0]]);
+  assert.equal(back.progress[0].currentCompleted,2);
+  const next=await f.agent.prepare({action:'remaining',version:back.version,id:task.id,movementNumber:1,patch:{kg:31}});
+  assert.equal(next.status,'preview');
+  assert.equal(next.done,3);
+  assert.equal(next.currentCompleted,2);
+  assert.equal(next.setsLeft,1);
+});
+
+test('已有跨动作实绩但中间缺组，不将后录入的一组当作待做组的上组，不跳过缺口',async()=>{
+  const {f,second}=changedMovement();
+  const third=f.add({...second,sets:1});
+  third.stepKey=plan.id+'-1-3';
+  const state=await f.agent.resume({includeUpcoming:true});
+  assert.equal(state.status,'read');
+  assert.equal(state.reviewRequired,true);
+  assert.equal(state.nextSetNumber,2);
+  assert.equal(state.upcoming,undefined);
+  assert.equal(state.restSeconds,null);
+  assert.equal((await f.agent.prepare(step(4,{name:second.name,kg:0,reps:12}))).status,'clarify');
+  assert.equal(f.writes().length,0);
+});
+
 async function failedSet(){
   const f=attempts(fixture());
   f.assign();
