@@ -230,14 +230,28 @@ def mute_revision(db, uid, day):
     return digest([uid, day, muted(db, uid, day), row[0] if row else None, diary_guard.stamp(db,uid)])
 
 
+def _occurrence(uid, day, key, revision, at):
+    # Quiet-hours edits change display permissions, never a missed occurrence.
+    return digest([uid, day, key, revision, at])
+
+
 def mute(db, uid, data, now=None):
-    day = _local(now).date().isoformat()
+    instant = now or datetime.now()
+    local = _local(instant)
+    day = local.date().isoformat()
     if data.get('date') != day or type(data.get('muted')) is not bool:
         raise ValueError('请重新核对今天的静音设置。')
     if data['muted']:
         db.execute('INSERT OR IGNORE INTO reminder_quiet_days VALUES(?,?)', (uid, day))
-    else:
-        db.execute('DELETE FROM reminder_quiet_days WHERE user_id=? AND date=?', (uid, day))
+    elif db.execute('DELETE FROM reminder_quiet_days WHERE user_id=? AND date=?', (uid, day)).rowcount:
+        # A manual resume is not a request for the last ten minutes of alerts.
+        # Capture the exact post-mute revisions, even after a suspended desktop
+        # missed every poll. A later edit or new task at the same time is valid.
+        missed = [(uid, e['date'], 'silenced:'+e['task'],
+                   _occurrence(uid, e['date'], e['task'], e['taskRevision'], e['at']))
+                  for e in events(None, db, uid, instant)
+                  if e['status'] in ('scheduled', 'later') and datetime.fromisoformat(e['at']) <= local]
+        db.executemany('INSERT OR REPLACE INTO reminder_controls VALUES(?,?,?,?)', missed)
     return {'ok': True, 'muted': data['muted']}
 
 
@@ -264,6 +278,10 @@ def _event(uid, task, day, plan, row, now, quiet_days, controls, offset):
     if due < now-GRACE or due > now+timedelta(days=1):
         return None
     when = _clock(due)
+    silenced = controls.get((day, 'silenced:'+key))
+    if (silenced and status in ('scheduled', 'later')
+            and silenced == _occurrence(uid, day, key, task['revision'], when)):
+        return None
     revision = digest([uid, day, key, start, when, task['revision'],
                        controls.get(('', flag)), controls.get(('', 'quietFrom')), controls.get(('', 'quietTo')),
                        controls.get((due.date().isoformat(), 'mute')),

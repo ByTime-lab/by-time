@@ -50,6 +50,82 @@ class ReminderSyncGuard(unittest.TestCase):
     def change(self, event, action, clock="17:45"):
         return reminders.change(self.store, self.db, 2, dict(event, action=action), at(clock))
 
+    def toggle(self, clock, value):
+        reminders.mute(self.db, 2, dict(date=DAY, muted=value), at(clock))
+
+    def restart(self):
+        # Reopen a real disposable database so an in-memory flag cannot mask a replay.
+        self.db.commit()
+        store = Store(Path(self.enterContext(TemporaryDirectory())) / "reboot.sqlite3")
+        other = self.enterContext(closing(store.connect()))
+        self.db.backup(other)
+        other.close()
+        self.db = self.enterContext(closing(Store(store.path).connect()))
+
+    def test_explicit_unmute_skips_existing_due_alerts_after_restart_but_not_new_ones(self):
+        schedule.save(self.db, 2, dict(lunch="17:46", dinner="17:51", notifyMeal=True))
+        self.toggle("17:40", True)
+        self.assertIsNone(self.claim("17:45"))
+        self.restart()
+        self.toggle("17:50", False)
+        self.restart()
+        self.assertIsNone(self.claim("17:50", "tray"))
+        self.assertIsNone(self.claim("17:50:20", "web"))
+        self.assertEqual(self.claim("17:51")["task"], "dinner")
+        self.assertIsNone(self.claim("17:51:01"))
+        daily_tasks.update(self.db, 2, DAY, dict(task="lunch", clock="17:52"))
+        self.assertEqual(self.claim("17:52")["task"], "lunch")
+        daily_tasks.update(self.db, 2, DAY, dict(task="training", clock="19:30"))
+        self.assertEqual(self.claim("19:15", "tray")["task"], "training")
+        self.assertIsNone(self.claim("19:15", "web"))
+
+    def test_unmute_noop_does_not_suppress_new_task_in_same_minute(self):
+        self.toggle("17:45", False)
+        self.assertEqual(self.claim("17:45")["task"], "training")
+
+    def test_unmute_allows_new_plan_at_the_same_time_but_not_old_after_quiet_settings_change(self):
+        self.toggle("17:40", True)
+        self.toggle("17:46", False)
+        schedule.save(self.db, 2, dict(quietFrom="22:15", quietTo="06:00"))
+        self.assertIsNone(self.claim("17:47"))
+        self.store.write(self.db, 2, "workouts", "DELETE", self.work, {})
+        self.store.write(self.db, 2, "workouts", "POST", None, dict(
+            exerciseId=9, date=DAY, sets=3, reps=6, weight=45, completedSets=0))
+        self.assertEqual(self.claim("17:48")["task"], "training")
+        self.assertIsNone(self.claim("17:48:01"))
+
+    def test_unmute_missing_alert_with_a_tomorrow_service_day_is_not_replayed(self):
+        schedule.save(self.db, 2, dict(notifyBed=True, bed="00:27", quietFrom="00:00", quietTo="00:00"))
+        self.toggle("23:55", True)
+        self.toggle("23:59", False)
+        self.restart()
+        after = datetime.fromisoformat("2025-03-13T00:01")
+        self.assertIsNone(reminders.claim(self.store, self.db, 2, after, "test"))
+
+    def test_unmute_cross_midnight_uses_alert_day_not_just_service_day(self):
+        schedule.save(self.db, 2, dict(training="00:14", quietFrom="00:00", quietTo="00:00"))
+        self.toggle("00:00", True)
+        self.assertIsNone(self.claim("00:01"))
+        self.toggle("00:02", False)
+        self.restart()
+        self.assertIsNone(self.claim("00:02:20"))
+        daily_tasks.update(self.db,2,DAY,dict(task="training",clock="00:18"))
+        self.assertEqual(self.claim("00:03")["startAt"], DAY+"T00:18")
+
+    def test_unmute_preserves_new_snooze_only_if_it_is_still_upcoming(self):
+        self.change(self.claim(),"later")
+        self.toggle("17:46", True)
+        self.toggle("17:53", False)
+        self.assertEqual(self.claim("17:55")["task"], "training")
+        self.assertIsNone(self.claim("17:55:01"))
+
+    def test_unmute_skips_expired_snooze_even_if_the_app_did_not_poll(self):
+        self.change(self.claim(),"later")
+        self.toggle("17:46", True)
+        self.toggle("17:57", False)
+        self.assertIsNone(self.claim("17:57"))
+        self.assertFalse(reminders.muted(self.db, 2, DAY))
+
     def test_reschedule_after_snooze_then_only_one_channel_may_claim(self):
         original = self.claim()
         self.assertEqual(original["startAt"], DAY+"T18:00")
