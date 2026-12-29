@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from backend import diary_auto as auto, diary_sync as sync, workout_sets
+from backend import diary_auto as auto, diary_sync as sync, strength_history, workout_sets
 from backend.store import Store
 from test_diary_auto import Journal, ORIGIN, TODAY
 
@@ -107,6 +107,12 @@ class RetryJournal(Journal):
                 d["lockedAttempts"] = (["set-failed"] if failed else []) + ([] if pending else ["set-original"])
                 d["retryLinks"] = ([dict(id="set-original",retryOf="set-failed",movementNumber=1,
                                          setNumber=2,canRetry=True)] if pending and failed else [])
+                if q.get("trainingSessions") == 1:
+                    reply["trainingSessions"]="positions/1"
+                    order = list(records)
+                    d["positions"] = [dict(recordNumber=order.index(key)+1,session=1,movementNumber=1,setNumber=n)
+                                      for key,n in (("set-first",1),("set-failed",2),("set-original",2))
+                                      if key in records and (records[key]["completedSets"] or records[key].get("failed"))]
         return reply
 
 
@@ -362,6 +368,66 @@ class ExplicitRetry(TestCase):
             self.assertFalse(self.db.execute("SELECT 1 FROM "+table).fetchone())
         self.assertFalse(self.choices())
         self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
+
+    def test_history_matches_the_original_slot_and_never_changes_execution_fields(self):
+        self.peer.features["trainingSessions"]="positions/1"
+        self.peer.change("work","set-first",dict(self.plan,completedSets=1))
+        self.assertFalse(self.cycle()["invalid"])
+        def recent():
+            return strength_history.query(self.db,2,self.store,dict(exerciseId=1,kind="last"))["session"]
+        proof=recent()
+        self.assertEqual((proof["sets"],proof["failedAttempts"],proof["volume"]),(1,1,525))
+        self.assertTrue(proof["verifiedSession"])
+        self.assertEqual(self.choices(),[self.option])
+        self.save(retryOf=self.failure,weight=95)
+        for step in range(3):
+            if step:
+                report=self.cycle()
+                self.assertFalse(report["invalid"] or report["holds"])
+            proof=recent()
+            self.assertEqual((proof["sets"],proof["failedAttempts"],proof["volume"]),(2,1,1000))
+            self.assertEqual([b["weight"] for b in proof["blocks"]],[105,105,95])
+            self.assertEqual([b["sources"][0]["setIndex"] for b in proof["blocks"]],[1,2,2])
+            self.assertNotIn("set-failed",sync.encode(proof))
+        self.assertEqual(len(self.uploads()),1)
+        self.assertNotIn("history",sync.encode(self.uploads()))
+        self.assertNotIn("positions",sync.encode(self.uploads()))
+        self.assertFalse(self.db.execute("SELECT 1 FROM workout_set_members WHERE workout_id=?",(self.pc,)).fetchone())
+
+    def test_duplicate_omitted_or_out_of_range_positions_are_rejected(self):
+        self.peer.features["trainingSessions"]="positions/1"
+        self.peer.change("work","set-first",dict(self.plan,completedSets=1))
+        def mutate(edit):
+            def bad(q):
+                reply=self.peer(q)
+                if q["action"]=="download":
+                    edit(reply["result"]["days"][0]["positions"])
+                return reply
+            return bad
+        for edit in (lambda a:a.pop(),lambda a:a.append(a[0]),lambda a:a[0].update(recordNumber=True),
+                     lambda a:a[0].update(recordNumber=99),lambda a:a[0].update(session=-1),
+                     lambda a:a[1].update(setNumber=3),lambda a:a[0].update(extra="unexpected"),
+                     lambda a:a[0].update(failedWithoutReps=True),lambda a:a[0].update(setNumber=2)):
+            self.assertEqual(self.cycle(mutate(edit))["invalid"],[TODAY])
+            self.assertFalse(self.db.execute("SELECT 1 FROM diary_training_positions").fetchone())
+            self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
+        self.assertFalse(self.cycle()["invalid"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM diary_training_positions").fetchone()[0],2)
+
+    def test_session_proof_expires_on_local_edit_and_withdrawal(self):
+        self.peer.features["trainingSessions"]="positions/1"
+        self.peer.change("work","set-first",dict(self.plan,completedSets=1))
+        self.cycle()
+        def linked():
+            return [w["id"] for w in self.store.records(self.db,2,"workouts") if w.get("historySession")]
+        self.assertIn(self.failure,linked())
+        with self.db:
+            self.store.write(self.db,2,"workouts","PUT",self.failure,dict(weight=95))
+        self.assertNotIn(self.failure,linked())
+        with self.db:
+            auto.disable(self.db)
+        self.assertFalse(linked())
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_training_positions").fetchone())
 
     def test_lost_response_and_later_change_must_check_exact_handoff_again(self):
         self.save(retryOf=self.failure)

@@ -436,6 +436,8 @@ def annotate_steps(db, uid, rows):
     identify which original movement it belongs to. Keep editor membership
     separate: a pending remainder may represent several future sets.
     """
+    from .diary_failed_set import annotate_performances
+    annotate_performances(db,uid,rows)
     if len(rows)<2:
         return
     from .diary_sync import digest

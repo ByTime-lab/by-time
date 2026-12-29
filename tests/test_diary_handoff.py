@@ -75,6 +75,74 @@ class QueuedChanges(TestCase):
         self.assertFalse(self.server.records()["records"])
         self.assertFalse(self.b.store.records(self.db,2,"workouts"))
 
+    def deleted_while_awaiting_receipt(self, change=None):
+        record=self.save(55)
+        pending=self.queue()
+        first=self.b.send("poll")
+        reply=self.respond(first["request"])
+        (kind,key),=self.server.records()["records"]
+        if change is not None:
+            value=self.server.records()["records"][kind,key]
+            self.server.change(kind,key,{**value,"kg":change})
+        with self.db:
+            self.b.store.write(self.db,2,"workouts","DELETE",record,{})
+        self.withdrawn(pending)
+        self.assertEqual(self.b.send("reply",id=first["id"],value=reply)["code"],"stale")
+        self.server.calls.clear()
+        return kind,key
+
+    def test_accepted_before_loss_local_delete_does_not_recreate_unchanged_value(self):
+        self.deleted_while_awaiting_receipt()
+        for _ in range(2):
+            self.assertFalse(self.cycle()["conflicts"])
+            self.assertFalse(self.b.store.records(self.db,2,"workouts"))
+            self.assertFalse(self.server.records()["records"])
+        pushes=[op for q in self.server.calls if q["action"]=="upload"
+                for packet in q["args"]["days"] for op in packet["changes"]]
+        self.assertEqual([op["value"] for op in pushes],[None])
+
+    def test_accepted_before_loss_local_delete_vs_remote_edit_requires_confirmation(self):
+        kind,key=self.deleted_while_awaiting_receipt(change=72)
+        for _ in range(2):
+            conflict,=self.cycle()["conflicts"]
+            self.assertIsNone(conflict["local"])
+            self.assertEqual(conflict["cloud"]["kg"],72)
+            self.assertFalse(self.b.store.records(self.db,2,"workouts"))
+            self.assertEqual(self.server.records()["records"][kind,key]["kg"],72)
+        self.assertFalse([op for q in self.server.calls if q["action"]=="upload"
+                          for packet in q["args"]["days"] for op in packet["changes"]])
+        def choose(issue,choice):
+            return auto.Cycle(self.b.store,self.cfg,self.respond,choices={issue["token"]:choice}).run()
+        self.server.change(kind,key,{**conflict["cloud"],"kg":74})
+        revised,=choose(conflict,"local")["conflicts"]
+        self.assertNotEqual(revised["token"],conflict["token"])
+        self.assertFalse(self.b.store.records(self.db,2,"workouts"))
+        self.assertEqual(choose(revised,"cloud")["incoming"],1)
+        self.assertFalse(self.cycle()["conflicts"])
+        saved,=self.b.store.records(self.db,2,"workouts")
+        self.assertEqual(saved["weight"],74)
+
+    def test_older_delete_choice_cannot_reapply_after_two_edits_or_reauthorization(self):
+        kind,key=self.deleted_while_awaiting_receipt(change=72)
+        conflict,=self.cycle()["conflicts"]
+        original=conflict["cloud"]
+        self.server.change(kind,key,{**original,"kg":78})
+        self.server.change(kind,key,original)
+        def prefer_deleted(issue):
+            return auto.Cycle(self.b.store,self.cfg,self.respond,choices={issue["token"]:"local"}).run()
+        current,=prefer_deleted(conflict)["conflicts"]
+        self.assertNotEqual(current["token"],conflict["token"])
+        self.assertEqual(self.server.records()["records"][kind,key],original)
+        with self.db:
+            self.db.execute("UPDATE diary_consent SET granted='reconfirmed' WHERE user_id=2")
+        again,=prefer_deleted(current)["conflicts"]
+        self.assertNotEqual(again["token"],current["token"])
+        self.assertEqual(self.server.records()["records"][kind,key],original)
+        self.assertEqual(prefer_deleted(again)["outgoing"],1)
+        self.assertFalse(self.cycle()["conflicts"])
+        self.assertFalse(self.server.records()["records"])
+        self.assertFalse(self.b.store.records(self.db,2,"workouts"))
+
     def test_switch_profile_cancels_queued_requests(self):
         self.save(55)
         pending=self.queue()

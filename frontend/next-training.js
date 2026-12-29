@@ -96,7 +96,7 @@
       data.target&&actual?'缺少已知负重的成功组，无法比较。':'';
     const rule = '只比同动作、侧别和正式组型。同场重量和每组次数相同，成功组数足够才算完整。'+
       (data.kind!=='last'?'接近程度按重量差、每组次数差、缺少组数各自占目标的比例相加，差距相同取最近一次。':'');
-    const legacy = actual?.setGroup==null && actual?.recordIds.length>1 ?
+    const legacy = !actual?.verifiedSession && actual?.setGroup==null && actual?.recordIds.length>1 ?
       '<p class="fx-note">同日相邻记录没有场次编号，逐条比较，不跨记录累计达标。</p>':'';
     return '<section data-nt-query-done="'+escape(data.kind)+'"><h3>'+escape(detail)+'</h3>'+
       '<p class="fx-note">'+escape(scope)+'</p>'+

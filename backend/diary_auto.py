@@ -181,6 +181,8 @@ def advertised(reply):
     if not isinstance(flags,dict):
         return {}
     return dict(editableRange=flags.get("editableSyncRange") is True,
+                **({"trainingSessions":True} if flags.get("failedSetRetry")=="explicit/1" and
+                   flags.get("trainingSessions")=="positions/1" else {}),
                 trainingClock=flags.get("trainingClock") is True,
                 **({"trainingMinutes":True} if flags.get("trainingClock") is True and
                    flags.get("trainingMinutes")=="explicit/1" else {}),
@@ -271,6 +273,8 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
         db.execute("DELETE FROM diary_training_remainder WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
         db.execute("DELETE FROM diary_retry_link WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"training" not in target["scopes"]))
+        db.execute("DELETE FROM diary_training_positions WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
         release_window_waits(db,first,"schedule" not in target["scopes"])
         db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
@@ -464,7 +468,7 @@ def _restored_remainder(db, plan):
     return digest(sorted(signatures)) == proof[1]
 
 
-def grouped_steps(db, plan, choices):
+def grouped_steps(db, plan, choices, consent):
     """Resolve an actual and its complete offline continuation as a unit."""
     issues = []
     restored = None
@@ -501,7 +505,7 @@ def grouped_steps(db, plan, choices):
         local = [p["local"] for p in group if p["local"]]
         cloud = [p["cloud"] for p in group if p["cloud"]]
         item = dict(date=plan["date"],kind="work",action="split",local=local,cloud=cloud,label="原计划和关联余组")
-        token = digest([plan["version"],ids,item])
+        token = digest([consent,plan["version"],ids,item])
         choice = choices.get(token)
         if choice == "local":
             # A timed plan cannot be restored by deleting its performed
@@ -527,10 +531,18 @@ def grouped_steps(db, plan, choices):
     return issues
 
 
+def conflict_token(consent, version, item):
+    # A remove/edit/revert sequence can restore all the visible values. Never
+    # apply a previous selection to another day version or a renewed grant.
+    return digest([consent,version,{k:v for k,v in item.items() if k!="token"}])
+
+
 def split_plan(plan, cfg, choices, db):
     """Keep unresolved pairs on their old baseline, even on partially synced days."""
+    from . import diary_guard
+    consent = diary_guard.stamp(db,UID)
     options = {}
-    conflicts = grouped_steps(db,plan,choices) if "training" in cfg["scopes"] else []
+    conflicts = grouped_steps(db,plan,choices,consent) if "training" in cfg["scopes"] else []
     for item in sync.summary([plan], cfg, 0)["changes"]:
         if item["action"] not in ("overlap", "conflict", "delete"):
             continue
@@ -538,7 +550,7 @@ def split_plan(plan, cfg, choices, db):
         if item["action"] == "delete":
             options[key] = "local" if item["local"] is None else "cloud"
         else:
-            token = digest(item)
+            token = conflict_token(consent,plan["version"],item)
             chosen = choices.get(token)
             allowed = ("local","cloud","both") if item["action"] == "overlap" else ("local","cloud")
             if chosen in allowed:
@@ -596,6 +608,25 @@ def remember_pushes(db, day, state):
         if signature != EMPTY:
             db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
                        (UID,when,kind,lid,rid,signature,signature,protected))
+
+
+def hold_unacknowledged_deletions(db, day, state, visible):
+    """Keep a first upload's identity when a local delete raced a cloud edit.
+
+    A legacy service may lack batch receipts. If the same desktop-assigned
+    ID exists there, do not import it as a fresh record or assume the delete
+    won. An opaque marker unequal to any record's digest forces the ordinary
+    conflict path until the owner decides. Never replace a real baseline.
+    """
+    sent = {(op["kind"],op["id"]) for op in state["pushes"] if op["value"] is not None}
+    for kind,lid,rid,signature,protected in state["bases"]:
+        if (kind not in records.TABLES or protected or lid!=rid or not DEVICE.fullmatch(lid)
+                or (kind,rid) not in sent or (kind,rid) not in visible
+                or records.local_id(db,UID,kind,lid) is not None):
+            continue
+        marker = digest(["unacknowledged-delete",day,kind,lid,signature])
+        db.execute("INSERT OR IGNORE INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
+                   (UID,day,kind,lid,rid,marker,marker,0))
 
 
 def mark_ready(db, day):
@@ -758,6 +789,8 @@ class Cycle:
                             self.holds.append(day)
                             self.wait_retries.append(day)
                             return True
+                    elif applied is None and cloud["version"]>state["version"]:
+                        hold_unacknowledged_deletions(db,day,state,values.keys()-hidden)
                 abort_outbox(db,day)
             return False
         self.send(day, packet)
@@ -873,6 +906,15 @@ class Cycle:
                 rows,hidden=sync.local(self.store,db,UID,cfg)
                 fingerprint=EMPTY if held or state.get("partial") else sync.local_digest(rows.get(day,{}),hidden,day)
                 db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?", (fingerprint,UID,day))
+            if state["pushes"] and receipt["version"]==state["version"]+1 and self.conflicts:
+                # This exact batch may have changed unrelated fields on the
+                # same day. Display choices against its acknowledged version.
+                from . import diary_guard
+                consent = diary_guard.stamp(db,UID)
+                for issue in self.conflicts:
+                    if (issue["date"]==day and issue["action"] in ("conflict","overlap")
+                            and issue["token"]==conflict_token(consent,state["version"],issue)):
+                        issue["token"]=conflict_token(consent,receipt["version"],issue)
             self.incoming += len(state["pulls"])+accepted
             self.outgoing += len(state["pushes"])
             if state["pulls"] or "reviews" in state or accepted or clock_changed:
@@ -893,7 +935,11 @@ class Cycle:
             extra["trainingMinutes"]=1
         if self.flags.get("failedSetRetry") and "training" in cfg["scopes"]:
             extra["failedSetRetry"]=1
+            if self.flags.get("trainingSessions"):
+                extra["trainingSessions"]=1
         reply=self.request("download",args=args,**extra)
+        if extra.get("trainingSessions"):
+            require(reply.get("trainingSessions")=="positions/1","未收到本次训练组次核对信息。")
         if extra.get("failedSetRetry"):
             require(reply.get("failedSetRetry")=="explicit/1","未收到失败组核对信息。")
         if extra.get("trainingMinutes"):
@@ -907,7 +953,7 @@ class Cycle:
                 applied=False
         data=reply.get("result")
         self.retry_metadata=diary_failed_set.extract(data, day, extra.get("failedSetRetry")==1,
-                                                    window=extra.get("trainingMinutes")==1)
+                window=extra.get("trainingMinutes")==1,sessions=extra.get("trainingSessions")==1)
         approvals=[]
         if isinstance(data,dict) and isinstance(data.get("days"),list):
             for cloud in data["days"]:
@@ -1007,8 +1053,8 @@ class Cycle:
         with self.locked() as db:
             previous=features(db)
             if previous!=self.flags:
-                if ("training" in self.cfg["scopes"] and self.flags.get("failedSetRetry") and
-                        not previous.get("failedSetRetry")):
+                if ("training" in self.cfg["scopes"] and any(self.flags.get(x) and not previous.get(x)
+                                                             for x in ("failedSetRetry","trainingSessions"))):
                     db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                                "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
                 if ("schedule" in self.cfg["scopes"] and

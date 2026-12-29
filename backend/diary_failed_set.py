@@ -1,5 +1,6 @@
 """Explicit consent for one failed set. No raw workout payload is stored here."""
 import json
+from collections import Counter
 
 from .diary_records import KEY_RE, require, fields, work_wire
 from .diary_sync import digest
@@ -18,6 +19,13 @@ CREATE TABLE IF NOT EXISTS diary_retry_review(
     FOREIGN KEY(user_id,day,remote_id,failed_id)
         REFERENCES diary_retry_link(user_id,day,remote_id,failed_id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS diary_training_positions(
+    user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+    day TEXT NOT NULL, version INTEGER NOT NULL, remote_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL, session INTEGER, movement INTEGER, position INTEGER,
+    no_reps INTEGER NOT NULL, no_weight INTEGER NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(user_id,day,remote_id)
+);
 """
 
 
@@ -25,7 +33,42 @@ def _key(value):
     return isinstance(value, str) and KEY_RE.fullmatch(value)
 
 
-def extract(data, day, enabled, *, window=False):
+def _positions(values, records):
+    """Validate a complete actual-only sequence. Ordinals have meaning within this snapshot only."""
+    require(isinstance(values,list) and len(values) <= len(records))
+    visible = {k for k,w in records.items() if isinstance(w,dict) and (w.get("completedSets") or w.get("failed"))}
+    seen, filled = set(), set()
+    records_by_number = list(records)
+    entries = []
+    for value in values:
+        fields(value,("recordNumber","session","movementNumber","setNumber","failedWithoutReps","weightUnknown"),
+               ("recordNumber",))
+        number = value["recordNumber"]
+        require(type(number) is int and 1 <= number <= len(records_by_number))
+        key = records_by_number[number-1]
+        require(_key(key) and key in visible and key not in seen)
+        seen.add(key)
+        entries.append({"id":key,**{k:v for k,v in value.items() if k!="recordNumber"}})
+        w = records[key]
+        if "failedWithoutReps" in value:
+            require(value["failedWithoutReps"] is True and w.get("failed") is True and
+                    w["measure"] == "activity" and not w.get("reps") and not w.get("distanceM") and not w.get("seconds"))
+        if "weightUnknown" in value:
+            require(value["weightUnknown"] is True and value.get("failedWithoutReps") and not w.get("kg"))
+        pos = tuple(value.get(k) for k in ("session","movementNumber","setNumber"))
+        if value.keys() & {"session","movementNumber","setNumber"}:
+            require(w.get("sets") == 1 and all(type(n) is int and 1<=n<=limit
+                                              for n,limit in zip(pos,(len(values),40,100))))
+            # A failed attempt can precede another attempt in the same slot.
+            # Two successful occupants would inflate evidence, so reject both.
+            require(pos not in filled)
+            if not w.get("failed"):
+                filled.add(pos)
+    require(seen == visible)
+    return entries
+
+
+def extract(data, day, enabled, *, window=False, sessions=False):
     """Consume only the negotiated, owner-scoped automatic download extension."""
     if not enabled:
         return None
@@ -56,14 +99,20 @@ def extract(data, day, enabled, *, window=False):
             require(pending["sets"] == 1 and pending["measure"] == "reps" and
                     all(pending.get(k) == attempt.get(k) for k in ("name", "phase", "side", "setRole")) and
                     bool(pending.get("perSide")) == bool(attempt.get("perSide")))
-    require(all(not a["canRetry"] or sum(b["id"] == a["id"] for b in links) == 1 for a in links))
+    counts = Counter(v["id"] for v in links)
+    require(all(not a["canRetry"] or counts[a["id"]] == 1 for a in links))
     meta = dict(locked=locked, links=links)
+    if sessions:
+        meta["positions"] = _positions(row.pop("positions",None),records)
+        proof = {x["id"]:x for x in meta["positions"]}
+        for x in links:
+            require(all(x[k] == proof[x["retryOf"]].get(k) for k in ("movementNumber","setNumber")))
     if links and window and not row.get("hidden"):
         # Wire values may differ from the local exercise projection. Compare
         # the two authorised, complete remote snapshots to each other.
         work = sorted((v["id"],digest(v["value"])) for v in row["records"] if v["kind"] == "work")
         slot = [v["value"] for v in row["records"] if v["kind"] == "slot" and v["id"] == "training"]
-        meta["projection"] = digest([day,work,slot,sorted(locked),sorted(digest(x) for x in links)])
+        meta["projection"] = digest([day,work,slot,sorted(locked),sorted(digest(x) for x in links),meta.get("positions")])
     return meta
 
 
@@ -78,6 +127,7 @@ def seal_submitted(db, uid, day, state):
 
 def remember(db, uid, day, version, state):
     meta = state.get("retryMetadata")
+    _remember_positions(db,uid,day,version,state,meta)
     if meta is None or state.get("partial"):
         seal_submitted(db,uid,day,state)
         return
@@ -93,6 +143,76 @@ def remember(db, uid, day, version, state):
             x["kind"] == "work" or (x["kind"],x["id"]) == ("slot","training") for x in state["pushes"]):
         db.executemany("INSERT INTO diary_retry_review VALUES(?,?,?,?,?)",
                        [(uid,day,x["id"],x["retryOf"],meta["projection"]) for x in meta["links"] if x["canRetry"]])
+
+
+def _remember_positions(db,uid,day,version,state,meta):
+    if not meta or "positions" not in meta:
+        return
+    db.execute("DELETE FROM diary_training_positions WHERE user_id=? AND day=?",(uid,day))
+    if not meta["positions"]:
+        return
+    # Only stamp the rows acknowledged in this very transaction. A newer
+    # local edit, a deleted/reused SQLite row or a pending conflict is not proof.
+    submitted={x["id"] for x in state["pushes"] if x["kind"]=="work"}
+    checked={rid for kind,_,rid,_,_ in state["bases"] if kind=="work" and rid not in submitted}
+    current=dict(db.execute("""
+        SELECT b.remote_id,s.version FROM diary_base b
+        JOIN diary_identity i ON i.user_id=b.user_id AND i.kind=b.kind AND i.stable_id=b.local_id
+        JOIN workouts w ON w.id=CAST(i.local_id AS INTEGER) AND w.user_id=b.user_id AND w.date=b.day
+        JOIN workout_stamps s ON s.workout_id=w.id
+        WHERE b.user_id=? AND b.day=? AND b.kind='work' AND b.protected=0""",(uid,day)))
+    entries=[]
+    for ordinal,x in enumerate(meta["positions"],1):
+        rid=x["id"]
+        if rid not in checked or rid not in current:
+            continue
+        entries.append((uid,day,version,rid,ordinal,x.get("session"),x.get("movementNumber"),x.get("setNumber"),
+                        int(bool(x.get("failedWithoutReps"))),int(bool(x.get("weightUnknown"))),current[rid]))
+    db.executemany("INSERT INTO diary_training_positions VALUES(?,?,?,?,?,?,?,?,?,?,?)",entries)
+    # A successful retry changes the row's role from prescription to actual.
+    # Bind it to its original failed slot while waiting for the next readback.
+    for item in state.get("failedRetries",()):
+        if item["id"] in current:
+            _retry_position(db,uid,day,item["id"],item["retryOf"],current[item["id"]])
+
+
+def _retry_position(db,uid,day,rid,prior,stamp):
+    db.execute("""
+        INSERT INTO diary_training_positions
+        SELECT user_id,day,version,?,
+          (SELECT COALESCE(MAX(ordinal),0)+1 FROM diary_training_positions WHERE user_id=? AND day=?),
+          session,movement,position,0,0,?
+        FROM diary_training_positions
+        WHERE user_id=? AND day=? AND remote_id=? AND session IS NOT NULL""",
+        (rid,uid,day,stamp,uid,day,prior))
+
+
+def annotate_performances(db, uid, rows):
+    """History evidence only. Never change editor membership, active set order or stored data."""
+    if uid != 2 or not rows:
+        return
+    selected = {w["id"]:w for w in rows if not w.get("setGroup") and (w.get("completedSets") or w.get("failed"))}
+    if not selected:
+        return
+    for proof in db.execute("""
+        SELECT p.*,s.workout_id AS local FROM diary_training_positions p
+        JOIN diary_auto a ON a.user_id=p.user_id AND a.first<=p.day AND instr(a.scopes,'"training"')>0
+        JOIN diary_features cap ON cap.user_id=p.user_id AND json_extract(cap.features,'$.trainingSessions')=1
+        JOIN diary_head h ON h.user_id=p.user_id AND h.day=p.day AND h.version=p.version
+        JOIN diary_base b ON b.user_id=p.user_id AND b.day=p.day AND b.kind='work' AND b.remote_id=p.remote_id
+        JOIN diary_identity i ON i.user_id=b.user_id AND i.kind=b.kind AND i.stable_id=b.local_id
+        JOIN workout_stamps s ON s.workout_id=CAST(i.local_id AS INTEGER) AND s.version=p.stamp
+        WHERE p.user_id=? AND p.day BETWEEN ? AND ? AND b.protected=0
+          AND NOT EXISTS(SELECT 1 FROM diary_policy WHERE user_id=p.user_id)""",
+          (uid,rows[0]["date"],rows[-1]["date"])):
+        row = selected.get(proof["local"])
+        if not row or row["date"] != proof["day"]:
+            continue
+        if proof["session"]:
+            row.update(historySession=proof["session"],historyMovement=proof["movement"],
+                       historySet=proof["position"],historyOrder=proof["ordinal"])
+        if proof["no_reps"] and row["failed"]:
+            row.update(historyMissingReps=True,historyMissingWeight=bool(proof["no_weight"]))
 
 
 def _rows(db, uid, day):
@@ -185,6 +305,11 @@ def check_retry(db, uid, row, action, retry):
 def mark_intent(db, uid, row, action):
     # Bind confirmation to the exact post-write revision, not a later edit.
     target, = [r for r in _rows(db,uid,row["date"]) if r["local"] == row["id"]]
+    if action == "complete":
+        _retry_position(db,uid,row["date"],target["remote_id"],target["failed_id"],target["stamp"])
+    else:
+        db.execute("DELETE FROM diary_training_positions WHERE user_id=? AND day=? AND remote_id=?",
+                   (uid,row["date"],target["remote_id"]))
     db.execute("""UPDATE diary_retry_link SET approved=?
                   WHERE user_id=? AND day=? AND remote_id=? AND failed_id=?""",
                (target["stamp"] if action == "complete" else None, uid, row["date"],

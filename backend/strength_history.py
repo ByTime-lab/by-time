@@ -25,6 +25,8 @@ def _attempted(row):
 
 
 def _session(row):
+    if row.get("historySession"):
+        return ("verified",row["historySession"])
     return ("linked",row["flowStart"]) if row.get("flowStart") else row.get("setGroup")
 
 
@@ -34,7 +36,19 @@ def _sessions(rows):
     # exercise after another movement must not complete the morning's sets.
     groups = {}
     previous = None
-    for index, row in sorted(enumerate(rows), key=lambda x: (x[1]["date"], x[1].get("id", x[0]))):
+    # The desktop may receive both plans before either actual. Reorder only
+    # the verified positions within their existing per-day slots. Keep local
+    # rows in local order, and keep pending prescriptions out of history.
+    ordered = sorted(enumerate(rows), key=lambda x: (x[1]["date"], x[1].get("id", x[0])))
+    linked = iter(sorted((p for p in ordered if p[1].get("historyOrder")),
+                         key=lambda p: (p[1]["date"],p[1]["historyOrder"])))
+    for index, row in ordered:
+        if row.get("historyOrder"):
+            index, row = next(linked)
+        if row.get("historyMissingReps") and row.get("failed"):
+            # A failed rep logged without a count projects as an activity for
+            # legacy consumers. Its 1 rep / 0 kg defaults are not actuals.
+            row = {**row,"measure":"reps","reps":None,"weightUnknown":row.get("historyMissingWeight",True)}
         key = (row["date"], row["exerciseId"], _session(row))
         if key[-1] is None:
             if key != previous:
@@ -45,7 +59,8 @@ def _sessions(rows):
         groups.setdefault(group, []).append(row)
         previous = key
     for entries in reversed(groups.values()):
-        yield sorted(entries, key=lambda row: row.get("setIndex", row.get("flowPosition",0)))
+        yield sorted(entries, key=lambda row: (row.get("historyMovement",0),
+                     row.get("historySet",row.get("setIndex", row.get("flowPosition",0))), row.get("historyOrder",0)))
 
 
 def _dose(row):
@@ -68,7 +83,8 @@ def _block(rows):
     reps = row.get("reps") if measure == "reps" else None
     misses = sum(r.get("failedReps") or 0 for r in rows) or None
     attempts = sum(bool(r.get("failed") or r.get("failedReps")) for r in rows)
-    sources = [dict(id=r.get("id"), setIndex=r.get("setIndex",r.get("flowPosition")), plannedSets=r["sets"],
+    sources = [dict(id=r.get("id"), setIndex=r.get("historySet",r.get("setIndex",r.get("flowPosition"))),
+                    movementNumber=r.get("historyMovement"), plannedSets=r["sets"],
                     completedSets=performed(r), failedReps=r.get("failedReps")) for r in rows]
     return dict(exerciseId=row["exerciseId"], measure=measure, unit="kg" if measure == "reps" else None,
                 phase=row.get("phase", "work"), setRole=row.get("setRole"), perSide=bool(row.get("perSide")),
@@ -103,7 +119,7 @@ def summarize(entries):
     blocks = [_block(list(run)) for _, run in groupby(rows, _dose)]
     attempts = sum(b["failedAttempts"] for b in blocks)
     return dict(date=first["date"], exerciseId=first["exerciseId"], name=first.get("name"),
-                setGroup=first.get("setGroup"), measure=first.get("measure", "reps"),
+                setGroup=first.get("setGroup"), verifiedSession=_session(first) is not None, measure=first.get("measure", "reps"),
                 perSide=bool(first.get("perSide")), side=first.get("side"),
                 recordIds=[r["id"] for r in rows if "id" in r], blocks=blocks,
                 failedAttempts=attempts, failedReps=sum(b["failedReps"] or 0 for b in blocks) or None,
