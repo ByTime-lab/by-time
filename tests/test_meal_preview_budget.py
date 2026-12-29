@@ -660,6 +660,100 @@ class MealBalancePreview(unittest.TestCase):
         self.assertEqual(self.budget()["mealCount"], 2)
         self.assertFalse(self.budget()["completed"])
 
+    def local_photo(self):
+        data = self.photo()
+        preview = meal_photo_review.preview(self.store, self.db, 2, data)
+        return dict(data, requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db, 2),
+                    previewId=preview["previewId"], planToken=preview["plan"]["token"], syncPhotoMeal=False)
+
+    def test_local_photo_plan_undo_replays_once_and_preserves_a_private_breakdown(self):
+        from backend import mealmedia
+        with self.db:
+            mealmedia.set_consent(self.db,2,True)
+            image=mealmedia.save(self.db,2,TODAY,"image/jpeg",b"\xff\xd8\xffsynthetic plate\xff\xd9")
+        self.save(self.rice(140, "早餐"))
+        with self.db:
+            self.db.execute("INSERT INTO meal_days VALUES(2,?)", (TODAY,))
+        before = self.budget()
+        packet = self.local_photo()
+        saved = self.submit(packet, photo=True)
+        self.assertEqual(set(saved["undo"]), {"date", "key", "planMeal", "receipt"})
+        self.assertEqual(saved["undo"]["key"], "dinner")
+        self.assertEqual(saved["completedPlan"], "dinner")
+        self.assertEqual(self.db.execute("SELECT receipt FROM meal_plan_links WHERE meal_id=?",
+                         (saved["id"],)).fetchone()[0], "photo:"+saved["revision"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM meal_photo_parts").fetchone()[0], 1)
+        receipt = {k:packet[k] for k in ("requestId","journalVersion")}
+        for replay in (self.submit(packet, photo=True),meal_changes.check_receipt(self.db,2,receipt)):
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["undo"], saved["undo"])
+            self.assertEqual(replay["completedPlan"], "dinner")
+        with self.db:
+            visible, hidden = diary_records.collect(self.store,self.db,2,TODAY,TODAY,["meals"],False)
+        self.assertIn((TODAY,"menu","dinner"),hidden)
+        self.assertNotIn(("menu","dinner"),visible.get(TODAY,{}))
+        self.assertNotIn("临时合成菜", repr(visible))
+        self.assertNotIn(saved["undo"]["receipt"],repr(visible))
+        request = uuid4().hex
+        self.assertTrue(self.revert(saved,requestId=request)["removed"])
+        self.assertTrue(self.revert(saved,requestId=request)["replayed"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM meal_photo_parts").fetchone()[0], 0)
+        self.assertEqual(mealmedia.list_images(self.db,2),[dict(date=TODAY,id=image)])
+        self.assertEqual(self.budget(),before)
+        self.assertTrue(self.submit(packet,photo=True)["changed"])
+        self.assertNotIn("undo",meal_changes.check_receipt(self.db,2,receipt))
+        # SQLite may reuse an id after undo. An old receipt cannot touch its replacement.
+        new = self.submit(self.local_photo(),photo=True)
+        self.assertNotEqual(new["revision"],saved["revision"])
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(saved)
+        self.assertNotIn("undo",self.submit(packet,photo=True))
+        self.assertEqual(self.budget()["mealCount"], 2)
+
+    def test_local_photo_undo_stops_after_grant_revision_handoff_delete_or_restore(self):
+        packet = self.local_photo()
+        saved = self.submit(packet,photo=True)
+        self.assertIn("undo",saved)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(saved,uid=1)
+        with self.assertRaises(meal_changes.StaleMeal),self.db:
+            self.db.execute("INSERT INTO diary_grant_stamps VALUES(2,?)", (uuid4().hex,))
+            self.revert(saved)
+        with self.assertRaises(meal_changes.StaleMeal),self.db:
+            diary_records.collect(self.store,self.db,2,TODAY,TODAY,["meals"],True)
+            receipt = {k:packet[k] for k in ("requestId","journalVersion")}
+            self.assertNotIn("undo",meal_changes.check_receipt(self.db,2,receipt))
+            self.revert(saved)
+        with self.db:
+            removed=meal_changes.change(self.store,self.db,2,"DELETE",saved["id"],
+                                         dict(requestId=uuid4().hex,revision=saved["revision"]))
+        self.revert(removed)
+        self.assertEqual(self.budget()["mealCount"],1)
+        self.assertEqual(self.budget()["reserved"]["kcal"],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM meal_photo_parts").fetchone()[0], 1)
+        self.assertNotIn("undo",self.submit(packet,photo=True))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(saved)
+
+    def test_single_use_photo_approval_never_replays_as_local_undo(self):
+        from backend import diary_auto
+        from test_diary_photo_dispatch import Site, ORIGIN
+        grant = diary_auto.new_grant(ORIGIN,TODAY,["meals"])
+        peer = Site(grant)
+        peer.features["photoMealTask"]="explicit/1"
+        with self.db:
+            cfg = diary_auto.bind(self.db,grant,peer.policy)
+        diary_auto.Cycle(self.store,cfg,peer).run()
+        packet = dict(self.local_photo(),syncPhotoMeal=True)
+        saved = self.submit(packet,photo=True)
+        self.assertTrue(saved["photoQueued"])
+        self.assertNotIn("undo",saved)
+        self.assertNotIn("undo",self.submit(packet,photo=True))
+        self.assertFalse(self.db.execute("SELECT 1 FROM meal_plan_undo").fetchone())
+        self.assertFalse(peer.sent)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(dict(packet,syncPhotoMeal=False),photo=True)
+
     def test_extra_same_slot_photo_cannot_release_unrelated_plan(self):
         self.save(self.rice(200, "晚餐"))
         data = self.photo()

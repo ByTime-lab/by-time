@@ -423,5 +423,57 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url,shot}) => {
   assert.equal(posts.filter(path=>path==='/api/meals/photo-confirm').length,2);
   assert.ok(posts.includes('/api/meals/photo-estimate'));
   assert.ok(!posts.some(path=>path==='/api/food-vision'||path==='/api/meal-photos'));
+  // Explicitly opt in to the separate local album for a synthetic snack
+  // picture. Reverting this new serving must never remove the local file.
+  const snack=async()=>{
+    await click('[data-action=photo-review]');
+    await fill('.dish-form [name=name]','加餐');
+    await choose();
+    if(!(await state()).mealPhotoConsent){
+      await click('[data-photo-allow]');
+      await wait(async()=>(await state()).mealPhotoConsent===true,'没有打开本机相册保存');
+    }
+    await sendCrop('300');
+    assert.match(await js('document.querySelector(".dish-form button[type=submit]").textContent'),/按实吃完成加餐/);
+    await click('.dish-form button[type=submit]');
+    await wait(async()=>!await visible('dialog[open]'),'未完成加餐');
+    await see('[data-receipt=undo]');
+  };
+  await snack();
+  const local=await state();
+  assert.equal(local.meals.length,3);
+  assert.equal(local.mealPhotos.length,1);
+  assert.equal(local.energyDay.budget.reserved.kcal,0);
+  await click('[data-receipt=undo]');
+  await wait(()=>js('document.querySelector(".meal-receipt")?.textContent.includes("已恢复加餐计划")'),'未恢复加餐');
+  const undone=await state();
+  assert.deepEqual(undone.energyDay.budget,restored.energyDay.budget);
+  assert.deepEqual(undone.mealPhotos,local.mealPhotos);
+  assert.deepEqual(undone.meals,restored.meals);
+  await click('[data-receipt=close]');
+  // Drop just the reply. The retry verifies the original record and must
+  // not repeat an archive or authorize a handoff.
+  await js(`(()=>{
+    const native=window.fetch;
+    window.testAlbumPosts=0;
+    window.fetch=async(...args)=>{
+      const reply=await native(...args);
+      const path=new URL(args[0],location.href).pathname;
+      if(path==='/api/meal-photos'&&args[1]?.method==='POST')window.testAlbumPosts++;
+      if(path==='/api/meals/photo-confirm'&&reply.ok&&!window.droppedPhoto){
+        window.droppedPhoto=true;
+        throw Error('合成回执丢失');
+      }
+      return reply;
+    };
+  })()`);
+  await snack();
+  assert.ok(await js('window.droppedPhoto'));
+  assert.equal(await js('window.testAlbumPosts'),0);
+  assert.deepEqual((await state()).mealPhotos,local.mealPhotos);
+  assert.equal((await state()).meals.length,3);
+  await click('[data-receipt=undo]');
+  await wait(async()=>(await state()).meals.length===2,'重试后没有找到本次撤销回执');
+  assert.deepEqual((await state()).mealPhotos,local.mealPhotos);
   console.log('通过 临时个人档案的餐图确认、整餐净重、只读核算、保存与首页、同餐提示及过期结果。识别桥使用合成样例。');
 });

@@ -230,7 +230,7 @@ def bind_photo(db, uid, day, plan, meal_id):
         AND json_extract(p.data,'$.status')='planned'""", (uid,day,meal_id,key)).fetchone()
     if not db.in_transaction or not row or canonical_slot(row[0])!=SLOTS[key]:
         raise ValueError(_STALE)
-    _complete(db,uid,day,key,meal_id,"photo")
+    return _complete(db,uid,day,key,meal_id,"photo")
 
 
 def entries(db,uid,first,last):
@@ -643,7 +643,10 @@ def save_serving(store, db, uid, selected, key, meal, receipt, *, with_undo):
         complete = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?",(uid,selected)).fetchone()
         marks = reminders.meal_undo_markers(db,uid,selected,key)
     result=store.write(db,uid,"meals","POST",None,meal)
-    result["revision"]=_complete(db,uid,selected,key,result["id"],receipt)
+    if receipt=="photo":
+        result["revision"]=bind_photo(db,uid,selected,{"key":key},result["id"])
+    else:
+        result["revision"]=_complete(db,uid,selected,key,result["id"],receipt)
     if with_undo:
         meal_changes.serving_receipt(db,uid,result,was_complete=bool(complete),marks=marks)
     return result

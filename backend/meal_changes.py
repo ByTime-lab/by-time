@@ -375,8 +375,11 @@ def _replay(db, uid, receipt):
     result = dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
     if current:
         marker = "manual:" + receipt["request_hash"] + ":" + receipt["revision"]
-        plan = db.execute("""SELECT slot FROM meal_plan_links WHERE user_id=? AND meal_id=? AND receipt=?""",
-                          (uid, receipt["meal_id"], marker)).fetchone()
+        # Keep the existing private photo marker. Only an original local
+        # serving has a matching undo row; queued photos never acquire one.
+        plan = db.execute("""SELECT slot FROM meal_plan_links WHERE user_id=? AND meal_id=? AND
+            (receipt=? OR (receipt=? AND meal_id IN (SELECT meal_id FROM meal_plan_undo)))""",
+            (uid, receipt["meal_id"], marker, "photo:"+receipt["revision"])).fetchone()
         if plan:
             result["completedPlan"] = plan[0]
             serving_receipt(db, uid, result)
@@ -494,10 +497,10 @@ def change(store, db, uid, method, rec, data, *, photo=False):
         elif photo and data["syncPhotoMeal"]:
             from . import diary_photo_dispatch
             result = diary_photo_dispatch.enqueue(store, db, uid, body, body["date"], plan=plan)
+        elif plan:
+            result = meal_plans.save_serving(store,db,uid,body["date"],plan["key"],body,"photo",with_undo=True)
         else:
             result = store.write(db, uid, "meals", method, rec, body)
-            if plan:
-                meal_plans.bind_photo(db, uid, body["date"], plan, result["id"])
         if plan:
             result["completedPlan"] = plan["key"]
         if price_hint is not None:
