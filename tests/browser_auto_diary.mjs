@@ -159,6 +159,12 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await wait(()=>js("document.querySelector('#ad-policy [name=first]')?.value==='2025-10-01'"),'设置未生效');
   await js("Object.assign(info,{scopes:[...info.scopes,'schedule'],canConfirm:true});true");
   await simulate();await click('.ad-proof summary');await has('已开启 · 可确认');await has('时段与组次');
+  await has('仅开始时间');
+  await js("info.connectionCheck.minutes=true;true");await simulate();await has('含时长');
+  await js("Object.assign(info,{holds:['2026-01-12'],waitMinutes:['2026-01-12']});true");
+  await simulate();await has('暂不支持训练时长');await fits();
+  assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
+  await js("Object.assign(info,{holds:[],waitMinutes:[]});true");await simulate();await has('含时长');
   await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
   await fits();await shot("diary-connection-check-390");
   await view(1280,850);
@@ -200,6 +206,10 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await js("Object.assign(info,{code:'on',device:'00889900',first:'2025-10-01',browser:false,editableRange:true});true");
   await simulate();await has('保存同步设置');
   const explain=async(kind,row)=>js(`ByTimeDiaryDescription({kind:${JSON.stringify(kind)}},${JSON.stringify(row)})`);
+  const windowText=value=>js(`ByTimeDiaryDescription({kind:'slot',id:'training'},${JSON.stringify(value)})`);
+  assert.match(await windowText({clock:'19:30',minutes:35}),/19:30 · 35 分钟/);
+  assert.match(await windowText({clock:'19:30'}),/未单独设置时长/);
+  assert.match(await windowText({minutes:35}),/未设开始时间 · 35 分钟/);
   const meal=await explain("meal",{slot:"午餐",dishes:[{name:"牛肉面",portionGrams:300,ingredients:[{name:"牛肉",ratio:25}]}]});
   assert.match(meal,/牛肉 25%/);
   const label=await explain("meal",{slot:"加餐",dishes:[{name:"牛奶"}],nutrients:{kcal:105,protein:8,fat:0}});

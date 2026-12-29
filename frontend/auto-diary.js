@@ -188,7 +188,8 @@
       s.code==='queued'?'有改动待同步':s.code==='syncing'?'同步中':s.code==='on'?'等待重新核对':'连接暂停',verified);
     show('analysis',!analysis?'未启用':!verified?'已选择 · 待核对':s.canConfirm?'已开启 · 可确认':'已开启下载',analysis&&verified);
     show('schedule',!schedule?'未启用':!verified?'已选择 · 待核对':flags?.clock?
-      (flags.steps?'时段与组次':'时段已开启'):'需核对时段支持',verified&&schedule&&flags?.clock);
+      (flags.minutes?(flags.steps?'时段与组次 · 含时长':'开始时间与时长'):(flags.steps?'时段与组次 · 仅开始时间':'仅开始时间')):
+      '需核对时段支持',verified&&schedule&&flags?.clock);
     const hint=panel.querySelector('[data-proof-hint]');
     hint.textContent=reviewPending(s)||s.code==='queued'?'日记待核对':'跨端助手待验证';
     show('mode',!s.enabled?'自动同步未启用。桌面提醒可单独设置。':
@@ -334,9 +335,10 @@
     const title=s.code==='browserGrant'?(s.claimed?'请在网页确认':'等待浏览器连接'):s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.updating?'正在更新同步设置':s.code==='queued'?'本机有改动，等待同步':s.enabled&&!isVerified(s)?'已开启自动同步 · 等待核对':s.enabled?'已开启自动同步':'仅连接自己的电脑');
     prompt.textContent=title;
     prompt.dataset.warn=String(!!(s.status||reviewPending(s)||s.enabled&&!isVerified(s)));
-    const holds=Array.isArray(s.holds)?s.holds.filter(day=>!s.waitAttempts?.includes(day)):[];
+    const holds=Array.isArray(s.holds)?s.holds.filter(day=>!s.waitAttempts?.includes(day)&&!s.waitMinutes?.includes(day)):[];
     const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执'],
       ['waitAttempts','私有日记暂不支持侧别或未完成次数，以下日期的训练暂停同步，升级后自动重试'],
+      ['waitMinutes','私有日记暂不支持训练时长，以下日期的训练与提醒已暂停同步，升级后自动重试'],
       ['checkMeals','餐食可能重复或同步条件已变化。请核对照片估算，未确认项不会自动重发']]
       .flatMap(([k,t])=>{const dates=k==='holds'?holds:s[k];return dates?.length?[t+'　'+dates.join('、')]:[]});
     error.textContent=issues.join('\n');

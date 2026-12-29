@@ -431,7 +431,9 @@ class DesktopDiary:
                       not any(self.report.get(k) for k in ("invalid","conflicts","holds","legacy","checkMeals")))
         return dict(connected=live and code=="on",verified=verified,
                     steps=bool(self.grant and "training" in self.grant["scopes"] and self.flags.get("trainingSteps")),
-                    clock=bool(self.grant and "schedule" in self.grant["scopes"] and self.flags.get("trainingClock")))
+                    clock=bool(self.grant and "schedule" in self.grant["scopes"] and self.flags.get("trainingClock")),
+                    **({"minutes":True} if self.grant and "schedule" in self.grant["scopes"]
+                       and self.flags.get("trainingMinutes") else {}))
 
     def snapshot(self,detail=False):
         if not self.personal:
@@ -457,8 +459,9 @@ class DesktopDiary:
             code="on"
         conflicts=self.report.get("conflicts",[])
         changes={k:self.report.get(k,[]) for k in ("invalid","holds","legacy","checkMeals")}
-        if self.report.get("waitAttempts"):
-            changes["waitAttempts"]=self.report["waitAttempts"]
+        for key in ("waitAttempts","waitMinutes"):
+            if self.report.get(key):
+                changes[key]=self.report[key]
         if not detail:
             changes={k:len(v) for k,v in changes.items()}
         info=dict(enabled=enabled,code=code,status=ERRORS.get(code,""),checked=self.checked,
