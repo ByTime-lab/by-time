@@ -256,6 +256,7 @@ class DesktopDiary:
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
         self.last_visible=0
         self.checked_epoch=None
+        self.checked_since=None
         self.report={}
         self.error=""
         self.choices={}
@@ -415,11 +416,24 @@ class DesktopDiary:
             with self._meal_lock:
                 self._meal_requests.pop(request_id, None)
 
+    def browser_gap(self, tab):
+        """Keep the authorized tab, never its old receipt or in-flight work."""
+        if self.link is not tab or not self.personal or not self.grant:
+            return
+        self.epoch+=1
+        self.checked_epoch=None
+        self.busy=self.rerun=False
+        self.choices={}
+        self.report={}
+        if not self.error:
+            self.error="offline"
+        self.next=0
+
     def connection_check(self, code):
         """Evidence for this window only. Never test a remote connection on open."""
         link=self.link
         live=bool(link and link.ready and (not isinstance(link,BrowserTab) or
-                  monotonic()-link.last_seen<=50))
+                  not link.missed_heartbeat(monotonic())))
         try:
             age=(datetime.now(timezone.utc)-datetime.fromisoformat(self.checked)).total_seconds()
             recent=0<=age<=POLL*2
@@ -451,6 +465,8 @@ class DesktopDiary:
             code="off"
         elif self.browser_binding and (not self.link or tab and not tab.ready):
             code="browser"
+        elif tab and tab.missed_heartbeat(monotonic()):
+            code="offline"
         elif self.busy or self.link and not self.link.ready:
             code="syncing"
         elif self.policy or self.pending_changes or self.choices:
@@ -470,6 +486,8 @@ class DesktopDiary:
                   outgoing=self.report.get("outgoing",0),**changes)
         state=self.connection_check(code)
         info["verified"]=state["verified"]
+        if state["verified"] and self.checked_since:
+            info["checkedSince"]=self.checked_since
         if detail:
             info["connectionCheck"]=state
             fields=self.proposal or self.grant or {}
@@ -730,7 +748,7 @@ class DesktopDiary:
                     if now>=self.link.until:
                         self.fail("expired")
                     return
-                if self.link.ready and now-self.link.last_seen>50 and self.grant:
+                if self.link.missed_heartbeat(now) and self.grant:
                     self.fail("browser")
                     self.next=0
             if self.deadline and now>=self.deadline:
@@ -774,6 +792,9 @@ class DesktopDiary:
             self.fail("unavailable")
 
     def run(self):
+        # A remote edit may land between the opening index and the last
+        # receipt. The start of this read is the conservative freshness bound.
+        since=datetime.now(timezone.utc).isoformat(timespec="seconds")
         epoch=self.epoch
         link=self.link
         config=self.grant
@@ -828,6 +849,7 @@ class DesktopDiary:
             self.busy=False
             self.report=report
             self.checked_epoch=epoch
+            self.checked_since=since
             self.error=""
             self.attempt=0
             self.next=monotonic()+(SETTLE if self.rerun or report["again"] else POLL)

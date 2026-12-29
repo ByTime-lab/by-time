@@ -139,6 +139,7 @@ class Automatic(TestCase):
         with self.db:
             self.assertIsNone(reminders.claim(self.store,self.db,2,now,"test"))
         self.store.reminder_sync_status = lambda: dict(code="on", enabled=True, verified=True,
+                                                      checkedSince=now.astimezone().isoformat(),
                                                       checked=self.row()["checked"])
         with self.db:
             event=reminders.claim(self.store,self.db,2,now,"test")

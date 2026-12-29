@@ -4,7 +4,7 @@ Call mutations from a transaction (BEGIN IMMEDIATE in both HTTP and tray owners)
 The channel claims before presentation and reports its own result afterwards.
 An absent receipt is deliberately not retried: the user may already have been alerted.
 """
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 from uuid import uuid4
 from threading import Lock
@@ -306,7 +306,7 @@ def _event(db, uid, task, day, plan, row, now, quiet_days, controls, offset):
                 revision=revision, taskRevision=task['revision'])
 
 
-def _sync_gate(store, db, uid, first, last):
+def _sync_gate(store, db, uid, first, last, now, offset):
     """Read existing local evidence only. No transport, token, diary title or profile data.
 
     Never use yesterday's connection after a restart, or replay a backlog while
@@ -316,14 +316,14 @@ def _sync_gate(store, db, uid, first, last):
     grant = db.execute("SELECT first,scopes,checked FROM diary_auto WHERE user_id=? AND first<=?",
                        (uid, last)).fetchone()
     if not grant:
-        return lambda day, key: False
+        return lambda day, key, at: False
     start, raw, stamp = grant
     try:
         scopes = json.loads(raw)
         if not isinstance(scopes, list) or not all(isinstance(k, str) for k in scopes):
             raise ValueError
     except (TypeError, ValueError, RecursionError):
-        return lambda day, key: day >= start
+        return lambda day, key, at: day >= start
     pending = {r[0] for r in db.execute("""
         SELECT day FROM diary_dirty WHERE user_id=? AND day BETWEEN ? AND ?
         UNION SELECT day FROM diary_outbox WHERE user_id=? AND day BETWEEN ? AND ?
@@ -331,9 +331,10 @@ def _sync_gate(store, db, uid, first, last):
         (uid, first, last) * 3)}
     changing = diary_guard.changing(db, uid)
     online = None
+    since = None
 
-    def suspended(day, key):
-        nonlocal online
+    def suspended(day, key, at):
+        nonlocal online, since
         scope = 'training' if key == 'training' else 'meals' if key in daily_tasks.MEALS else 'recovery'
         if day < start or (scope not in scopes and 'schedule' not in scopes):
             return False
@@ -346,9 +347,21 @@ def _sync_gate(store, db, uid, first, last):
                 current = store.reminder_sync_status()
                 online = (current.get('verified') is True and current.get('enabled') is True
                           and current.get('code') == 'on' and current.get('checked') == stamp)
+                if online:
+                    observed = datetime.fromisoformat(current['checkedSince'])
+                    if observed.utcoffset() is None:
+                        raise ValueError
+                    since = observed.astimezone(timezone.utc).replace(tzinfo=None) + offset
+                    online = since <= now
             except Exception:
                 online = False
-        return not online
+        if not online:
+            return True
+        # Reuse the next regular read after this occurrence becomes due.
+        # Neither a heartbeat nor a check begun before a snooze/new day can
+        # say whether another device already recorded this task.
+        due = datetime.fromisoformat(at)
+        return due <= now and (since < due or since.date()!=now.date())
     return suspended
 
 
@@ -359,7 +372,7 @@ def events(store, db, uid, now=None):
     if not any(plan[k] for k, _, _ in TYPES.values()):
         return []
     first, last = ((now.date()+timedelta(days=i)).isoformat() for i in (-1, 1))
-    suspended = _sync_gate(store, db, uid, first, last)
+    suspended = _sync_gate(store, db, uid, first, last, now, offset)
     quiet_days = {r[0] for r in db.execute(
         'SELECT date FROM reminder_quiet_days WHERE user_id=? AND date BETWEEN ? AND ?',
         (uid, first, last))}
@@ -395,7 +408,7 @@ def events(store, db, uid, now=None):
                 continue
             event = _event(db, uid, task, day, plan, history.get((day, key)), now, quiet_days, controls, offset)
             if event:
-                if suspended(day, key):
+                if suspended(day, key, event['retryAt'] or event['at']):
                     event.update(syncPending=True, retryAt=None)
                 result.append(event)
     return sorted(result, key=lambda row: row['at'])

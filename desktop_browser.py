@@ -20,6 +20,7 @@ from server import Problem, forwarded_request
 ROUTE = "/api/desktop/diary-browser"
 LINK_LIFETIME = 600
 WAIT = 14
+HEARTBEAT_LIMIT = 50
 
 
 class BrowserRelay:
@@ -167,9 +168,22 @@ class BrowserTab:
             future.set_exception(error)
         return {"code":"idle"}
 
+    def missed_heartbeat(self, now):
+        return self.ready and self.last_seen != 0 and now-self.last_seen > HEARTBEAT_LIMIT
+
+    def _heartbeat(self, now):
+        # A tab can wake before the desktop's timer. Test the old timestamp
+        # before touching it, including when a suspended long poll returns.
+        if self.missed_heartbeat(now) and self.owner.grant:
+            self.owner.browser_gap(self)
+            if self.pending:
+                self._withdraw(auto.LinkError("offline"))
+            self.last_reply = None
+        self.last_seen = now
+
     def take(self):
         self.polling = False
-        self.last_seen = monotonic()
+        self._heartbeat(monotonic())
         if self.packet:
             # A manual disconnect may have happened while a request was queued.
             request = self.packet["request"]
@@ -215,7 +229,7 @@ class BrowserTab:
             self.awaiting = True
         if not self.binding or not compare_digest(sync.digest(key), self.binding[0]):
             return {"code":"denied"}
-        self.last_seen = now
+        self._heartbeat(now)
         if self.pairing and now >= self.until:
             self.owner.fail("expired")
             return {"code":"expired"}

@@ -35,7 +35,8 @@ class ReminderSyncGuard(unittest.TestCase):
         schedule.save(self.db, 2, dict(training="18:00", notifyTraining=True))
         self.work = self.store.write(self.db, 2, "workouts", "POST", None, dict(
             exerciseId=4, date=DAY, sets=3, reps=6, weight=60, completedSets=0))["id"]
-        self.status = dict(enabled=True, code="on", verified=True, checked=CHECKED)
+        self.status = dict(enabled=True, code="on", verified=True, checked=CHECKED,
+                           checkedSince=at("17:45").astimezone().isoformat())
         self.store.reminder_sync_status = lambda: self.status
         self.addCleanup(delattr, self.store, "reminder_sync_status")
 
@@ -110,6 +111,7 @@ class ReminderSyncGuard(unittest.TestCase):
         daily_tasks.update(self.db, 2, DAY, dict(task="training", clock="19:30"))
         self.assertIsNone(self.claim("19:15"))
         self.assertEqual(self.db.execute("DELETE FROM diary_dirty WHERE user_id=2 AND day=?", (DAY,)).rowcount, 1)
+        self.status["checkedSince"] = at("19:15").astimezone().isoformat()
         self.assertEqual(self.claim("19:15:01")["task"], "training")
 
     def test_unmute_allows_new_plan_at_the_same_time_but_not_old_after_quiet_settings_change(self):
@@ -177,6 +179,9 @@ class ReminderSyncGuard(unittest.TestCase):
     def test_disconnected_or_uncertain_snapshot_never_claims_a_synced_task(self):
         self.bind()
         for patch in ({"code":"offline"}, {"code":"syncing"}, {"verified":False}, {"verified":1},
+                      {"checkedSince":None}, {"checkedSince":"invalid"}, {"checkedSince":at("17:45").isoformat()},
+                      {"checkedSince":at("17:45:01").astimezone().isoformat()},
+                      {"checkedSince":at("17:44:59").astimezone().isoformat()},
                       {"enabled":False}, {"checked":None}, {"checked":"other"}):
             with self.subTest(flag=tuple(patch)):
                 self.store.reminder_sync_status = lambda: {**self.status, **patch}
@@ -188,9 +193,28 @@ class ReminderSyncGuard(unittest.TestCase):
         self.assertEqual(self.claim()["task"], "training")
 
     def test_unrelated_scopes_do_not_disable_local_workouts(self):
-        self.bind('["reviews"]')
+        self.bind('["reviews","meals","recovery"]')
         self.store.reminder_sync_status = lambda: self.fail("应仅查询相关联的同步授权")
         self.assertEqual(self.claim()["task"], "training")
+
+    def test_training_scope_does_not_delay_local_lunch_due_at_the_same_time(self):
+        schedule.save(self.db, 2, dict(notifyMeal=True, lunch="17:45"))
+        self.bind('["training"]')
+        self.status.update(checkedSince=at("17:44:10").astimezone().isoformat())
+        self.assertEqual(self.claim()["task"], "lunch")
+        self.assertIsNone(self.claim())
+        self.status.update(checkedSince=at("17:46:10").astimezone().isoformat())
+        self.assertEqual(self.claim("17:46:10")["task"], "training")
+        self.assertIsNone(self.claim("17:46:11"))
+
+    def test_check_must_be_on_the_local_alert_day_even_for_an_earlier_due_time(self):
+        schedule.save(self.db, 2, dict(quietFrom="00:00", quietTo="00:00"))
+        daily_tasks.update(self.db, 2, DAY, dict(task="training", clock="00:12"))
+        self.bind()
+        self.status["checkedSince"] = datetime.fromisoformat("2025-03-11T23:59:59").astimezone().isoformat()
+        self.assertIsNone(self.claim("00:01"))
+        self.status["checkedSince"] = at("00:01:30").astimezone().isoformat()
+        self.assertEqual(self.claim("00:01:30")["task"], "training")
 
     def test_recent_completion_after_offline_prevents_stale_prompt(self):
         self.bind()
