@@ -423,3 +423,148 @@ class RevisedPhoto(TestCase):
             self.assertFalse(self.sync()["invalid"])
         self.assertEqual(self.row()["totals"],self.flow.meal["totals"])
         self.assertEqual(self.row()["id"],old["id"])
+
+    def test_response_loss_followed_by_withdrawal_does_not_replay_an_old_approval(self):
+        old=self.add(menu=True)
+        self.revise(210)
+        def lost(q):
+            result=self.transport(q)
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return result
+        with self.assertRaisesRegex(auto.LinkError,"offline"):
+            self.sync(lost)
+        self.server.records()["version"]+=1
+        def revoked(q):
+            result=self.transport(q)
+            if q["action"]=="download":
+                result["result"]["days"][0].pop("releasedMeals")
+            return result
+        for _ in range(3):
+            self.assertEqual(self.sync(revoked)["incoming"],0)
+            self.assertEqual(self.row()["revision"],old["revision"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_outbox").fetchone())
+        self.assertEqual(self.db.execute("SELECT receipt FROM meal_plan_links WHERE meal_id=?",
+                         (old["id"],)).fetchone()[0],"photo:"+old["revision"])
+
+    def test_disabling_sync_while_the_receipt_is_in_flight_cancels_the_read(self):
+        old=self.add()
+        self.revise(210)
+        def revoke(q):
+            result=self.transport(q)
+            if q["action"]=="upload":
+                with self.db:
+                    auto.disable(self.db)
+            return result
+        with self.assertRaises(auto.LinkError):
+            self.sync(revoke)
+        self.assertEqual(self.row()["revision"],old["revision"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_meal_receipts").fetchone())
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_outbox").fetchone())
+
+    def test_proof_scope_and_recipe_are_not_disclosed_in_uploads_or_regular_downloads(self):
+        from backend import diary_guard
+        old=self.add(menu=True)
+        self.revise(135)
+        self.assertEqual(self.sync()["incoming"],1)
+        proof=self.db.execute("SELECT proof FROM diary_meal_receipts WHERE meal_id=?",(old["id"],)).fetchone()[0]
+        grant=diary_guard.stamp(self.db,2)
+        self.assertRegex(proof,r"^[a-f0-9]{64}$")
+        self.assertIsNotNone(grant)
+        self.assertEqual({q["action"] for q in self.server.calls},{"index","download","upload"})
+        for q in self.server.calls:
+            body=json.dumps(q,ensure_ascii=False)
+            for value in (proof,grant,"releasedMeals","grant","serving","menuDigest","meal7","米饭",
+                          "foodId","kcal","photo:","recordIds","receipt","reviewId","confirmed"):
+                self.assertNotIn(value,body)
+            self.assertEqual("revisedPhotoMeal" in q, q["action"]=="download")
+
+    def test_a_renewed_consent_for_the_same_grams_also_consumes_its_version(self):
+        old=self.add()
+        self.revise(100)
+        self.assertEqual(self.sync()["incoming"],0)
+        self.assertEqual(self.row()["revision"],old["revision"])
+        self.revise(180)
+        self.server.records()["version"]-=1
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(2,?)",(TODAY,))
+        self.assertEqual(self.sync()["checkMeals"],[TODAY])
+        self.assertEqual(self.row()["revision"],old["revision"])
+
+    def restart(self):
+        from contextlib import closing
+        from backend.store import Store
+        self.db.close()
+        self.flow.store=self.store=Store(self.store.path)
+        self.flow.db=self.db=self.enterContext(closing(self.store.connect()))
+        self.flow.config=auto.grant(self.db)
+
+    def test_same_device_restart_restores_only_the_local_receipt(self):
+        old=self.add(menu=True)
+        self.restart()
+        self.revise(185)
+        self.assertEqual(self.sync()["incoming"],1)
+        updated=self.row()
+        self.assertEqual((updated["id"],updated["totals"]),(old["id"],self.flow.meal["totals"]))
+        self.restart()
+        self.assertEqual(self.sync()["incoming"],0)
+        self.assertEqual(self.row()["revision"],updated["revision"])
+
+    def test_opening_a_database_from_before_receipts_never_fabricates_consent(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        from backend.store import Store
+        # Simulate the former schema in a second empty database under the
+        # temporary fixture. No real diary is opened or altered.
+        before,marker,after=auto.SCHEMA.partition("CREATE TABLE IF NOT EXISTS diary_meal_receipts")
+        self.assertTrue(marker)
+        with patch.object(auto,"SCHEMA",before+after.partition(";")[2]):
+            self.flow.store=self.store=Store(self.store.path.with_name("earlier.sqlite3"))
+        self.flow.db=self.db=self.enterContext(closing(self.store.connect()))
+        with self.db:
+            self.flow.config=auto.bind(self.db,self.flow.config,self.server.policy)
+        self.assertFalse(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='diary_meal_receipts'").fetchone())
+        del self.server.features["revisedPhotoMeal"]
+        old=self.add(menu=True)
+        self.restart()
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_meal_receipts").fetchone())
+        self.server.features["revisedPhotoMeal"]="reviewed/1"
+        self.revise(185)
+        self.assertEqual(self.sync()["checkMeals"],[TODAY])
+        self.assertEqual(self.row()["revision"],old["revision"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_meal_receipts").fetchone())
+
+    def test_explicit_releases_for_separate_slots_do_not_share_receipts(self):
+        lunch=deepcopy(self.item)
+        lunch.update(id="meal8",reviewId="lunch")
+        lunch["value"]["slot"]="午餐"
+        review=dict(deepcopy(self.flow.meal),id="lunch",slot="午餐",recordIds=["meal8"])
+        cloud=self.server.records()
+        cloud["hidden"].append(dict(kind="meal",id=lunch["id"]))
+        cloud["reviews"].append(review)
+        def both(q):
+            result=self.transport(q)
+            if q["action"]=="download":
+                result["result"]["days"][0]["releasedMeals"].append(deepcopy(lunch))
+            return result
+        def meals():
+            return {m["name"]:m for m in self.store.records(self.db,2,"meals")}
+        self.assertEqual(self.sync(both)["incoming"],2)
+        first=meals()
+        self.assertEqual(set(first),{"加餐","午餐"})
+        self.revise(145)
+        self.assertEqual(self.sync(both)["incoming"],1)
+        after=meals()
+        self.assertEqual(after["午餐"]["revision"],first["午餐"]["revision"])
+        self.assertEqual(after["加餐"]["totals"],self.flow.meal["totals"])
+        lunch.update(revision="confirmed")
+        lunch["value"]["dishes"][0]["items"][0]["grams"]=200
+        review["items"][0]["grams"]=200
+        review["totals"]=meal_totals(review["items"],FOOD_MAP)
+        cloud["version"]+=1
+        self.assertEqual(self.sync(both)["incoming"],1)
+        final=meals()
+        self.assertEqual(final["午餐"]["totals"],review["totals"])
+        self.assertEqual(final["加餐"]["revision"],after["加餐"]["revision"])
+        self.assertEqual({k:v["id"] for k,v in first.items()},{k:v["id"] for k,v in final.items()})
+        self.assertEqual(self.db.execute("SELECT count(DISTINCT proof) FROM diary_meal_receipts").fetchone()[0],2)

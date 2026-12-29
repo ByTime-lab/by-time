@@ -251,6 +251,10 @@ def _replace(store,db,day,row,key,old):
         return 0,True
     value=row["value"]
     if old["server_hash"]==sync.digest(value):
+        # Even an unchanged serving consumes this explicit grant. Otherwise
+        # a second, different correction at that version could change the meal.
+        if row["version"]>proof["version"]:
+            _remember(db,day,row,rid,meal["revision"])
         return 0,False
     if row["version"]==proof["version"]:
         return 0,True
