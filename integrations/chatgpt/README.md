@@ -1,5 +1,33 @@
 # 步时日记技能与餐食工具
 
+## 一句话里同时有事实、问题和改动
+
+宿主负责理解原话。传给 [createAgent](diary-agent.mjs) 的是核对过的结构化意图，`intent` 和 `mode` 都是适配器字段。不要把整段输入、聊天记录或媒体当作工具参数。`getAccess` 与 `invoke` 复用下文的授权对象。每次换账号或连接都要丢弃内存中的草案和回执，用新授权重读。
+
+```js
+import {createAgent} from './diary-agent.mjs';
+const agent = createAgent({getAccess, invoke});
+// 只试排。地点与通勤未知时，不把口述时段说成已同步的日历。
+const draft = await agent.prepare({
+  intent: 'adjust', mode: 'preview', clock: '19:30', minutes: 35,
+  sleep: 5.5, keep: '卧推', meeting: {}
+});
+// 若收到 clarify，展示 question。用户回答会议结束时间后再试排。
+```
+
+| 含义 | 调用顺序 | 用户看到的结果 |
+| --- | --- | --- |
+| 试算米饭吃 150 克 | `execute({intent:'portion', mode:'simulate', slot:'午餐', foodId:1, grams:150, basis:'熟重'})` | 原账在 `chart`，试算在 `forecast`，不生成可写草稿 |
+| 改原餐并问余量 | 核实原餐与食材后用 `mode:'apply'` 和本次明确授权，或 `prepare` 后 `confirm` | 点名原餐和原食材。只按新版本 `chart.actual / remaining / reserved / available` 回复，区分无记录、缺项和超出 |
+| 昨天那餐才要改 | `prepare({intent:'retarget', mode:'preview', date:yesterday}, lastCorrection)` → 核对两日 → `confirm` | 只在原更正回执仍有效且工具可联合写入时允许。丢回执用 `retry` 核对两天。照片餐另核对单次同步授权 |
+| 再吃一份 | `execute({intent:'repeat', mode:'apply'}, approval, firstReceipt)` | 本次额外事件使用独立编号。普通超时只重试原事件 |
+| 采纳第二套安排 | 会议补成 `{end:'19:15'}` 后重新 `prepare`，展示 `options`，再按用户选中的 `choice` 调用 `confirm` | 本例选择 `balance`。仅在明确要求时附 `recordSleep:true`、`lockDinner:true`。固定晚餐后有冲突，先读各项结果和新草案 |
+| 失败一次，余下 12 分钟 | `resume({taskId})` → 对照下一动作与组号，用 `set` 记 `successes:4, failedReps:1` → `prepare({intent:'trim', mode:'preview', taskId, minutes:12})` | 先确认本组回执，再独立核对余组。`remainingMinutes` 只做预算，采用余组需要再次确认 |
+
+`approval` 表示用户针对眼前动作给出的 `{confirm:true}`。预览只在 `writable===true` 时展示确认。保留本次适配器返回的原对象给 `confirm`、`retry` 或 `undo`，不要自行拼装回执。`pending` 可能已在服务端生效。`conflict` 要刷新差异。`saved` 和 `recovered` 还需核对各项状态，例如 `continuation:'unverified'` 时只能报告已核实的本组，不能猜下一组。跨会话可从日记读回执行进度，未提交的草案不会随对话长期保存。
+
+见[工具字段与降级规则](bytime-diary/references/contracts.md#按能力选择操作)、[已连接工具的实吃流程](bytime-diary/references/meal-review.md)及[可重跑的本机演示](../../docs/AGENT_V3.md)。用本机构建运行 `tests/agent_worker_contract.mjs` 的 `--v3`、`--adjust` 和 `--pair` 分别核对复合操作、整日接续与两日更正，命令见[测试记录](../../docs/TEST_REPORT.md)。
+
 ## 个人日记技能
 
 将 [bytime-diary](bytime-diary/SKILL.md) 整个目录作为技能包交给支持技能的宿主，保留 `references` 子目录。若宿主只支持工具，用同名的已连接工具与技能内的说明装配。宿主负责账号、登录和工具授权。检出代码不会把技能安装到全局环境，也不会改动线上插件。先在无个人记录的隔离档案核对 [最小契约](bytime-diary/references/contracts.md)。

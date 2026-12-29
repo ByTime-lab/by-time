@@ -2,6 +2,21 @@
 
 以下均为虚构示例。编号、版本和日期从实际读取结果取得。返回值只列本步所需字段。工具名表示已授权宿主中同名工具，不能将示例作为新用户的初始数据。
 
+## 按能力选择操作
+
+以下为可选能力。先查当前账号的 `bytime_connect`、可读写范围和实际参数定义。版本号与工具总数只能核对连接。没有相应声明或参数时不要发送新字段。任何写入都要有明确意图，跨日、换账号、权限缩小和原记录变化后须重新核对。
+
+| 操作 | 核对条件 | 缺少能力时 |
+| --- | --- | --- |
+| 实吃完成原计划 | `bytime_log_day` 的 `taskId`、`occurrence` 与 `bytime_resolve_analysis` 的 `taskId` 分别检查。后者还需 `desktopSync.reviewMealTask=explicit/1` | 走[餐图的唯一写入路径](meal-review.md)。仅餐食关联时，明说分析未关联。无法保留原计划则先不入账 |
+| 同一次操作更正两天 | `desktopSync.mealRetarget=atomic/1` 且 `bytime_update_meals` 允许空 `updates` 和完整 `retarget` | 只预览两天。不要先还原第一天。新版桌面成对读取还需两日授权和同步清单 `mealPairs=paired/1` |
+| 缩短或改期 | `desktopSync.dayAdjustment=explicit/1` 且 `bytime_next_plan`、`bytime_schedule` 均声明 `adjustDay` | 只给可核对的建议，用户在桌面「今日计划」采用。不会自动写入睡眠或新训练 |
+| 只改未做组 | 在上一项基础上还需 `desktopSync.trimRemaining=explicit/1`，试排用 `trimRemaining`，采纳用 `adjustDay` 的 `trim` 分支 | 保留已记组，给出剩余时间与可行组数。不要删除再重建整场训练 |
+| 失败、侧别、再次尝试 | 核对 `desktopSync.attemptDetails`、`failedSetRetry` 与当前工具的详细参数 | 不要把未完成计为完成或用零负重代替未知。明确提示在原训练中核对 |
+| 找到达标的原组 | `bytime_history` 的 `exercise` 和 `match`。`kind` 可为 `last`、`closest` 或 `complete`，剂量条件需同时给 `kg`、`sets`、`reps` | 只在读回的完整场次中，按日期、变式、侧别和组别核对。在回复中说明查过的范围和是否完整 |
+
+多次操作间的持久依据是日记中的任务、日期、原始记录和执行版本。恢复时重读。草案和旧的用户确认不能跨账户、跨日或跨会话套用。系统受理提醒和设备实际收到提醒要分别证明。
+
 ## 一份米饭
 
 用户说“帮我记午餐米饭 160 克”。`bytime_connect({})` 返回 `diaryConnected=true` 和当天日期。`bytime_history({"end":"2025-04-23","days":1,"details":true})` 无同餐，`bytime_estimate_meal` 已核对熟米饭。一次调用 `bytime_log_day`。
