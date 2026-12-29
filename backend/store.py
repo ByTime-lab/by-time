@@ -17,7 +17,7 @@ from . import journal, metric_changes, diary_guard, bench_feedback
 from . import mealmedia, meal_changes, nutrition_totals, diary_photo_dispatch
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
-from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews
+from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews, focus_clock
 
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
@@ -463,7 +463,7 @@ class Store:
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
                               +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA+diary_photo_dispatch.SCHEMA
-                              +week_agent.SCHEMA+day_agent.SCHEMA)
+                              +week_agent.SCHEMA+day_agent.SCHEMA+focus_clock.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
             shortcuts.initialize(con)
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:

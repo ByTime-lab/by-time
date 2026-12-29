@@ -70,6 +70,8 @@ def _alert(ctx,key,before,after):
 
 def preview(ctx,limits,now):
     task=ctx["training"]
+    if limits.get("remaining") and "restDue" in task:
+        limits=dict(limits,restRemaining=max(limits.get("restRemaining",0),task["restDue"]))
     dinner=ctx["dinner"]
     answer=dict(context=ctx,constraints=limits,options=[])
     def stop(message,**extra):
@@ -90,7 +92,9 @@ def preview(ctx,limits,now):
     start=minutes(limits.get("clock",schedule.clock(current) if remaining else task["clock"]))
     if start<current or remaining and start!=current:
         return stop("训练时间已变化，请用当前时间重排。")
-    if remaining and minutes(task["clock"])>current:
+    if remaining and task.get("elapsed") is not None:
+        elapsed=task["elapsed"]
+    elif remaining and minutes(task["clock"])>current:
         # Starting early is allowed. The original reminder is already inactive.
         elapsed=0
     else:
@@ -138,6 +142,8 @@ def preview(ctx,limits,now):
     if end<=start:
         return stop("这个时间已超过今天的训练窗口。")
     available=end-start
+    if remaining and elapsed+available>360:
+        return stop("这次训练已持续较久，请先核对实际开练时间，或结束后另记训练。")
     if available<length:
         assumptions.append(f"考虑后续安排，本次最多 {available} 分钟。")
     if travel:

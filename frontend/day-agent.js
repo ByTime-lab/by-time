@@ -35,7 +35,7 @@
     return `<form class="da-edit">
       <div class="da-before"><span>${esc(t.main?.name||'今日计划')} · ${t.clock} 开练</span><span>${t.minutes} 分钟</span></div>
       <div class="da-fields">${active?'':field('clock','改到','time',values.clock||t.clock,'required')}
-        ${field('minutes',active?'还剩（分钟）':'可练（分钟）','number',values.minutes??(shorten?Math.min(30,t.minutes):t.minutes),'required min="1" max="360" inputmode="numeric"')}
+        ${field('minutes',active?'还剩（分钟）':'可练（分钟）','number',values.minutes??(shorten?Math.min(30,Math.max(1,t.minutes-(t.elapsed??0))):t.minutes),'required min="1" max="360" inputmode="numeric"')}
         <label>保留<select name="keep">${choices}</select></label>
         ${field('sleep','昨晚睡眠（小时）','number',values.sleep??'','min="0" max="24" step="0.01" placeholder="选填" inputmode="decimal"')}
         ${active?'':field('commute','单程（分钟）','number',values.commute??'','min="0" max="240" placeholder="选填" inputmode="numeric"')}

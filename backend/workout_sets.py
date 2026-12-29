@@ -569,7 +569,9 @@ def _attempt_fields(row, action, changes):
     measure=row.get("measure","reps")
     if (("reps" in changes and measure!="reps") or
             ("durationSeconds" in changes and measure!="seconds") or
-            any(type(v) not in (int,float) for v in changes.values())):
+            any(type(v) not in (int,float) and not (
+                action=='correct' and k in ('effort','reserve') and v is None
+            ) for k,v in changes.items())):
         raise ValueError("请核对训练计量方式和数值。")
     if action=="fail" and (measure!="reps" or "reps" in changes or "durationSeconds" in changes):
         raise ValueError("仅按次训练可以记录未完成的尝试。")
@@ -606,7 +608,7 @@ def step(store, db, uid, data):
     actual={'weight','reps','durationSeconds','effort','reserve','failedReps'}
     fields = {'complete':actual, 'correct':actual|{'setNumber'}, 'fail':actual, 'undo': set(), 'replace': {'exerciseId'}}
     if (not isinstance(action, str) or action not in fields or type(ident) is not int or not 0<ident<2**63 or
-            set(data) - {'action','id','requestId','date','revision'} - fields[action] or
+            set(data) - {'action','id','requestId','date','revision','focusVersion'} - fields[action] or
             not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', key)):
         raise ValueError('请重新读取本组训练。')
     selected = day(data.get('date'))
@@ -628,6 +630,13 @@ def step(store, db, uid, data):
     workouts = store.records(db, uid, 'workouts')
     if data.get('revision') != revision(db, uid, workouts):
         raise StaleWorkout('训练已变更，请重新读取后继续。')
+    from . import focus_clock
+    clock=focus_clock.read(db,uid,selected)
+    if 'focusVersion' in data:
+        if data['focusVersion']!=(clock or {}).get('version'):
+            raise StaleWorkout('另一端调整了休息或组次，请先核对。')
+        if action in ('complete','fail') and focus_clock.resting(clock):
+            raise ValueError('休息还未结束，请先确认是否跳过休息。')
     row = next((w for w in workouts if w['id'] == ident and w['date'] == selected), None)
     if not row or (row.get('failed') and action!='undo') or (
             action in ('undo','correct') and not (row['completedSets'] or row.get('failed'))) or (
@@ -700,7 +709,8 @@ def step(store, db, uid, data):
     if action != 'replace':
         from . import daily_tasks
         if not daily_tasks.training_time_held(db,uid,selected):
-            db.execute("UPDATE daily_tasks SET status=NULL WHERE user_id=? AND date=? AND task='training'", (uid,selected))
+            status="active" if clock and action=="undo" else None
+            db.execute("UPDATE daily_tasks SET status=? WHERE user_id=? AND date=? AND task='training'", (status,uid,selected))
     if removed:
         affected=[]
         db.execute("INSERT INTO workout_step_voided VALUES(?,?,?,?)",
@@ -709,4 +719,5 @@ def step(store, db, uid, data):
         affected = list(dict.fromkeys([ident, *affected]))
         proof(db, uid, 'step', key, affected, save=True)
     db.execute('INSERT INTO workout_set_writes VALUES(?,?,?,?)', (uid,key,signature,json.dumps(affected)))
+    focus_clock.after_step(db,uid,selected,clock,action,row,ident)
     return dict(ok=True, id=ident, alreadySaved=False)

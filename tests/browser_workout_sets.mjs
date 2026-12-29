@@ -87,6 +87,10 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot})
   await wait(()=>visible('[data-nt-start]'),'未能继续当天训练');
   await click('[data-nt-start]');
   await wait(()=>visible(complete),'未恢复专注训练');
+  await wait(()=>visible('[data-focus-do=skip]'),'重开后丢了正在进行的组间休息');
+  assert.equal(await js("document.querySelector('[data-focus-complete]').disabled"),true);
+  await click('[data-focus-do=skip]');
+  await wait(async()=>!await visible('[data-focus-do=skip]'),'跳过后没有恢复');
   assert.match(await js(`document.querySelector('.focus-exercise strong').textContent`),/2 \/ 3/);
   await click('dialog [data-delta="2.5"]');
   await shot('focus-adjust');

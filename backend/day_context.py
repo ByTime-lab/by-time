@@ -3,7 +3,7 @@ from datetime import timedelta
 from itertools import islice
 from statistics import mean
 
-from . import (daily_tasks, day_fit, diary_guard, meal_budget, meal_changes, metric_changes,
+from . import (daily_tasks, day_fit, diary_guard, focus_clock, meal_budget, meal_changes, metric_changes,
                next_training, planning, reminders, schedule, strength_history, training_planner,
                week_agent, workout_sets)
 from .diary_sync import digest
@@ -58,6 +58,7 @@ def snapshot(store,db,uid,now,keep=None):
     agenda=daily_tasks.timeline(db,uid,dict(workouts=rows,meals=meals,metrics=metrics,today=today),now,config)
     tasks={r["key"]:r for r in agenda["items"]}
     task=tasks["training"]
+    progress=focus_clock.planning(db,uid,today) if task["status"]=="active" else None
     dinner=tasks["dinner"]
     busy=[dict(start=max(a,0),end=min(b,1440),source="本机忙闲")
           for a,b in schedule._ranges(db,uid,today) if b>0 and a<1440]
@@ -94,6 +95,7 @@ def snapshot(store,db,uid,now,keep=None):
         tasks=[dict(key=t["key"],label=t["label"],clock=t["time"],status=t["status"],
                     actual=t["actual"],revision=t["revision"]) for t in agenda["items"]],
         training=dict(clock=at,minutes=duration,revision=task["revision"],status=task["status"],
+                      elapsed=progress["elapsed"] if progress else None,
                       done=agenda["completed"],total=agenda["total"],next=agenda["exercise"],
                       locked=week_agent.locked(db,uid,today), held=bool(task.get("timeHeld")),
                       main=project(lift) if lift else None,rows=[project(r) for r in rows]),
@@ -103,7 +105,8 @@ def snapshot(store,db,uid,now,keep=None):
         bed=tasks["bed"]["time"],end=config["end"],syncPending=bool(next_training._sync_pending(db,uid,today)),
         muted=reminders.muted(db,uid,today),alerts={k:config[reminders.TYPES[k][0]] for k in ("training","dinner")})
     # Changes in a referenced fact invalidate consent even when its visible value was edited back.
-    dependencies=[uid,scope,diary_guard.profile_revision(db,uid,planning=True),schedule.preference_revision(db,uid),
+    dependencies=[uid,scope,progress["version"] if progress else None,
+                  diary_guard.profile_revision(db,uid,planning=True),schedule.preference_revision(db,uid),
                   meal_changes.day_revision(db,uid,today),week_agent._scope(db,uid,[today]),
                   workout_sets._versions(db,uid,[w["id"] for w in past]),
                   [tuple(r) for r in db.execute("""SELECT b.id,v.revision FROM busy_spans b JOIN busy_revisions v
@@ -111,6 +114,10 @@ def snapshot(store,db,uid,now,keep=None):
                   ORDER BY b.id""",(uid,today,today))],
                   {k:v for k,v in info.items() if k!="asOf"}]
     info["version"]=digest(dependencies)
+    if progress and progress["due"] is not None:
+        # An accepted preview retains the larger, original rest allowance. A timer
+        # extension changes the version, the ticking second alone does not.
+        info["training"]["restDue"]=progress["due"]
     return info
 
 

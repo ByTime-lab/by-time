@@ -220,6 +220,7 @@ def _apply(store,db,uid,now,data):
         return _locked(store,db,uid,now,dict(result,repeated=True))
     limits=day_choices.constraints(data.get("constraints"))
     view=_preview(store,db,uid,now,limits)
+    limits=view["constraints"]
     if not view.get("token") or view["token"]!=data.get("token"):
         raise workout_sets.StaleWorkout(_STALE)
     option=next((o for o in view["options"] if o["id"]==data.get("choice")),None)

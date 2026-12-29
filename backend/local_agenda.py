@@ -1,11 +1,13 @@
 """Local-only operations. File previews are read-only and revalidated before acceptance."""
 from datetime import date
-from . import daily_tasks, device_data, diary_guard, reminders, schedule
+from . import daily_tasks, device_data, diary_guard, focus_clock, reminders, schedule
 
 
 def attach(db,uid,state):
     plan=schedule.settings(db,uid)
     state['agenda']=daily_tasks.timeline(db,uid,state,clocks=plan)
+    active=any(t['key']=='training' and t['status']=='active' for t in state['agenda']['items'])
+    state['focus']=focus_clock.read(db,uid,state['today']) if active else None
     state['schedule']=schedule.summary(db,uid,state)
     state['schedule']['defaultDuration']='duration' in schedule.overrides(db,uid)
     state['schedule']['customDuration']=bool(db.execute('SELECT 1 FROM training_windows WHERE user_id=? AND date=?',
@@ -58,7 +60,10 @@ def update_task(db, uid, selected, data):
         raise ValueError('档案或日程已变化，请重新打开日程。')
     if data.get('task')=='training' and daily_tasks.training_time_held(db, uid, selected):
         raise ValueError('训练时段未确定。请先在私有日记或同步冲突中核对。')
-    return daily_tasks.update(db, uid, selected, data)
+    result=daily_tasks.update(db, uid, selected, data)
+    if data.get('task')=='training' and 'status' in data:
+        focus_clock.task(db,uid,selected,data['status'])
+    return result
 
 
 def _save(db, uid, data):
@@ -87,6 +92,7 @@ def dispatch(store,db,uid,selected,method,route,data):
     actions={
         ('GET','schedule'):lambda:overview(store,db,uid),
         ('GET','schedule/day'):lambda:day_tasks(store,db,uid,selected),
+        ('POST','schedule/rest'):lambda:focus_clock.adjust(db,uid,selected,data),
         ('PUT','schedule'):lambda:_save(db,uid,data),
         ('POST','schedule/busy'):lambda:schedule.add_busy(db,uid,selected,data),
         ('POST','schedule/remove'):lambda:remove(db,uid,data),

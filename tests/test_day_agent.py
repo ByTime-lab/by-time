@@ -245,6 +245,34 @@ class DayAgent(TestCase):
         self.undo(applied)
         self.assertEqual(8,self.rows("metrics")[0]["sleep"])
 
+    def test_early_or_late_focus_and_rest_changes_are_not_the_planned_start(self):
+        from backend import local_agenda, workout_sets, focus_clock
+        self.now=self.now.replace(hour=18,minute=42,second=30)
+        now=int(self.now.timestamp())
+        with patch.object(focus_clock,'time',return_value=now-7*60):
+            local_agenda.update_task(self.db,self.uid,self.d,dict(task='training',status='active'))
+        with patch.object(focus_clock,'time',return_value=now):
+            workout_sets.step(self.store,self.db,self.uid,dict(action="complete",id=self.warm,requestId="clock-001",
+                date=self.d,revision=workout_sets.revision(self.db,self.uid,self.store.records(self.db,self.uid,'workouts'))))
+            self.db.commit()
+            plan=self.call(constraints=dict(remaining=True,minutes=12,keep=4))
+            self.assertEqual(19,plan["options"][0]["after"]["minutes"])
+            self.assertEqual(90,plan["constraints"]["restRemaining"])
+            wrong=self.call(constraints=dict(remaining=True,minutes=12,keep=4,restRemaining=0))
+            self.assertEqual(90,wrong["constraints"]["restRemaining"])
+            update=self.choose(plan)
+            rest=focus_clock.read(self.db,self.uid,self.d)
+            local_agenda.dispatch(self.store,self.db,self.uid,self.d,'POST','schedule/rest',
+                dict(action='extend',version=rest['version']))
+            with self.assertRaises(ValueError):
+                self.call('apply',**update)
+            plan=self.call(constraints=dict(remaining=True,minutes=12,keep=4))
+        with patch.object(focus_clock,'time',return_value=now+5):
+            result=self.call('apply',**self.choose(plan))
+            self.assertEqual(19,result['after']['minutes'])
+            self.assertEqual(1,self.flash()['training']['done'])
+            self.assertEqual(now+105,focus_clock.read(self.db,self.uid,self.d)['restUntil'])
+
     def test_quiet_busy_day_does_not_silently_trim_food_duration_or_rest(self):
         meal_plans.set_plan(self.db,self.uid,self.d,"dinner",
                             dict(status="planned",start="20:00",end="21:00",items=[dict(foodId=1,grams=130)]))
