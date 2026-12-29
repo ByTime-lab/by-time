@@ -169,6 +169,10 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await simulate();await has('失败组需要核对');await fits();
   assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
   await js("Object.assign(info,{holds:[],waitRetries:[]});true");await simulate();await has('含时长');
+  await js("Object.assign(info,{holds:['2026-01-12','2026-01-13'],waitPairs:['2026-01-12','2026-01-13']});true");
+  await simulate();await has('跨日改餐待核对');await has('2026-01-12、2026-01-13');await fits();
+  assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
+  await js("Object.assign(info,{holds:[],waitPairs:[]});true");await simulate();await has('含时长');
   await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
   await fits();await shot("diary-connection-check-390");
   await view(1280,850);

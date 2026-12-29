@@ -475,7 +475,7 @@ class DesktopDiary:
             code="on"
         conflicts=self.report.get("conflicts",[])
         changes={k:self.report.get(k,[]) for k in ("invalid","holds","legacy","checkMeals")}
-        for key in ("waitAttempts","waitMinutes","waitRetries"):
+        for key in ("waitAttempts","waitMinutes","waitRetries","waitPairs"):
             if self.report.get(key):
                 changes[key]=self.report[key]
         if not detail:

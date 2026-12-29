@@ -335,11 +335,12 @@
     const title=s.code==='browserGrant'?(s.claimed?'请在网页确认':'等待浏览器连接'):s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.updating?'正在更新同步设置':s.code==='queued'?'本机有改动，等待同步':s.enabled&&!isVerified(s)?'已开启自动同步 · 等待核对':s.enabled?'已开启自动同步':'仅连接自己的电脑');
     prompt.textContent=title;
     prompt.dataset.warn=String(!!(s.status||reviewPending(s)||s.enabled&&!isVerified(s)));
-    const holds=Array.isArray(s.holds)?s.holds.filter(day=>!s.waitAttempts?.includes(day)&&!s.waitMinutes?.includes(day)&&!s.waitRetries?.includes(day)):[];
+    const holds=Array.isArray(s.holds)?s.holds.filter(day=>!s.waitAttempts?.includes(day)&&!s.waitMinutes?.includes(day)&&!s.waitRetries?.includes(day)&&!s.waitPairs?.includes(day)):[];
     const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执'],
       ['waitAttempts','私有日记暂不支持侧别或未完成次数，以下日期的训练暂停同步，升级后自动重试'],
       ['waitMinutes','私有日记暂不支持训练时长，以下日期的训练与提醒已暂停同步，升级后自动重试'],
       ['waitRetries','失败组需要核对，已保留两端记录。请在原日记核对重试或停练选择后再同步'],
+      ['waitPairs','跨日改餐待核对。两天的份量都已保留，处理冲突或未完成的同步后再试'],
       ['checkMeals','餐食可能重复或同步条件已变化。请核对照片估算，未确认项不会自动重发']]
       .flatMap(([k,t])=>{const dates=k==='holds'?holds:s[k];return dates?.length?[t+'　'+dates.join('、')]:[]});
     error.textContent=issues.join('\n');

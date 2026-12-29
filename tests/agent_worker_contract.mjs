@@ -12,6 +12,7 @@ import {createAnalysis,weighPhotoMeal} from '../integrations/chatgpt/diary-analy
 import {createTraining} from '../integrations/chatgpt/diary-training.mjs';
 import {createDiaryCheck} from '../integrations/chatgpt/diary-check.mjs';
 import {v3Contract} from './worker_v3.mjs';
+import {pairContract} from './worker_retarget.mjs';
 import {adjustContract} from './worker_adjust.mjs';
 
 const driver=fileURLToPath(new URL('./desktop_site_worker.mjs',import.meta.url));
@@ -427,7 +428,8 @@ const root=process.argv[2]??process.env.BYTIME_WORKER_BUILD;
 const fullDay=process.argv[3]==="--day";
 const agentV3=process.argv[3]==="--v3";
 const adjust=process.argv[3]==="--adjust";
-if(!root||process.argv.length>(fullDay||agentV3||adjust?4:3)){
+const pair=process.argv[3]==="--pair";
+if(!root||process.argv.length>(fullDay||agentV3||adjust||pair?4:3)){
   console.error('缺少本机构建。请使用 Node 24，传入授权构建根目录或设置 BYTIME_WORKER_BUILD。');
   process.exitCode=2;
 }else{
@@ -436,10 +438,12 @@ if(!root||process.argv.length>(fullDay||agentV3||adjust?4:3)){
     let count;
     try{
       count=adjust?await adjustContract(connection,adapter,desktop,label=>{stage=label}):
+        pair?await pairContract(connection,adapter,desktop,label=>{stage=label}):
         agentV3?await v3Contract(connection,adapter,label=>{stage=label}):
         fullDay?await integrated(connection):await run(connection);
     }finally{await connection.close()}
     if(adjust)console.log('当日试排与接续核对通过，共 '+count+' 次合成日回读。未向外发送任何提醒。');
+    else if(pair)console.log('跨日更正通过。两日各一餐，核对四项营养、日版本、原餐编号和七天及二十八天趋势，共 '+count+' 次本机回读。');
     else if(agentV3)console.log('对话执行契约通过。已读 '+count+' 项声明，核对计划、餐图、改量、重放和逐组接续。无外部调用。');
     else if(fullDay)console.log('合成日通过。已核对 '+count+' 组实绩、两次重启及空闲回读。未发送通知。');
     else console.log('离线契约通过。已核对一餐、两条分析、'+count+' 组训练及改期前后的只读提醒候选。未验证真实推送。');

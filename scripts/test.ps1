@@ -38,6 +38,8 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & node tests/agent_worker_contract.mjs $WorkerBuild --adjust
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node tests/agent_worker_contract.mjs $WorkerBuild --pair
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             [Environment]::SetEnvironmentVariable('BYTIME_TEST_PY_LAUNCHER', $previousLauncher, 'Process')
         }
@@ -62,7 +64,8 @@ try {
                              'tests/browser_workout_sets.mjs', 'tests/browser_workout_review.mjs',
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',
                              'tests/browser_body_heatmap.mjs', 'tests/browser_activity_trends.mjs', 'tests/browser_metric_changes.mjs', 'tests/browser_training_planner.mjs', 'tests/browser_training_methods.mjs',
-                             'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_next_training.mjs', 'tests/browser_bench_feedback.mjs', 'tests/browser_diary_sync.mjs',
+                             'tests/browser_next_meal.mjs', 'tests/browser_profile_targets.mjs', 'tests/browser_coach_loop.mjs',
+                             'tests/browser_next_training.mjs', 'tests/browser_bench_feedback.mjs', 'tests/browser_diary_sync.mjs',
                              'tests/browser_diary_review.mjs', 'tests/browser_plate.mjs',
                              'tests/browser_meal_budget.mjs', 'tests/browser_nutrition_trace.mjs', 'tests/browser_meal_demo.mjs',
                              'tests/browser_manual_plan.mjs',

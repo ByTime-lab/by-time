@@ -1,6 +1,6 @@
 """Disposable companion for agent_worker_contract. No network, device or desktop process."""
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import sys
@@ -27,16 +27,21 @@ def transfer(payload):
     return receive()
 
 
-def start(store, db, day, adjust=False):
+def start(store, db, day, adjust=False, pair=False):
     assert day == date.today().isoformat()
     info = transfer(dict(action="identity"))
     scopes = ["meals", "training", "schedule", "reviews"]
     if adjust:
         scopes.append("recovery")
-    cfg = {**diary_auto.new_grant(info["origin"], day, scopes), "account":info["account"]}
+    first = (date.fromisoformat(day)-timedelta(days=1)).isoformat() if pair else day
+    if pair:
+        scopes = ["meals", "goals"]
+    cfg = {**diary_auto.new_grant(info["origin"], first, scopes), "account":info["account"]}
     response = transfer({k:v for k,v in dict(cfg, confirm=True, action="enroll").items() if k != "origin"})
     with db:
         diary_auto.bind(db, cfg, response)
+        if pair:
+            return
         store.write(db,2,"profile","PUT",None,dict(nutritionMode="固定", energyTarget=2140,
                     proteinTarget=119,carbsTarget=250,fatTarget=66))
         schedule.save(db,2,dict(notifyTraining=True,training="20:40"))
@@ -90,13 +95,30 @@ def view(store, db, day, now):
                 reminder=pending[0] if pending else None)
 
 
+def pair_view(store, db, day):
+    rows = activity_trends.report(store, db, 2, day, 7)["rows"][-2:]
+    assert rows == activity_trends.report(store, db, 2, day, 28)["rows"][-2:]
+    result = []
+    for row in reversed(rows):
+        when = row["date"]
+        entries = store.records(db, 2, "meals", when, when)
+        assert len(entries) == row["nutrition"]["mealCount"] == 1
+        budget = meal_budget.for_day(db, 2, when, entries)
+        assert all(row["nutrition"][key] == budget[key] for key in ("actual","reserved","remaining","available"))
+        version = db.execute("SELECT version FROM diary_head WHERE user_id=2 AND day=?", (when,)).fetchone()
+        result.append(dict(date=when, version=version[0], row=entries[0]["id"],
+                           **{k:budget[k] for k in ("actual","reserved","remaining","available")}))
+    return result
+
+
 def run(path):
     request = receive()
     day = request["day"]
     store = Store(path)
     old = None
+    paired_choice = {}
     with closing(store.connect()) as db:
-        start(store,db,day,request.get("adjust") is True)
+        start(store,db,day,request.get("adjust") is True,request.get("pair") is True)
     emit(dict(ready=True))
     for line in sys.stdin:
         step=json.loads(line)
@@ -105,6 +127,33 @@ def run(path):
         if op=="restart":
             store=Store(path)
         with closing(store.connect()) as db:
+            if request.get("pair"):
+                assert op in ("sync","restart","offline","compare","accept","keep")
+                if op=="offline":
+                    earlier=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
+                    row,=store.records(db,2,"meals",earlier,earlier)
+                    with db:
+                        store.write(db,2,"meals","PUT",row["id"],dict(date=earlier,name="午餐",
+                            dishes=[dict(name="米饭、鸡胸肉",items=[dict(foodId=1,grams=110),dict(foodId=2,grams=120)])]))
+                    emit(dict(days=pair_view(store,db,day)))
+                    continue
+                if op in ("compare","accept","keep"):
+                    choice={} if op=="compare" else paired_choice
+                    if op=="keep":
+                        choice={k:"local" for k in choice}
+                    report=diary_auto.Cycle(store,diary_auto.grant(db),transfer,choices=choice).run()
+                    assert not report["invalid"]
+                    if op=="compare":
+                        issue,=report["conflicts"]
+                        assert len(report["waitPairs"])==2 and not report["outgoing"] and not report["incoming"]
+                        paired_choice={issue["token"]:"cloud"}
+                        emit(dict(days=pair_view(store,db,day)))
+                        continue
+                    assert choice and not report.get("waitPairs") and not report["conflicts"]
+                    paired_choice={}
+                sync(store,db,now)
+                emit(dict(days=pair_view(store,db,day)))
+                continue
             if op in ("sync","restart","snooze","claim","dismiss-old","silent","complete-bench","shorten"):
                 sync(store,db,now)
             if op in ("sync","restart"):

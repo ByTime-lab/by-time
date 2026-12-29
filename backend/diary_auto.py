@@ -188,6 +188,7 @@ def advertised(reply):
     if not isinstance(flags,dict):
         return {}
     return dict(editableRange=flags.get("editableSyncRange") is True,
+                **({"mealPairs":True} if flags.get("mealPairs")=="paired/1" else {}),
                 **({"trainingSessions":True} if flags.get("failedSetRetry")=="explicit/1" and
                    flags.get("trainingSessions")=="positions/1" else {}),
                 **({"trainingRest":True} if flags.get("failedSetRetry")=="explicit/1" and
@@ -657,6 +658,10 @@ class Cycle:
         self.choices = choices or {}
         self.conflicts, self.legacy, self.invalid, self.holds = [], [], [], []
         self.check_meals = []
+        self.wait_pairs = []
+        self.meal_pairs = {}
+        self.pair_index = {}
+        self.checked_pairs = set()
         self.wait_details = []
         self.wait_minutes = []
         self.wait_retries = []
@@ -707,6 +712,7 @@ class Cycle:
                 self.flags = advertised(body)
             rows, more = body.get("versions"), body.get("more")
             require(isinstance(rows,list) and len(rows)<=512 and type(more) is bool and (not more or len(rows)==512))
+            page_start = cursor
             for item in rows:
                 records.fields(item, ("day","version"), ("day","version"))
                 when = valid_day(item["day"])
@@ -714,7 +720,18 @@ class Cycle:
                 require(when>cursor and when>=self.cfg["first"] and type(version) is int and 0<version<2**53)
                 versions[when] = version
                 cursor = when
+            if self.flags.get("mealPairs") and "meals" in self.cfg["scopes"]:
+                listed = body.get("paired")
+                require(isinstance(listed,list) and len(listed)<=len(rows))
+                for pair in listed:
+                    records.fields(pair,("day","peer"),("day","peer"))
+                    when,peer = valid_day(pair["day"]),valid_day(pair["peer"])
+                    require(page_start<when<=cursor and when in versions and when not in self.pair_index and
+                            when!=peer and self.cfg["first"]<=peer<=date.today().isoformat())
+                    self.pair_index[when]=peer
             if not more:
+                for when,peer in self.pair_index.items():
+                    require(self.pair_index.get(peer)==when)
                 return versions
 
     def candidates(self, versions):
@@ -953,6 +970,8 @@ class Cycle:
                         extra["revisedPhotoMeal"]=1
         if probe:
             extra["checkBatch"]=probe
+        if not probe and self.flags.get("mealPairs") and "meals" in cfg["scopes"]:
+            extra["mealPairs"]=1
         if self.flags.get("trainingMinutes") and "schedule" in cfg["scopes"]:
             extra["trainingMinutes"]=1
         if self.flags.get("failedSetRetry") and "training" in cfg["scopes"]:
@@ -962,6 +981,9 @@ class Cycle:
                 if self.flags.get("trainingRest"):
                     extra["trainingRest"]=1
         reply=self.request("download",args=args,**extra)
+        if extra.get("mealPairs"):
+            from . import diary_pair
+            diary_pair.remember(self,day,reply)
         if extra.get("revisedPhotoMeal"):
             require(reply.get("revisedPhotoMeal")=="reviewed/1","未收到单餐更正确认。")
         if extra.get("trainingSessions"):
@@ -997,10 +1019,16 @@ class Cycle:
 
     def process(self, day):
         from . import diary_photo_dispatch
+        if day in self.wait_pairs:
+            return
         cfg = one(self.cfg,day)
         if self.resume(day):
             return
         data,releases,_ = self.download(day)
+        if day in self.pair_index or day in self.meal_pairs:
+            from . import diary_pair
+            if not diary_pair.receive(self,day,data):
+                return
         with self.locked() as db:
             # The user may have saved a new photo estimate during the download.
             # Don't advance its comparison point before the single-use pass.
@@ -1123,4 +1151,5 @@ class Cycle:
                     invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again,
                     **({"waitAttempts":self.wait_details} if self.wait_details else {}),
                     **({"waitRetries":self.wait_retries} if self.wait_retries else {}),
+                    **({"waitPairs":self.wait_pairs} if self.wait_pairs else {}),
                     **({"waitMinutes":self.wait_minutes} if self.wait_minutes else {}))
