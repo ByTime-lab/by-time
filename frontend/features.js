@@ -1086,6 +1086,23 @@
   }
   function profileDialog(ctx){
     const p=ctx.state.profile;
+    // Fixed goals are dated separately. The profile may still hold a stale
+    // template, and today's automatic estimate must never populate this form.
+    const fixed=ctx.state.fixedTargets||{};
+    const fields=[
+      ["energyTarget","kcal","能量（千卡）",1200,8000,1],
+      ["proteinTarget","protein","蛋白质（克）",10,400,.01],
+      ["carbsTarget","carbs","碳水化合物（克）",10,1000,.01],
+      ["fatTarget","fat","脂肪（克）",10,350,.01]
+    ];
+    const missing=fields.filter(([,key])=>fixed[key]==null).length;
+    const modes=[["自动","按档案估算"],["固定","使用固定值"]];
+    if(!p.nutritionMode)modes.unshift(["","沿用当前设置"]);
+    const nutrition='<details data-fixed-targets class="fx-details"'+(missing&&p.nutritionMode!=="自动"?' open':'')+'>'+
+      '<summary>每日营养目标</summary>'+field("配餐目标","nutritionMode",p.nutritionMode||"",{choices:modes})+
+      '<p class="fx-note" data-target-note></p><div data-target-values class="fx-fieldgrid">'+
+      fields.map(([name,key,label,min,max,step])=>field(label,name,fixed[key]??"",{type:"number",min,max,step,
+        required:fixed[key]!=null,placeholder:"未设置"})).join("")+'</div></details>';
     const extra='<details class="fx-details"><summary>训练时长与恢复目标</summary><div class="fx-fieldgrid">'+
       reqNum("单次训练（分钟）","sessionMinutes",p.sessionMinutes??"",5,180,1,false)+
       reqNum("目标腰围（厘米）","targetWaist",p.targetWaist??"",30,300,.01,false)+
@@ -1093,15 +1110,36 @@
       field("目标入睡","bedGoal",p.bedGoal||"",{type:"time"})+field("目标起床","wakeGoal",p.wakeGoal||"",{type:"time"})+
       '</div><p class="fx-note">目标时间不会开启或更改系统提醒。</p></details>'+
       '<details class="fx-details"><summary>配餐与食堂计价</summary><div class="fx-fieldgrid">'+
-      field("配餐目标","nutritionMode",p.nutritionMode||"",{choices:[["","沿用当前固定值"],["自动","按档案估算"],["固定","使用固定值"]]})+
       field("默认饮食模式","dietPattern",p.dietPattern||"",{choices:[["","不限"],...(ctx.state.mealPatterns||[]).map(x=>[x.id,x.title])]})+
       reqNum("计价金额（元）","yuanPerUnit",p.canteenPrice?.yuanPerUnit??"",.01,10000,.01,false)+
       reqNum("对应重量（克）","unitGrams",p.canteenPrice?.unitGrams??"",.01,10000,.01,false)+
       reqNum("每碗米饭（克）","riceGramsPerBowl",p.canteenPrice?.riceGramsPerBowl??"",.01,2000,.01,false)+
       '</div></details>';
-    const m=layer("编辑个人档案","个人设置",'<form class="fx-form" novalidate><h3>基本资料</h3><div class="fx-fieldgrid">'+field("称呼","name",p.name,{required:true})+field("性别","sex",p.sex||"未填写",{choices:["未填写","男","女"]})+reqNum("年龄（岁）","age",p.age??"",18,110,1,false)+reqNum("身高（厘米）","height",p.height??"",70,260,.1,false)+reqNum("当前体重（公斤）","weight",p.weight??"",20,450,.1,false)+reqNum("目标体重（公斤）","targetWeight",p.targetWeight??"",20,450,.1,false)+'</div><h3>训练与目标</h3><div class="fx-fieldgrid">'+reqNum("每周训练天数","trainingDays",p.trainingDays??"",0,7,1,false)+field("目标日期","deadline",p.deadline||"",{placeholder:"例如 2027-03-01"})+field("训练经验","experience",p.experience||"")+field("可用设备","equipment",p.equipment||"")+field("饮食偏好或限制","diet",p.diet||"")+field("运动表现目标","performanceGoal",p.performanceGoal||"")+'</div>'+extra+'<details class="fx-details"><summary>每日营养目标</summary><div class="fx-fieldgrid">'+reqNum("能量（千卡）","energyTarget",p.energyTarget,1200,8000,1)+reqNum("蛋白质（克）","proteinTarget",p.proteinTarget,10,400,.1)+reqNum("碳水化合物（克）","carbsTarget",p.carbsTarget,10,1000,.1)+reqNum("脂肪（克）","fatTarget",p.fatTarget,10,350,.1)+'</div></details>'+saveButton("保存档案")+'</form>');
-    submit(m,ctx,qs(m.body,"form"),async v=>{const numeric=["age","height","weight","targetWeight","trainingDays","energyTarget","proteinTarget","carbsTarget","fatTarget","targetWaist","sessionMinutes","sleepGoal"];
+    const m=layer("编辑个人档案","个人设置",'<form class="fx-form" novalidate><h3>基本资料</h3><div class="fx-fieldgrid">'+field("称呼","name",p.name,{required:true})+field("性别","sex",p.sex||"未填写",{choices:["未填写","男","女"]})+reqNum("年龄（岁）","age",p.age??"",18,110,1,false)+reqNum("身高（厘米）","height",p.height??"",70,260,.1,false)+reqNum("当前体重（公斤）","weight",p.weight??"",20,450,.1,false)+reqNum("目标体重（公斤）","targetWeight",p.targetWeight??"",20,450,.1,false)+'</div><h3>训练与目标</h3><div class="fx-fieldgrid">'+reqNum("每周训练天数","trainingDays",p.trainingDays??"",0,7,1,false)+field("目标日期","deadline",p.deadline||"",{placeholder:"例如 2027-03-01"})+field("训练经验","experience",p.experience||"")+field("可用设备","equipment",p.equipment||"")+field("饮食偏好或限制","diet",p.diet||"")+field("运动表现目标","performanceGoal",p.performanceGoal||"")+'</div>'+nutrition+extra+saveButton("保存档案")+'</form>');
+    const form=qs(m.body,"form"),mode=form.elements.namedItem("nutritionMode");
+    function updateTargets(){
+      const automatic=mode.value==="自动";
+      const count=fields.filter(([name])=>!form.elements.namedItem(name).value).length;
+      const panel=qs(form,"[data-target-values]");
+      panel.hidden=automatic;
+      for(const input of panel.querySelectorAll("input"))input.disabled=automatic;
+      qs(form,"[data-fixed-targets] summary").textContent="每日营养目标"+
+        (automatic?" · 按档案估算":count?" · "+count+" 项未设置":"");
+      qs(form,"[data-target-note]").textContent=automatic?"采用档案估算，本次不修改固定值。":
+        count?"补齐四项后可推荐下一餐。":"修改从今天开始生效。";
+    }
+    mode.addEventListener("change",updateTargets);
+    qs(form,"[data-target-values]").addEventListener("input",updateTargets);
+    updateTargets();
+    submit(m,ctx,form,async v=>{const numeric=["age","height","weight","targetWeight","trainingDays","targetWaist","sessionMinutes","sleepGoal"];
       const b={...v},price={};
+      for(const [name,key] of fields){
+        if(!v[name]||mode.value==="自动"){delete b[name];continue}
+        b[name]=Number(v[name]);
+        if(!ctx.state.fixedTargets)continue;
+        if(b[name]===fixed[key]&&!(mode.value==="固定"&&p.nutritionMode!=="固定"))delete b[name];
+        else b.fixedTargetDate=ctx.state.today;
+      }
       for(const k of ["yuanPerUnit","unitGrams","riceGramsPerBowl"]) {
         if(v[k])price[k]=Number(v[k]);delete b[k];
       }

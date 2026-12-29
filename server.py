@@ -549,6 +549,7 @@ class Handler(BaseHTTPRequestHandler):
                         state["metrics"] = metric_changes.decorate(db,uid,state["metrics"])
                         state["journalVersion"] = diary_guard.journal_version(db,uid)
                         state["profileRevision"] = diary_guard.profile_revision(db,uid)
+                        state["fixedTargets"] = next_meal.dated_targets(db, uid, state["today"])
                         local_agenda.attach(db,uid,state)
                         state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
@@ -560,7 +561,20 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,modelservice.bind_review(db,uid,journal.review(state)));return
                     if route=="plan":
                         draft = training_planner.recommend(state,selected)["draft"]
-                        self.json_out(200,{**draft,**plan_preconditions(db,uid),"currentEnergy":state["profile"]["energyTarget"]});return
+                        # Training can be scheduled for another day. Energy
+                        # adoption always starts today, regardless of that date.
+                        today=state["today"]
+                        if selected==today:
+                            targets,mode,reason=state["dailyTargets"],state["nutritionMode"],state["nutritionReason"]
+                        else:
+                            targets,mode,reason=next_meal.planning_targets(db,uid,today)
+                        current=targets["kcal"]
+                        if mode=="自动":
+                            # This is the same estimate as the daily budget. A
+                            # cached profile weight is not a recent measurement.
+                            draft.update(energyTarget=current, reason=reason, missing=[])
+                        self.json_out(200,{**draft,**plan_preconditions(db,uid),"currentEnergy":current,
+                                           "nutritionMode":mode,"energyDate":today});return
                     models=modelservice.settings(db,uid)
                     state["ai"].update(configured=models["configured"],photo=models.get("visionConfigured",False),
                                        visionConfigured=models.get("visionConfigured",False))
@@ -736,7 +750,10 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("energyTarget") is not None:
                         # Recompute in this transaction, not from browser-supplied profile values.
                         today=date.today().isoformat()
-                        proposal=training_planner.recommend(self.store.state(db,uid,today),today)["draft"]
+                        state=self.store.state(db,uid,today)
+                        if state["nutritionMode"]=="自动":
+                            raise Problem(400,"正在使用自动估算。如需固定目标，请先在档案中切换。")
+                        proposal=training_planner.recommend(state,today)["draft"]
                         if type(data["energyTarget"]) is not int or proposal.get("energyTarget")!=data["energyTarget"]:
                             raise Problem(400,"请采用当前显示的能量建议，或在档案中手动设置。")
                         self.store.write(db,uid,"profile","PUT",None,{"energyTarget":data["energyTarget"]})

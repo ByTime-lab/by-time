@@ -653,6 +653,9 @@ def apply_day(store, db, uid, day, operations, analysis):
         diary_targets.apply_observations(store,db,uid,day,changes["bio"])
     if "nutrition" in changes["mode"]:
         diary_targets.set_mode(db,uid,day,changes["mode"]["nutrition"])
+        if changes["mode"]["nutrition"]=="固定" and not changes["target"]:
+            # Suppress first-run defaults without deleting confirmed goals.
+            db.execute("INSERT OR IGNORE INTO diary_target_coverage VALUES(?,?)",(uid,day))
     if changes["target"]:
         apply_targets(store,db,uid,day,changes["target"])
     if changes["setting"]:

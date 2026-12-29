@@ -764,14 +764,32 @@ class Store:
         if kind=="profile":
             data=dict(data)
             previous=self.read_profile(db,uid)
+            today=date.today().isoformat()
+            # An older client posts the whole template. A dated editor displays
+            # only known goals, which can differ from the old profile after midnight.
             confirm_fixed=data.get("nutritionMode")=="固定" and previous.get("nutritionMode")!="固定"
+            dated="fixedTargetDate" in data
+            if dated:
+                fields = {"energyTarget":"kcal", **{k+"Target":k for k in next_meal.MACROS}}
+                supplied = fields.keys() & data.keys()
+                if (data.pop("fixedTargetDate")!=today or not supplied
+                        or (data.get("nutritionMode") or previous.get("nutritionMode"))=="自动"
+                        or any(type(data[k]) not in (int,float) for k in supplied)):
+                    raise ValueError("请重新核对今天的固定营养目标。")
+                current,evidence=next_meal.dated_targets(db,uid,today,with_evidence=True)
+                # Switching back from automatic mode should not move existing
+                # goal dates. Only a deliberate adoption can confirm references.
+                for field in supplied:
+                    key=fields[field]
+                    source=(evidence[key] or {}).get("source")
+                    if data[field]==current[key] and not (confirm_fixed and source in {"初始参考","升级时的目标"}):
+                        data.pop(field)
             # Saving an unrelated field must not turn suggested macros into explicit goals.
-            if not confirm_fixed:
+            elif not confirm_fixed:
                 for field in next_meal.TARGET_FIELDS:
                     if field in data and type(data[field]) in (int,float) and data[field]==previous[field]:
                         data.pop(field)
             p = profile_update(previous,data)
-            today=date.today().isoformat()
             diary_targets.track_edit(db,uid,today,previous,p)
             if data.get("nutritionMode")=="自动" and previous.get("nutritionMode")!="自动":
                 # A legacy undated profile is usable from the explicit opt-in date only.
@@ -781,10 +799,10 @@ class Store:
                         diary_targets.remember(db,uid,today,field,p[key])
             if "nutritionMode" in data and data["nutritionMode"]!=previous.get("nutritionMode"):
                 diary_targets.set_mode(db,uid,today,data["nutritionMode"] or None)
-            if "energyTarget" in data and (confirm_fixed or p["energyTarget"]!=previous["energyTarget"]):
+            if "energyTarget" in data and (dated or confirm_fixed or p["energyTarget"]!=previous["energyTarget"]):
                 journal.write_target(db,uid,today,p["energyTarget"],"手动设置")
             changed_macros = {k.removesuffix("Target"):p[k] for k in next_meal.TARGET_FIELDS
-                              if k in data and (confirm_fixed or p[k] != previous[k])}
+                              if k in data and (dated or confirm_fixed or p[k] != previous[k])}
             if changed_macros:
                 since = diary_targets.first_exchange(db,uid)
                 if since and since <= today and len(changed_macros) < len(next_meal.MACROS):

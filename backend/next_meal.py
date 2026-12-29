@@ -159,7 +159,8 @@ def dated_targets(db, uid, selected, *, with_evidence=False):
             if row[key] is not None:
                 evidence[key] = dict(date=row["date"], source="已保存目标" if cutoff else "初始参考")
     for key, value, when in partial:
-        evidence[key] = dict(date=when, source="私有日记") if value is not None else None
+        # Desktop edits and incoming values share this table without a source column.
+        evidence[key] = dict(date=when, source="已保存目标") if value is not None else None
     return result, evidence
 
 
