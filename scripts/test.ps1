@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch] $Browser, [string] $WorkerBuild)
+param([switch] $Browser, [string] $WorkerBuild, [switch] $Agent)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $root '.cache'
@@ -38,9 +38,18 @@ try {
             [Environment]::SetEnvironmentVariable('BYTIME_TEST_PY_LAUNCHER', $previousLauncher, 'Process')
         }
     }
-    if ($Browser) {
-        & node --test tests/test_squat.mjs tests/diary_review.test.mjs tests/bench_review.test.mjs tests/food_privacy.test.mjs tests/diary_agent.test.mjs tests/diary_training_agent.test.mjs tests/agent_safety_review.test.mjs tests/diary_scope.test.mjs tests/diary_slots.test.mjs tests/diary_check.test.mjs tests/diary_check_security.test.mjs tests/diary_analysis_agent.test.mjs tests/diary_analysis_security.test.mjs tests/agent_owner_security.test.mjs
+    # The existing Windows PR job calls this file with no switches.
+    # Offline Python-only checks can still run without a Node installation.
+    if ($Browser -or $Agent -or $env:GITHUB_ACTIONS -eq 'true') {
+        $suites = @(Get-ChildItem -LiteralPath 'tests','integrations/chatgpt' -File -Filter '*.test.mjs' |
+            Sort-Object FullName | Select-Object -ExpandProperty FullName)
+        if (-not ($suites | Where-Object { $_ -like '*diary_analysis_agent.test.mjs' })) {
+            throw '未收集到日记工具测试'
+        }
+        & node --test tests/test_squat.mjs @suites
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    if ($Browser) {
         foreach ($suite in @('tests/browser.mjs', 'tests/browser_v2.mjs', 'tests/browser_food_calendar.mjs', 'tests/browser_meal_balance.mjs',
                              'tests/browser_meal_photos.mjs', 'tests/browser_local_photos.mjs', 'tests/browser_share.mjs',
                              'tests/browser_recipe_entry.mjs', 'tests/browser_companion.mjs', 'tests/browser_companion_frames.mjs',
@@ -50,7 +59,9 @@ try {
                              'tests/browser_performance.mjs', 'tests/browser_exercise_motion.mjs',
                              'tests/browser_body_heatmap.mjs', 'tests/browser_activity_trends.mjs', 'tests/browser_metric_changes.mjs', 'tests/browser_training_planner.mjs', 'tests/browser_training_methods.mjs',
                              'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_next_training.mjs', 'tests/browser_bench_feedback.mjs', 'tests/browser_diary_sync.mjs',
-                        'tests/browser_diary_review.mjs', 'tests/browser_plate.mjs')) {
+                             'tests/browser_diary_review.mjs', 'tests/browser_plate.mjs',
+                             'tests/browser_meal_budget.mjs', 'tests/browser_strength_history.mjs',
+                             'tests/browser_week_agent.mjs', 'tests/browser_day_agent.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
