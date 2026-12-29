@@ -180,7 +180,12 @@ export function createAgent(source){
     if(current.reviewRequired)return ask(current.failedSets.length?'要重试失败的组，还是结束本场训练？':'已记录的组号不连续，请先核对原组。',
       select(current,['date','version','taskId','failedSets','canStopAfter']));
     check(current.nextSetNumber===q.setNumber,'conflict');
-    const {date,taskId,movementNumber,version,movement}=current;
+    const {date,taskId,movementNumber,version,movement,last}=current;
+    // A set number still identifies the same slot after a replacement, but
+    // cannot tell which exercise the person just performed.
+    if(!has(q,'name')&&last&&last.name!==movement.name)
+      return ask(`上一组是${last.name}，余下计划已改为${movement.name}。第 ${q.setNumber} 组实际做的是哪个动作？`,
+        {date,taskId,movementNumber,version,setNumber:q.setNumber});
     check(!movement.perSide&&movement.side===q.side&&!movement.distanceM&&!movement.seconds);
     const actual={sets:1,name:movement.name,...select(q,['kg','rpe','rir','side']),
       ...(q.successes?{reps:q.successes,...select(q,['failedReps'])}:{failed:true,completedSets:0})};

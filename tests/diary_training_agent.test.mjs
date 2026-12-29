@@ -140,6 +140,30 @@ test('余组恢复时旧组指向已不存在的场次，先核对日程再继�
   assert.equal(f.writes().length,0);
 });
 
+test('直调逐组接口时，同一动作位刚换项须明确动作，后续同动作可省略',async()=>{
+  const {f,task,second,original,performed}=changedMovement();
+  const request=setNumber=>({action:'step',setNumber,taskId:task.id,movementNumber:1,
+    actual:{sets:1,reps:12,kg:0}});
+  assert.equal((await f.agent.prepare(request(2))).status,'clarify');
+  assert.equal(f.writes().length,0);
+  const explicit=await f.confirm(step(2,{name:second.name,reps:12,kg:0}));
+  assert.equal(explicit.status,'saved');
+  performed.set(explicit.ids[0],second);
+  const next=await f.confirm(request(3));
+  assert.equal(next.status,'saved');
+  performed.set(next.ids[0],second);
+  task.movements=[original];
+  f.day().version++;
+  assert.equal((await f.agent.prepare(request(4))).status,'clarify');
+  assert.equal((await f.agent.prepare(step(4,{name:'卧推'}))).status,'preview');
+  assert.equal(f.writes().length,2);
+  f.day().workouts.shift();
+  f.day().version++;
+  assert.equal((await f.agent.prepare(request(1))).status,'clarify');
+  assert.equal((await f.agent.prepare(step(1))).status,'preview');
+  assert.equal(f.writes().length,2);
+});
+
 test('更换前的未知负重与更换后的零负重分开；更正、换回原动作均沿用原组号',async()=>{
   const {f,one,task,performed,second,original}=changedMovement();
   delete one.kg;

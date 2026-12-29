@@ -12,6 +12,50 @@ async function ready(sets=4,completed=3){
 }
 const partial={intent:'set',mode:'apply',setNumber:2,successes:4,failedReps:1,remainingMinutes:12};
 
+test('余组换过动作时裸报组次只追问动作，明确后继续，同一动作后续组不反复问',async()=>{
+  const f=await ready(5,1),a=createAgent(f.host);
+  const task=f.day().tasks[0],one=f.day().workouts[0];
+  const original=structuredClone(task.movements[0]),next={...move,name:'俯卧撑',kg:0,reps:12,sets:5,restSeconds:90};
+  task.originalMoves=[original];
+  task.movements=[next];
+  f.day().version++;
+  const known=new Map([[one.id,original]]);
+  const previous=f.after;
+  f.after=(name,r,args)=>{
+    previous(name,r,args);
+    if(name!=='history'||args.category!=='训练')return;
+    for(const row of r.daily[0].workouts){
+      const actual=known.get(row.id);
+      if(actual)row.planMovement={name:actual.name,phase:actual.phase};
+    }
+  };
+  const request={intent:'set',mode:'apply',setNumber:2,successes:4,kg:95};
+  const question=await a.execute(request,yes);
+  assert.equal(question.status,'clarify');
+  assert.match(question.question,/平板卧推.*俯卧撑.*第 2 组/);
+  assert.equal(question.version,f.day().version);
+  assert.equal(question.taskId,task.id);
+  assert.equal(question.movementNumber,1);
+  assert.equal((await a.execute({...request,name:original.name},yes)).status,'clarify');
+  assert.equal(f.writes().length,0);
+  const saved=await a.execute({...request,name:next.name,kg:0},yes);
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.nextSetNumber,3);
+  assert.equal(saved.progress[0].currentCompleted,1);
+  known.set(saved.ids[0],next);
+  const continued=await a.execute({...request,setNumber:3,kg:0},yes);
+  assert.equal(continued.status,'saved');
+  assert.equal(continued.progress[0].currentCompleted,2);
+  known.set(continued.ids[0],next);
+  task.movements=[original];
+  f.day().version++;
+  const back=await a.execute({...request,setNumber:4},yes);
+  assert.equal(back.status,'clarify');
+  assert.match(back.question,/俯卧撑.*平板卧推.*第 4 组/);
+  assert.equal((await a.execute({...request,name:'卧推',setNumber:4},yes)).status,'saved');
+  assert.deepEqual(f.writes().map(w=>w.args.actual.name),['俯卧撑','俯卧撑','平板卧推']);
+});
+
 test('第四组失败了，之前三组不变。仅在未说明成功次数时追问一次',async()=>{
   const f=await ready(),a=createAgent(f.host),before=structuredClone(f.day().workouts);
   const fourth={intent:'set',setNumber:4,failedReps:1,mode:'apply'};

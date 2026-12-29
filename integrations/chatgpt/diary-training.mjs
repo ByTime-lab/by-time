@@ -846,6 +846,13 @@ function prepareStep(d,q){
     require(equal(normalizedRecord(prior),actual),'conflict');
     return {same:prior.id};
   }
+  // A bare set number can continue the same exercise. After a replacement
+  // or when filling a gap, do not infer a name across a change of exercise.
+  if(!name&&!prior&&revisedSlots.has(m)){
+    const prefix=task.id+'-'+number+'-';
+    require(!d.workouts.some(w=>w.stepKey?.startsWith(prefix)&&
+      publicPosition(w).setNumber>=q.setNumber-1&&!sameExercise(w,m)));
+  }
   if(q.retryOf)require(prior?.id===q.retryOf&&prior.failed&&!prior.completedSets&&prior.side===actual.side&&
     !!prior.perSide===!!actual.perSide&&prior.details?.setRole===task.syncDetails?.[number-1]?.setRole,'conflict');
   require(task.status==='待办'&&!d.workouts.some(w=>!w.stepKey&&!w.priorStepKey&&mayOverlap(w,actual)));
