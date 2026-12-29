@@ -63,6 +63,7 @@ function checkTask(session,t,date){
   for(const k of ['deleted','cancelled','muted','skipped','snoozed','completed','inProgress'])
     require(!Object.hasOwn(t,k)||typeof t[k]==='boolean');
   require(typeof t.type==='string'&&(t.status==='待办'||inactive.has(t.status)));
+  if(t.completed!==undefined)require(t.completed===(t.status==='完成'||t.status==='已完成'));
   require((t.start===undefined||clock(t.start))&&(t.end===undefined||clock(t.end)&&t.start<t.end));
   if(t.slotStatus!==undefined)require(['done','skipped','active','planned'].includes(t.slotStatus));
   if(t.meal!==undefined){
@@ -232,7 +233,8 @@ function mark(host,s,point,state){
   require(object(m),'unknown');
   s.assertScope(m);
   require(m.date===point.date&&version(m.checkedAt),'unknown');
-  require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt,'stale');
+  require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt&&
+    shanghai(m.checkedAt).date===point.date,'stale');
   // Channel changes can arrive before the accompanying diary replica catches
   // up. Preserve a trusted stop without ever lowering the diary version.
   const paused=m.primary!=='dot'||m.muted!==false||m.pending!==false||m.notified!==false;
@@ -274,10 +276,9 @@ function taskChannel(host,s,point,state,task,version){
   return true;
 }
 function scheduleSnapshot(day){
-  return JSON.stringify(day.tasks.map(t=>{
-    if(t.completed!==undefined)require(t.completed===(t.status==='完成'||t.status==='已完成'));
-    return [t.id,t.taskRevision??t.revision,t.status,kind(t),t.start,t.end,t.slotStatus];
-  }));
+  return JSON.stringify(day.tasks.map(t=>[
+    t.id,t.taskRevision??t.revision,t.status,kind(t),t.start,t.end,t.slotStatus
+  ]));
 }
 function counts(day,date,time){
   return {source:'步时私有日记',date,time,scheduled:day.tasks.length,
@@ -372,6 +373,9 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
           require(after.version===before.version&&scheduleSnapshot(after)===snapshot);
           const m=typeof host.getWatermark==='function'?mark(host,s,checked,state):null;
           const end=guard();
+          // A new empty day has no version. A previously versioned day becoming
+          // unversioned cannot prove that every task was intentionally removed.
+          require(after.version!==null||state.version===0,'stale');
           const result={...counts(after,date,end.time),evidence:evidence('verified')};
           if(!m||after.version===null||m.pending!==false)return answer('read',{...result,freshness:'unknown'});
           require(m.version===after.version);

@@ -116,6 +116,46 @@ test('两分钟边界与撤销核对时的迟到读取',async()=>{
   f.onRead=()=>f.checker.disable();
   assert.equal((await f.checker.audit(yes)).status,'disabled');
 });
+test('午夜后首分钟不能把昨天的回执当作今天的核对',async()=>{
+  for(const probe of ['audit','check']){
+    const f=fixture();f.bind();
+    f.now=Date.parse(date+'T00:00:20+08:00');
+    f.mark.checkedAt=f.now-21000;
+    f.day.tasks[0].start='00:00';
+    f.day.tasks[0].end='00:30';
+    f.checker.enable({...grant,window:{start:'23:00',end:'01:00'}});
+    const result=await f.checker[probe](yes);
+    privateResult(result);
+    assert.equal(result.status,'stale');
+    assert.equal(result.action,undefined);
+    assert.equal(result.completed,undefined);
+    f.mark.checkedAt=f.now-20000;
+    assert.equal((await f.checker[probe](yes)).status,probe==='audit'?'checked':'candidate');
+  }
+});
+test('有过非空版本的同一天突然读成无版本空日，双读验收不背书两个零',async()=>{
+  for(const previous of ['probe','audit']){
+    const f=fixture();delete f.host.getWatermark;
+    assert.equal((await f.checker[previous](yes)).scheduled,3);
+    f.day=null;
+    const result=await f.checker.audit(yes);
+    privateResult(result);
+    assert.equal(result.status,'stale');
+    assert.equal(result.scheduled,undefined);
+    assert.equal(result.completed,undefined);
+  }
+});
+test('只读数量与提醒核对都拒绝相互矛盾的完成标志',async()=>{
+  for(const probe of ['probe','audit','check']){
+    const f=fixture();f.bind();
+    f.day.tasks[1].completed=false;
+    const result=await f.checker[probe](yes);
+    privateResult(result);
+    assert.equal(result.status,'conflict');
+    assert.equal(result.completed,undefined);
+    assert.equal(result.action,undefined);
+  }
+});
 test('逐任务模拟器只核对同一任务修订号和同一天，答复无任务编号或内容',async()=>{
   const f=fixture();f.bind();
   const r=await f.checker.check();
