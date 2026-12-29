@@ -458,13 +458,15 @@ class Store:
         from . import next_training, week_agent, day_agent, shortcuts
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
+            # executescript commits a pending transaction before it starts.
+            # Begin inside the script so schema, legacy data and setup either
+            # commit together on context exit or all roll back on failure.
+            con.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
                               +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+bench_feedback.SCHEMA+next_training.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
                               +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA+diary_photo_dispatch.SCHEMA
                               +week_agent.SCHEMA+day_agent.SCHEMA+focus_clock.SCHEMA)
-            con.execute("BEGIN IMMEDIATE")
             shortcuts.initialize(con)
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
