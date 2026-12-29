@@ -39,12 +39,18 @@ export function createDayActions(host){
     scope();
     return {date,s};
   }
-  async function prepare(q){
+  async function prepare(q,rechecking=false){
     const c=parseAdjust(q);
     const {s,date}=await session(q.date);
+    if(rechecking)s.allow('schedule',true);
     const start=Date.now();
     const p=await s.call('next_plan',{date,adjustDay:c});
     const d=await readTrainingDay(s,date);
+    if(rechecking){
+      check(await s.connect()===date);
+      check(s.hasDayAdjustment(),'unsupported');
+      s.allow('schedule',true);
+    }
     scope();
     const data=verified(p,d,c);
     if(!data.options.length)return reply(data.question?'clarify':'preview',data);
@@ -76,15 +82,18 @@ export function createDayActions(host){
     notice:'本次操作已超时，请核对当日记录后重新选择。'});
   const superseded=(op,d)=>reply('conflict',{date:op.date,version:d.version,accepted:true,undoable:false,
     notice:'原请求已受理，随后日记有变动。请按最新记录核对，勿重复提交。'});
-  async function refresh(op){
-    if(op.action!=='apply')return reply('conflict',{date:op.date});
+  const uncertain=(op,d)=>reply('conflict',{date:op.date,version:d.version,undoable:false,
+    notice:'未核对到原请求回执。请先查看当日记录，勿重复提交。'});
+  async function refresh(op,notice){
+    const data={date:op.date,...(notice?{notice}:{})};
+    if(op.action!=='apply')return reply('conflict',data);
     try{
       const replan=await prepare({intent:'adjust',mode:'preview',date:op.date,...op.args.adjustDay.constraints,
-        ...(op.args.adjustDay.lockDinner?{lockDinner:true}:{})});
-      return reply('conflict',{date:op.date,replan});
+        ...(op.args.adjustDay.lockDinner?{lockDinner:true}:{})},true);
+      return reply('conflict',{...data,replan});
     }catch(e){
       if(code(e)==='authorization')throw e;
-      return reply('conflict',{date:op.date});
+      return reply('conflict',data);
     }
   }
   async function submit(op,retry){
@@ -99,6 +108,8 @@ export function createDayActions(host){
       checkState(current,op.after,v+1);
     }else if(retry&&op.ack&&current.version>v+1&&current.version>=op.ack.version){
       return superseded(op,current);
+    }else if(retry){
+      return uncertain(op,current);
     }else return refresh(op);
     if(!op.ack){
       // Revalidate the signed-in day after a slow history read. A rollover
@@ -108,7 +119,13 @@ export function createDayActions(host){
       check(op.approved(),'authorization');
       scope();
       const sent=Date.now();
-      if(!valid(op,sent))return expired(op);
+      if(!valid(op,sent)){
+        // Only an unsent first choice can be replanned safely. A retry may
+        // already have been accepted, even when no receipt came back.
+        if(!retry&&op.action==='apply'&&sent>=op.until)
+          return refresh(op,'预览已过期，原选择未提交。请核对最新安排后重新选择。');
+        return retry?uncertain(op,current):expired(op);
+      }
       try{
         const ack=await s.call('schedule',op.args,true);
         validAck(ack,op,current.version===v+1);
@@ -116,7 +133,10 @@ export function createDayActions(host){
         // Slow readback must consume rather than extend the undo window.
         op.undo={start:sent,until:sent+ack.undoSeconds*1000};
       }catch(e){
-        if(code(e)==='rejected'||code(e)==='conflict')return refresh(op);
+        if(code(e)==='rejected')return retry?uncertain(op,current):refresh(op);
+        // A malformed acknowledgment does not mean the write failed. Keep
+        // the original request available rather than offer a second one.
+        if(code(e)==='conflict'&&retry)return uncertain(op,current);
         if(['authorization','unsupported'].includes(code(e)))throw e;
         return pending(op);
       }
@@ -148,7 +168,7 @@ export function createDayActions(host){
     };
     if(op.locked&&!undo){
       view.next='已记睡眠，训练未改。晚餐时间已固定，请核对新的方案。';
-      try{view.replan=await prepare({intent:'adjust',mode:'preview',date,...op.args.adjustDay.constraints,lockDinner:true})}
+      try{view.replan=await prepare({intent:'adjust',mode:'preview',date,...op.args.adjustDay.constraints,lockDinner:true},true)}
       catch(e){if(code(e)==='authorization')throw e;view.needsPreview=true}
     }
     scope();
@@ -176,7 +196,7 @@ export function createDayActions(host){
     return locked(async()=>{
       check(drafts.get(p)===e,'clarify');
       drafts.delete(p);
-      if(fixed&&!ids.length)return prepare({intent:'adjust',mode:'preview',date,...c,lockDinner:true});
+      if(fixed&&!ids.length)return prepare({intent:'adjust',mode:'preview',date,...c,lockDinner:true},true);
       const adjustDay={action:'apply',constraints:c,token,requestId:crypto.randomUUID(),...o};
       return submit({action:'apply',args:{date,version:d.version,adjustDay},ids,date,before:d,after:next,approved:checkOptions,
         option,locked:fixed,start,until},false);

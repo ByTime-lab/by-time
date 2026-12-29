@@ -87,6 +87,37 @@ test('确认前预览超时或核对中超时，不提交已失效的安排',asy
   }
 });
 
+test('首次采纳的预览超时后重读并提供新差异，原选择不再生效',async t=>{
+  const f=setup(t),p=await f.a.prepare({...q,commute:15,lockDinner:true});
+  f.step(900);
+  let fresh;
+  f.edit=view=>{fresh=structuredClone(view.constraints)};
+  const r=await f.a.confirm(p,{...confirm,recordSleep:true});
+  assert.equal(r.status,'conflict');assert.match(r.notice,/过期/);
+  assert.equal(r.replan?.status,'preview');assert.equal(r.replan.writable,true);
+  assert.equal(r.replan.options[0].after.clock,'19:30');
+  assert.deepEqual(fresh,{clock:'19:30',minutes:35,sleep:5.5,commute:15,lockDinner:true});
+  assert.equal(f.calls.filter(k=>k==='next_plan').length,2);
+  assert.equal((await f.a.confirm(p,confirm)).status,'clarify');
+  assert.equal(f.writes.length,0);assert.deepEqual(f.d.recovery,{});
+  const updated=await f.a.confirm(r.replan,confirm);
+  assert.equal(updated.status,'saved');assert.equal(updated.sleepChanged,false);
+  assert.equal(f.writes.length,1);
+  assert.doesNotMatch(JSON.stringify([r,updated]),/合成私密备注|[0-9a-f]{64}/);
+});
+
+test('重新试排期间跨日、换档案或撤销日程权限不展示草案',async t=>{
+  for(const change of [f=>{f.today=tomorrow},f=>{f.grant.account='synthetic-2'},f=>{f.grant.write.clear()}]){
+    const f=setup(t),p=await f.a.prepare(q);
+    f.step(901);
+    f.after=key=>{if(key==='next_plan')change(f)};
+    const r=await f.a.confirm(p,confirm);
+    assert.ok(['conflict','authorization'].includes(r.status));
+    assert.equal(f.calls.filter(k=>k==='next_plan').length,2);
+    assert.ok(!r.replan);assert.equal(f.writes.length,0);
+  }
+});
+
 test('撤销只用服务回执里的剩余秒数，不能再领完整的十五分钟',async t=>{
   const f=setup(t);
   f.undoSeconds=4;
@@ -254,6 +285,41 @@ test('已超出允许时间的重试先读日记，未落账也不再按原请�
   const out=await f.a.retry(r,yes);
   assert.equal(out.status,'conflict');assert.equal(f.writes.length,0);
   assert.equal(f.d.version,1);
+});
+
+test('原更改无回执又有后续写入，重试核对日记但不替用户试排或宣布已受理',async t=>{
+  for(const delay of [5,910]){
+    const f=setup(t),p=await f.a.prepare(q);
+    f.after=key=>{if(key==='schedule')throw Error(marker)};
+    const pending=await f.a.confirm(p,confirm);
+    f.after=null;f.d.version++;f.d.recovery.sleepHours=6;f.step(delay);
+    const start=f.calls.length;
+    const out=await f.a.retry(pending,yes);
+    assert.equal(out.status,'conflict');assert.equal(out.version,3);
+    assert.ok(!out.accepted&&!out.replan&&!out.undoable);
+    assert.match(out.notice,/核对/);
+    assert.ok(f.calls.slice(start).includes('history'));
+    assert.ok(!f.calls.slice(start).includes('next_plan'));
+    assert.equal(f.writes.length,1);
+  }
+});
+
+test('首次回执缺项不能当作服务拒绝并提供新选择，重试须核对原请求',async t=>{
+  for(const delay of [1,905]){
+    const f=setup(t),p=await f.a.prepare(q);
+    f.after=(key,result)=>{if(key==='schedule')result.ids=[]};
+    const pending=await f.a.confirm(p,confirm);
+    assert.equal(pending.status,'pending');assert.equal(f.d.version,2);
+    f.after=null;f.step(delay);
+    const r=await f.a.retry(pending,yes);
+    assert.equal(r.status,'conflict');
+    assert.ok(!r.replan&&!r.accepted&&!r.undoable);
+    assert.match(r.notice,/核对/);
+    assert.equal(f.calls.filter(k=>k==='next_plan').length,1);
+    assert.equal(f.writes.length,delay>900?1:2);
+    if(f.writes.length===2)assert.deepEqual(f.writes[0],f.writes[1]);
+    assert.equal(f.d.version,2);
+  }
 });
 
 test('训练、固定待办与就寝时间都参与碰撞核对，跳过的任务不占用时间',async t=>{
