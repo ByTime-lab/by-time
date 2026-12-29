@@ -54,7 +54,10 @@
     const clean=entries.map(v=>str(v).trim()).filter(Boolean);
     if(clean.length)return clean;
     const name=str(meal.dishName||meal.name).trim();
-    return name&&!genericTitles.has(name)?[name]:[];
+    if(name&&!genericTitles.has(name))return [name];
+    // Flat ingredient rows predate dish records. Don't invent a recipe or
+    // ask the user to fill in a meal whose nutritional values are known.
+    return meal.items?.length?['食材 '+fmt(meal.items.length)+' 项']:[];
   }
   function labelsFor(meals){
     return [...new Set(meals.flatMap(m=>{const names=dishes(m);return names.length?names:['待补菜名']}))];
@@ -87,7 +90,8 @@
     };
     const todayLabel=empty?'当日目标':inPreview?'今日剩余':'当日剩余';
     const labels={targets:'目标',actual:'实吃',remaining:todayLabel,
-      reserved:plans.length===1?plans[0].name+'预留':'计划预留',available:mealName+'可安排'};
+      reserved:plans.length===1?plans[0].name+'预留':'计划预留',
+      available:plans.some(p=>p.name===mealName)?'另可安排':mealName+'可安排'};
     const shown=empty?'targets':'remaining';
     const info=empty?(budget.targets.kcal==null?'未记餐 · 无目标':'未记餐 · 按目标安排'):unknown?'待补营养':status==='partial'?'部分已知':
       (budget.estimated?'含估算 · ':'')+(budget.completed?'已记完':'未记完');
@@ -486,7 +490,14 @@
           '<div class="nut-source">'+(part.source==='library'?'资料库换算':'照片估算，已核对')+'</div>'+
           '<div class="nut-dish-stats">'+values+'</div></details></li>';
       }
-      if(!dish)return '<li>'+html(name)+'</li>';
+      if(!dish){
+        if(!m.items?.length)return '<li>'+html(name)+'</li>';
+        const ingredients=m.items.map(row=>'<div class="nut-part"><span>'+
+          html(row.name||foodNames.get(row.foodId)||'待匹配食材')+'</span><span>'+
+          (row.grams==null?'待补':fmt(row.grams,2)+' 克')+'</span></div>').join('');
+        return '<li><details class="nut-dish" data-n-dish="'+i+'"><summary>'+html(name)+
+          '</summary>'+ingredients+'</details></li>';
+      }
       const parts=dish.ingredients||dish.items||[];
       const source=dish.labelSource||sourceNames[dish.amountSource]||(dish.referenceDishId?'菜品参考':'食材参考');
       const grams=dish.portionGrams??(parts.length===1?parts[0].grams:null);

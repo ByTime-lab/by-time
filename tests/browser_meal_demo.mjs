@@ -37,6 +37,22 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   await shown(card);
   await shown('[data-n-confirm]');
   await wait(()=>js('document.activeElement?.dataset.menu==="lunch"'),'从首页没有定位到午餐计划',1800);
+  const breakfast=before.meals.find(m=>m.date===day&&m.name==='早餐');
+  const source='[data-n-source="'+breakfast.id+'"]', legacy='[data-rv-row="'+breakfast.id+'"]';
+  assert.equal(breakfast.dishes.length,0);
+  assert.match(await read('[data-n-day="'+day+'"]','title'),/食材 3 项/);
+  assert.doesNotMatch(await read(legacy),/待补菜名/);
+  await press(source);
+  await shown(legacy+' .nut-part');
+  for(const food of breakfast.items){
+    assert.ok((await read(legacy)).includes(food.name));
+    assert.ok((await read(legacy)).includes(food.grams+' 克'));
+  }
+  assert.ok((await read(legacy)).includes('511.4'));
+  assert.equal(await read(legacy+' [data-n-portion]'),undefined);
+  assert.equal((await api('state')).mealSnapshot,before.mealSnapshot);
+  await snap('breakfast-390');
+  await press(legacy+' summary');
   await press(card+' summary');
   const rice=card+' [data-grams="0"]', preview=card+' [data-menu-preview]';
   await press(card+' [data-menu-half="0"]');
@@ -162,13 +178,18 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   const replace='dialog [data-nm-replace=dinner]';
   await shown(replace);
   const available='dialog [data-budget=available] b';
+  const freeLabel='dialog [data-budget=available] span';
   assert.equal(await read(available),'807.6');
+  assert.equal(await read(freeLabel),'另可安排');
   await snap('next-390');
   await press(replace);
   await shown('dialog [data-nm-cancel]');
   assert.equal(await read(available),'1,281.6');
+  assert.equal(await read(freeLabel),'晚餐可安排');
   await press('dialog [data-nm-cancel]');
   await shown(replace);
+  assert.equal(await read(freeLabel),'另可安排');
+  assert.equal(await read(available),'807.6');
   await press('dialog [data-nm-slot=lunch]');
   await shown('dialog [data-nm-use]');
   assert.match(await read('dialog [data-nm-suggestions]'),/午餐计划已完成/);
