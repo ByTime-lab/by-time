@@ -103,7 +103,7 @@
     function edit(action){
       stop();m.error('');editing=true;
       const correct=action==='correct',w=correct?previous:current;
-      const note=correct?'更正上一组':'未完成';
+      const note=correct?(session.focus?.lastId===w.id?'更正上一组':'更正这条记录'):'未完成';
       host.innerHTML=progress()+`<div class="focus-edit-title"><strong>${esc(w.name)}</strong>${note}</div>
         <form>${counter('weight',w.weightUnknown?'':w.weight,'重量（公斤）',2.5,0,1200,!!w.weightUnknown)}
         <div class="focus-pair">${field('reps','success','成功次数',correct?w.reps:'',correct?1:0,500,1,true)}
@@ -141,14 +141,18 @@
       const rows=groups.flat();
       const finished=['done','skipped'].includes(task().status);
       const completed=rows.filter(w=>w.completedSets);
-      previous=list.find(w=>w.id===focus?.lastId&&(w.completedSets||w.failed))||
+      const recent=current?.flowAnchor==null?null:list.filter(w=>w.flowAnchor===current.flowAnchor&&
+        w.historyOrder&&(w.completedSets||w.failed)).sort((a,b)=>b.historyOrder-a.historyOrder)[0];
+      previous=list.find(w=>w.id===focus?.lastId&&(w.completedSets||w.failed))||recent||
         completed.filter(w=>w.flowPosition&&w.flowStart===current?.flowStart).sort((a,b)=>b.flowPosition-a.flowPosition)[0]||
         completed.filter(w=>w.setGroup&&w.setGroup===current?.setGroup).at(-1)||completed.at(-1);
       restUntil=(focus?.restUntil||0)*1000;
       const guarded=(session.retryFeedback||[]).find(r=>r.id===previous?.id);
       const canUndo=!retry&&previous&&(guarded?guarded.canUndo:!previous.failed||previous.id===focus?.lastId);
       const canCorrect=!guarded&&!retry&&previous&&!previous.failed&&!previous.videoTiming&&(previous.measure||'reps')==='reps';
-      const last=previous?`<div class="focus-previous"><div data-focus-last><span>${focus?.lastId===previous.id?'上组':'已记'} · ${esc(previous.name)}</span>
+      const lastLabel=focus?.lastId===previous?.id?'上组':recent===previous?'刚记录':'已记';
+      const last=previous?`<div class="focus-previous"><div data-focus-last><span>${lastLabel} · ${esc(previous.name)}</span>
+        ${previous.historyPending?'<small>本机记录 · 待同步核对</small>':''}
         <strong>${esc(shown(previous))}</strong>${guarded&&!guarded.canUndo&&!retry?'<small>修改或撤销请到原日记核对。</small>':''}</div>${canCorrect?button('correct','更正'):''}</div>`:'';
       const tools=`<footer>${canUndo?button('undo',icon('undo',16)+(previous.failed?'撤销尝试':'撤销一组')):''}
         ${current&&!finished&&!held()&&!retry?button('shorten','只改余组'):''}

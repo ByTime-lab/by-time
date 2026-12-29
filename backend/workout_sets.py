@@ -438,10 +438,13 @@ def annotate_steps(db, uid, rows):
     """
     from .diary_failed_set import annotate_performances
     annotate_performances(db,uid,rows)
+    from .diary_positions import annotate
+    annotate(db,uid,rows)
     if len(rows)<2:
         return
     from .diary_sync import digest
-    selected={r["id"]:r for r in rows if not r.get("setGroup") and not r.get("failed")}
+    selected={r["id"]:r for r in rows if not r.get("setGroup") and not r.get("failed")
+              and "flowAnchor" not in r}
     if len(selected)<2:
         return
     by_key={}
@@ -494,7 +497,8 @@ def _split_linked_step(store, db, uid, workout):
     # Both devices derive the same opaque remainder ID from the shared
     # transfer ID, never from the weight, notes or the SQLite row number.
     pending={k:v for k,v in workout.items() if k not in
-             ("id","done","volume","e1rm","name","minutes","fatigue","pain","notes")}
+             ("id","done","volume","e1rm","name","minutes","fatigue","pain","notes",
+              "flowAnchor","flowMove","flowStart","flowPosition","flowSize")}
     pending.update(sets=workout["sets"]-1,completedSets=0)
     rid=store.write(db,uid,"workouts","POST",None,pending)["id"]
     stable=diary_sync.digest(["remaining/1",workout["date"],linked[0]])[:32]
@@ -513,6 +517,14 @@ def pending_step(db, uid, ident):
                       (uid, ident, ident)).fetchone() is not None
 
 
+def _original_remainder(db,uid,ident):
+    """Remember whether this exact pre-step row was the parent's untouched remainder."""
+    saved=db.execute("""SELECT v.version FROM diary_remainder_version v JOIN diary_work_splits s
+                        ON s.actual=v.actual WHERE s.user_id=? AND s.remainder=?""",(uid,ident)).fetchone()
+    if saved and saved[0]==_digest(_versions(db,uid,[ident])):
+        return saved[0]
+
+
 def _undo_unpublished(store, db, uid, row, workouts):
     """Rejoin a still-local split only while its remaining prescription is intact."""
     if pending_step(db, uid, row["id"]) and db.execute(
@@ -529,15 +541,11 @@ def _undo_unpublished(store, db, uid, row, workouts):
     if (not pending or pending["completedSets"] or pending["exerciseId"]!=row["exerciseId"]
             or _digest(_versions(db,uid,[pending["id"]]))!=match[1]):
         raise StaleWorkout("余组也有修改，请先同步或从最后一组开始撤销。")
-    fields={k:pending.get(k) for k in ("reps","weight","durationSeconds","reserve","effort","effortMax")}
+    fields={k:pending.get(k) for k in ("reps","weight","durationSeconds","reserve","effort","effortMax","rest")}
     fields["failedReps"]=None
     fields.update(sets=pending["sets"]+1,completedSets=0,weightUnknown=bool(pending.get("weightUnknown")))
     store.write(db,uid,"workouts","PUT",row["id"],fields)
     store.write(db,uid,"workouts","DELETE",pending["id"],{})
-    # Unwinding the last split restores the parent's untouched remainder.
-    db.execute("""UPDATE diary_remainder_version SET version=? WHERE actual=(
-      SELECT actual FROM diary_work_splits WHERE user_id=? AND remainder=?)""",
-      (_digest(_versions(db,uid,[row["id"]])),uid,row["id"]))
     return True
 
 
@@ -594,12 +602,12 @@ def _record_failure(store, db, uid, row, changes):
     # A zero-success attempt is additional evidence. The prescribed set
     # remains available for a retry and its transfer key never changes.
     data={k:row[k] for k in ("date","exerciseId","phase","measure","setRole","reps","side",
-                                 "perSide","rest","weight","weightUnknown") if k in row}
+                                 "perSide","weight","weightUnknown") if k in row}
     if "weight" in changes:
         data.pop("weightUnknown",None)
     data.update(changes,sets=1,completedSets=0,failed=True)
     attempt_id=store.write(db,uid,"workouts","POST",None,data)["id"]
-    _remember(db,uid,attempt_id,{"extraAttempt":True})
+    _remember(db,uid,attempt_id,{"extraAttempt":True,"rest":row.get("rest")})
     return attempt_id
 
 
@@ -661,11 +669,14 @@ def step(store, db, uid, data):
     group = row.get('setGroup')
     explicit_weight = "weight" in changes and row.get("weightUnknown")
     affected = [ident]
+    parent_version = _original_remainder(db,uid,ident) if action=="complete" else None
     if row['sets'] > 1 and action == 'complete' and _split_linked_step(store,db,uid,row):
         # Even at the prescribed weight, preserve individual IDs when a
         # subsequent set is edited before the next exchange.
         row = dict(row,sets=1)
-    elif row['sets'] > 1 and (action=='correct' or (action == 'complete' and (explicit_weight or any(row.get(k) != v for k,v in changes.items())))
+    elif row['sets'] > 1 and (action=='correct' or (action == 'complete' and (explicit_weight or
+            not row['completedSets'] and any(row.get(k) is not None for k in ('rest','effort','effortMax','reserve'))
+            or any(row.get(k) != v for k,v in changes.items())))
                               or (action == 'replace' and row['completedSets'])):
         group = _split_legacy(store, db, uid, row)
         workouts = store.records(db, uid, 'workouts', selected, selected)
@@ -694,6 +705,7 @@ def step(store, db, uid, data):
         ident=_record_failure(store,db,uid,row,changes)
     elif action=='undo':
         saved=_prescription(db,uid,row)
+        original=saved.pop("_parentVersion",None) if saved else None
         if row.get("failed"):
             if not saved or not saved.get("extraAttempt"):
                 raise StaleWorkout("这次尝试已有更改，请在训练日历核对。")
@@ -702,12 +714,26 @@ def step(store, db, uid, data):
         elif not _undo_unpublished(store,db,uid,row,workouts):
             fields=dict(saved or {},completedSets=row['completedSets']-1,failedReps=None)
             store.write(db,uid,"workouts","PUT",ident,fields)
+        if original and not removed:
+            # Applies equally to the last single set (no child split). Never
+            # bless an edited child by overwriting its parent's older stamp.
+            db.execute("""UPDATE diary_remainder_version SET version=? WHERE version=? AND actual=(
+              SELECT actual FROM diary_work_splits WHERE user_id=? AND remainder=?)""",
+              (_digest(_versions(db,uid,[ident])),original,uid,ident))
         db.execute("DELETE FROM workout_step_restore WHERE user_id=? AND workout_id=?",(uid,ident))
     else:
         saved=_prescription(db,uid,row) if action=="correct" else {
-            k:row.get(k) for k in ("weight","reps","effort","effortMax","reserve","durationSeconds")}
+            k:row.get(k) for k in ("weight","reps","effort","effortMax","reserve","durationSeconds","rest")}
         if action=="complete":
             saved["weightUnknown"]=bool(row.get("weightUnknown"))
+            if parent_version:
+                saved["_parentVersion"]=parent_version
+            if row["sets"]==1 and not row["completedSets"]:
+                # Starting the rest timer is not evidence of how long the
+                # user rested. Likewise a planned effort is not a rating.
+                changes["rest"]=None
+                for field in ("effort","effortMax","reserve"):
+                    changes.setdefault(field,None)
             changes['completedSets']=row["completedSets"]+1
         store.write(db, uid, 'workouts', 'PUT', ident, changes)
         if saved and row["sets"]==1:
@@ -725,6 +751,9 @@ def step(store, db, uid, data):
         affected = list(dict.fromkeys([ident, *affected]))
         proof(db, uid, 'step', key, affected, save=True)
     db.execute('INSERT INTO workout_set_writes VALUES(?,?,?,?)', (uid,key,signature,json.dumps(affected)))
+    if not mark_retry and row.get("flowAnchor"):
+        from . import diary_positions
+        diary_positions.after_step(db,uid,workouts,row,action)
     focus_clock.after_step(db,uid,selected,clock,action,row,ident)
     if mark_retry:
         diary_failed_set.mark_intent(db,uid,row,action)

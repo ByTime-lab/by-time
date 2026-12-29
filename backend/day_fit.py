@@ -31,8 +31,11 @@ def ordered(rows):
     for i, r in enumerate(rows):
         group=r.get("setGroup")
         date=r.get("date")
-        position=first.setdefault((date,group),i) if group is not None else starts.get(r.get("flowStart"),i)
-        indexed.append((position,r.get("setIndex") or r.get("flowPosition") or 0,i,r))
+        if r.get("flowAnchor") is not None:
+            position=first.setdefault((date,"session",r["flowAnchor"]),i)
+        else:
+            position=first.setdefault((date,group),i) if group is not None else starts.get(r.get("flowStart"),i)
+        indexed.append((position,r.get("flowMove",0),r.get("setIndex") or r.get("flowPosition") or 0,i,r))
     return [r for *_,r in sorted(indexed)]
 
 
@@ -69,9 +72,35 @@ def _describe(index,row,count):
         guessed=True
     else:
         duration=0
-    default=row.get("rest") is None
-    rest=(60 if row.get("phase")=="mobility" else 90) if default else _seconds(row["rest"],"组间休息")
+    value=row.get("rest")
+    if value is None and (row.get("completedSets") or row.get("failed")) and "planRestSeconds" in row:
+        value=_whole(row["planRestSeconds"],0,3600,"计划休息")
+    default=value is None
+    rest=(60 if row.get("phase")=="mobility" else 90) if default else _seconds(value,"组间休息")
     return _Set(index,row,duration,rest,count,guessed,default)
+
+
+def _recent(attempts, current, rest_remaining):
+    """Save order is evidence of a submitted set, not of when it happened.
+
+    If positions and submission order disagree, budget the more costly of
+    the two plausible transitions, including the first equipment change.
+    Never borrow a preceding slot from another identified session.
+    """
+    anchor = current.entry.get("flowAnchor")
+    if anchor is None:
+        return (attempts[-1] if attempts else None), False
+    same = [r for r in attempts if r.entry.get("flowAnchor") == anchor]
+    if not same:
+        return None, False
+    last = same[-1]
+    recorded = max(same, key=lambda r:r.entry.get("historyOrder") or 0)
+    if not recorded.entry.get("historyOrder") or last is recorded:
+        return last, False
+    def duration(item):
+        pause = item.rest if rest_remaining is None else rest_remaining
+        return pause + (CHANGE_SECONDS if item.exercise != current.exercise else 0)
+    return max((recorded,last),key=duration), True
 
 
 def _schedule(rows, counts, prior, rest_remaining, *, details=False):
@@ -138,13 +167,13 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
     if equipment is not None and not isinstance(equipment,(set,list,tuple,frozenset)):
         raise ValueError("请核对本次可用器械。")
     remaining=[]
-    prior=None
+    attempts=[]
     for i,row in enumerate(ordered(workouts)):
         count=_whole(row["sets"],1,100,"计划组数")
         done=_whole(row.get("completedSets",count if row.get("done") else 0),0,count,"已完成组数")
         info=_describe(i,row,count-done)
         if done or row.get("failed"):
-            prior=info
+            attempts.append(info)
         if not row.get("failed") and count>done:
             remaining.append(info)
     rows=remaining
@@ -168,8 +197,12 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
             return rejected("主项或热身所需器械不可用，请改选动作或更换场地。")
         if n and not item.seconds:
             return rejected("主项或热身缺少时长，请补充后试排。")
+    def basis(counts):
+        first=next(r for r,n in zip(rows,counts) if n)
+        return _recent(attempts,first,rest_remaining)
+
     def cost(counts):
-        return _schedule(rows,counts,prior,rest_remaining)[0]
+        return _schedule(rows,counts,basis(counts)[0],rest_remaining)[0]
 
     shortest=cost(required)
     minimum=ceil(shortest/60)+commute
@@ -221,13 +254,18 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
             if (r.exercise==keep)==group:
                 expand(i,r.count)
     kept,removed=_slice(rows,selection)
+    prior,ambiguous=basis(selection)
     seconds,segments=_schedule(rows,selection,prior,rest_remaining,details=True)
     assumptions=[]
     if not prior:
         assumptions.append("预留 5 分钟做准备和活动，已列热身组另计。")
     if any(r.guessed and n for r,n in zip(rows,selection)):
         assumptions.append("未填节奏时按每次 5 秒、每组至少 30 秒估算。")
-    if any(r.default_rest and n for r,n in zip(rows,selection)):
+    if ambiguous:
+        assumptions.append("记录顺序与组次不同，实际先后未确认。按两种情况中较长的休息和换械时间估算。")
+    if not ambiguous and prior and rest_remaining is None and prior.entry.get("rest") is None and not prior.default_rest:
+        assumptions.append(f"上组未计时，按当时的计划休息 {prior.rest} 秒预留。")
+    if prior and rest_remaining is None and prior.default_rest or any(r.default_rest and n for r,n in zip(rows,selection)):
         assumptions.append("未填休息时按 90 秒估算，活动度练习按 60 秒。")
     if any(s["type"] in ("setup","change") for s in segments):
         assumptions.append("准备或切换器械各按 1 分钟估算。")

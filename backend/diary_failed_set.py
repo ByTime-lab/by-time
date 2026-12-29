@@ -4,6 +4,7 @@ from collections import Counter
 
 from .diary_records import KEY_RE, require, fields, work_wire
 from .diary_sync import digest
+from . import diary_positions
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS diary_retry_link(
@@ -26,14 +27,20 @@ CREATE TABLE IF NOT EXISTS diary_training_positions(
     no_reps INTEGER NOT NULL, no_weight INTEGER NOT NULL, stamp TEXT NOT NULL,
     PRIMARY KEY(user_id,day,remote_id)
 );
-"""
+CREATE TABLE IF NOT EXISTS diary_planned_rest(
+    user_id INTEGER NOT NULL, day TEXT NOT NULL, remote_id TEXT NOT NULL,
+    seconds INTEGER NOT NULL CHECK(seconds BETWEEN 0 AND 3600),
+    PRIMARY KEY(user_id,day,remote_id),
+    FOREIGN KEY(user_id,day,remote_id) REFERENCES diary_training_positions(user_id,day,remote_id) ON DELETE CASCADE
+);
+""" + diary_positions.SCHEMA
 
 
 def _key(value):
     return isinstance(value, str) and KEY_RE.fullmatch(value)
 
 
-def _positions(values, records):
+def _positions(values, records, planning=False):
     """Validate a complete actual-only sequence. Ordinals have meaning within this snapshot only."""
     require(isinstance(values,list) and len(values) <= len(records))
     visible = {k for k,w in records.items() if isinstance(w,dict) and (w.get("completedSets") or w.get("failed"))}
@@ -41,8 +48,11 @@ def _positions(values, records):
     records_by_number = list(records)
     entries = []
     for value in values:
-        fields(value,("recordNumber","session","movementNumber","setNumber","failedWithoutReps","weightUnknown"),
+        fields(value,("recordNumber","session","movementNumber","setNumber","failedWithoutReps","weightUnknown","planRestSeconds"),
                ("recordNumber",))
+        if "planRestSeconds" in value:
+            seconds=value["planRestSeconds"]
+            require(planning and "session" in value and type(seconds) is int and 0 <= seconds <= 3600)
         number = value["recordNumber"]
         require(type(number) is int and 1 <= number <= len(records_by_number))
         key = records_by_number[number-1]
@@ -68,7 +78,7 @@ def _positions(values, records):
     return entries
 
 
-def extract(data, day, enabled, *, window=False, sessions=False):
+def extract(data, day, enabled, *, window=False, sessions=False, planning=False):
     """Consume only the negotiated, owner-scoped automatic download extension."""
     if not enabled:
         return None
@@ -103,7 +113,9 @@ def extract(data, day, enabled, *, window=False, sessions=False):
     require(all(not a["canRetry"] or counts[a["id"]] == 1 for a in links))
     meta = dict(locked=locked, links=links)
     if sessions:
-        meta["positions"] = _positions(row.pop("positions",None),records)
+        meta["positions"] = _positions(row.pop("positions",None),records,planning)
+        if planning:
+            meta["plannedPositions"] = diary_positions.extract(row,records,meta["positions"])
         proof = {x["id"]:x for x in meta["positions"]}
         for x in links:
             require(all(x[k] == proof[x["retryOf"]].get(k) for k in ("movementNumber","setNumber")))
@@ -112,7 +124,10 @@ def extract(data, day, enabled, *, window=False, sessions=False):
         # the two authorised, complete remote snapshots to each other.
         work = sorted((v["id"],digest(v["value"])) for v in row["records"] if v["kind"] == "work")
         slot = [v["value"] for v in row["records"] if v["kind"] == "slot" and v["id"] == "training"]
-        meta["projection"] = digest([day,work,slot,sorted(locked),sorted(digest(x) for x in links),meta.get("positions")])
+        scope = [day,work,slot,sorted(locked),sorted(digest(x) for x in links),meta.get("positions")]
+        if planning:
+            scope.append(meta["plannedPositions"])
+        meta["projection"] = digest(scope)
     return meta
 
 
@@ -128,6 +143,7 @@ def seal_submitted(db, uid, day, state):
 def remember(db, uid, day, version, state):
     meta = state.get("retryMetadata")
     _remember_positions(db,uid,day,version,state,meta)
+    diary_positions.remember(db,uid,day,version,state,meta)
     if meta is None or state.get("partial"):
         seal_submitted(db,uid,day,state)
         return
@@ -161,14 +177,17 @@ def _remember_positions(db,uid,day,version,state,meta):
         JOIN workouts w ON w.id=CAST(i.local_id AS INTEGER) AND w.user_id=b.user_id AND w.date=b.day
         JOIN workout_stamps s ON s.workout_id=w.id
         WHERE b.user_id=? AND b.day=? AND b.kind='work' AND b.protected=0""",(uid,day)))
-    entries=[]
+    entries,rests=[],[]
     for ordinal,x in enumerate(meta["positions"],1):
         rid=x["id"]
         if rid not in checked or rid not in current:
             continue
         entries.append((uid,day,version,rid,ordinal,x.get("session"),x.get("movementNumber"),x.get("setNumber"),
                         int(bool(x.get("failedWithoutReps"))),int(bool(x.get("weightUnknown"))),current[rid]))
+        if "planRestSeconds" in x:
+            rests.append((uid,day,rid,x["planRestSeconds"]))
     db.executemany("INSERT INTO diary_training_positions VALUES(?,?,?,?,?,?,?,?,?,?,?)",entries)
+    db.executemany("INSERT INTO diary_planned_rest VALUES(?,?,?,?)",rests)
     # A successful retry changes the row's role from prescription to actual.
     # Bind it to its original failed slot while waiting for the next readback.
     for item in state.get("failedRetries",()):
@@ -195,9 +214,11 @@ def annotate_performances(db, uid, rows):
     if not selected:
         return
     for proof in db.execute("""
-        SELECT p.*,s.workout_id AS local FROM diary_training_positions p
+        SELECT p.*,s.workout_id AS local,r.seconds AS planned_rest FROM diary_training_positions p
         JOIN diary_auto a ON a.user_id=p.user_id AND a.first<=p.day AND instr(a.scopes,'"training"')>0
         JOIN diary_features cap ON cap.user_id=p.user_id AND json_extract(cap.features,'$.trainingSessions')=1
+        LEFT JOIN diary_planned_rest r ON r.user_id=p.user_id AND r.day=p.day AND r.remote_id=p.remote_id
+          AND json_extract(cap.features,'$.trainingRest')=1
         JOIN diary_head h ON h.user_id=p.user_id AND h.day=p.day AND h.version=p.version
         JOIN diary_base b ON b.user_id=p.user_id AND b.day=p.day AND b.kind='work' AND b.remote_id=p.remote_id
         JOIN diary_identity i ON i.user_id=b.user_id AND i.kind=b.kind AND i.stable_id=b.local_id
@@ -211,6 +232,8 @@ def annotate_performances(db, uid, rows):
         if proof["session"]:
             row.update(historySession=proof["session"],historyMovement=proof["movement"],
                        historySet=proof["position"],historyOrder=proof["ordinal"])
+            if proof["planned_rest"] is not None:
+                row["planRestSeconds"]=proof["planned_rest"]
         if proof["no_reps"] and row["failed"]:
             row.update(historyMissingReps=True,historyMissingWeight=bool(proof["no_weight"]))
 

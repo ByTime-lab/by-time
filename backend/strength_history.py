@@ -70,7 +70,7 @@ def _dose(row):
             _weight(row), row.get("reps"), bool(row.get("perSide")), row.get("side"),
             row.get("durationSeconds"), row.get("distanceMeters"), row.get("minutes"),
             row.get("effort"), row.get("effortMax"), row.get("reserve"), row.get("fatigue"),
-            row.get("rest"), bool(row.get("failed")), row.get("failedReps"),
+            row.get("rest"), row.get("planRestSeconds"), bool(row.get("failed")), row.get("failedReps"),
             row["sets"] != performed(row), row.get("targets"),
             row.get("id") if _session(row) is None else None)
 
@@ -95,7 +95,7 @@ def _block(rows):
                 failureLabel=f"{misses} 次未完成" if misses else f"{attempts} 组未完成" if attempts else None,
                 sources=sources, recordIds=[r["id"] for r in rows if "id" in r], **load_totals(rows),
                 **{k: row.get(k) for k in ("effort", "effortMax", "reserve", "fatigue",
-                                          "durationSeconds", "distanceMeters", "minutes", "rest")})
+                                          "durationSeconds", "distanceMeters", "minutes", "rest","planRestSeconds")})
 
 
 def _with_volume(row):
@@ -118,8 +118,10 @@ def summarize(entries):
     first = rows[0]
     blocks = [_block(list(run)) for _, run in groupby(rows, _dose)]
     attempts = sum(b["failedAttempts"] for b in blocks)
+    local = any(row.get("historyPending") for row in rows)
     return dict(date=first["date"], exerciseId=first["exerciseId"], name=first.get("name"),
-                setGroup=first.get("setGroup"), verifiedSession=_session(first) is not None, measure=first.get("measure", "reps"),
+                setGroup=first.get("setGroup"), verifiedSession=not local and _session(first) is not None,
+                **({"pendingSync":True} if local else {}), measure=first.get("measure", "reps"),
                 perSide=bool(first.get("perSide")), side=first.get("side"),
                 recordIds=[r["id"] for r in rows if "id" in r], blocks=blocks,
                 failedAttempts=attempts, failedReps=sum(b["failedReps"] or 0 for b in blocks) or None,

@@ -190,6 +190,8 @@ def advertised(reply):
     return dict(editableRange=flags.get("editableSyncRange") is True,
                 **({"trainingSessions":True} if flags.get("failedSetRetry")=="explicit/1" and
                    flags.get("trainingSessions")=="positions/1" else {}),
+                **({"trainingRest":True} if flags.get("failedSetRetry")=="explicit/1" and
+                   flags.get("trainingSessions")=="positions/1" and flags.get("trainingRest")=="plan/1" else {}),
                 trainingClock=flags.get("trainingClock") is True,
                 **({"trainingMinutes":True} if flags.get("trainingClock") is True and
                    flags.get("trainingMinutes")=="explicit/1" else {}),
@@ -286,6 +288,8 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
         db.execute("DELETE FROM diary_retry_link WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
         db.execute("DELETE FROM diary_training_positions WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"training" not in target["scopes"]))
+        db.execute("DELETE FROM diary_planned_positions WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
         release_window_waits(db,first,"schedule" not in target["scopes"])
         db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
@@ -955,11 +959,15 @@ class Cycle:
             extra["failedSetRetry"]=1
             if self.flags.get("trainingSessions"):
                 extra["trainingSessions"]=1
+                if self.flags.get("trainingRest"):
+                    extra["trainingRest"]=1
         reply=self.request("download",args=args,**extra)
         if extra.get("revisedPhotoMeal"):
             require(reply.get("revisedPhotoMeal")=="reviewed/1","未收到单餐更正确认。")
         if extra.get("trainingSessions"):
             require(reply.get("trainingSessions")=="positions/1","未收到本次训练组次核对信息。")
+        if extra.get("trainingRest"):
+            require(reply.get("trainingRest")=="plan/1","未收到本次计划组次与休息依据。")
         if extra.get("failedSetRetry"):
             require(reply.get("failedSetRetry")=="explicit/1","未收到失败组核对信息。")
         if extra.get("trainingMinutes"):
@@ -973,7 +981,8 @@ class Cycle:
                 applied=False
         data=reply.get("result")
         self.retry_metadata=diary_failed_set.extract(data, day, extra.get("failedSetRetry")==1,
-                window=extra.get("trainingMinutes")==1,sessions=extra.get("trainingSessions")==1)
+                window=extra.get("trainingMinutes")==1,sessions=extra.get("trainingSessions")==1,
+                planning=extra.get("trainingRest")==1)
         approvals=[]
         if isinstance(data,dict) and isinstance(data.get("days"),list):
             for cloud in data["days"]:
@@ -1075,7 +1084,7 @@ class Cycle:
             previous=features(db)
             if previous!=self.flags:
                 if ("training" in self.cfg["scopes"] and any(self.flags.get(x) and not previous.get(x)
-                                                             for x in ("failedSetRetry","trainingSessions"))):
+                                                             for x in ("failedSetRetry","trainingSessions","trainingRest"))):
                     db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                                "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
                 if ("schedule" in self.cfg["scopes"] and

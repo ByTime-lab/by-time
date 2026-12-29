@@ -369,6 +369,67 @@ class ExplicitRetry(TestCase):
         self.assertFalse(self.choices())
         self.assertEqual(len(self.store.records(self.db,2,"workouts")),2)
 
+    def test_planned_rest_is_read_only_separate_from_measured_rest_and_expires(self):
+        from backend import day_fit
+        self.peer.features.update(trainingSessions="positions/1",trainingRest="plan/1")
+        self.peer.change("work","set-first",dict(self.plan,completedSets=1))
+        def deliver(q):
+            reply=self.peer(q)
+            if q["action"]=="download":
+                self.assertEqual(q.get("trainingRest"),1)
+                reply["trainingRest"]="plan/1"
+                row,=reply["result"]["days"]
+                row["plannedPositions"]=[]
+                for entry in row["positions"]:
+                    entry["planRestSeconds"]=240
+            return reply
+        self.assertFalse(self.cycle(deliver)["invalid"])
+        def snapshot():
+            return self.store.records(self.db,2,"workouts")
+        row,=[r for r in snapshot() if r["completedSets"]]
+        self.assertEqual(row["planRestSeconds"],240)
+        self.assertIsNone(row.get("rest"))
+        next_row=dict(row,id=row["id"]+999,completedSets=0,done=False)
+        next_row.pop("planRestSeconds")
+        def estimate(**values):
+            return day_fit.fit([dict(row,**values),next_row],12)
+        self.assertEqual(estimate()["seconds"],270)
+        self.assertIn("计划休息","".join(estimate()["assumptions"]))
+        self.assertEqual(estimate(rest=0)["seconds"],30)
+        self.assertEqual(estimate(rest=110)["seconds"],140)
+        self.assertEqual(day_fit.fit([row,next_row],12,rest_remaining=10)["seconds"],40)
+        with self.db:
+            self.store.write(self.db,2,"workouts","PUT",row["id"],dict(weight=99))
+        self.assertNotIn("planRestSeconds",next(x for x in snapshot() if x["id"]==row["id"]))
+        with self.db:
+            auto.disable(self.db)
+        self.assertFalse(any("planRestSeconds" in x for x in snapshot()))
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_planned_rest").fetchone())
+
+    def test_plan_rest_requires_an_acknowledged_version_and_a_completed_position(self):
+        self.peer.features.update(trainingSessions="positions/1",trainingRest="plan/1")
+        self.peer.change("work","set-first",dict(self.plan,completedSets=1))
+        def invalid(value,ack=True,linked=True):
+            def mutate(q):
+                reply=self.peer(q)
+                if q["action"]=="download":
+                    if ack:
+                        reply["trainingRest"]="plan/1"
+                    row,=reply["result"]["days"]
+                    row["plannedPositions"]=[]
+                    p=row["positions"][0]
+                    p["planRestSeconds"]=value
+                    if not linked:
+                        for k in ("session","setNumber","movementNumber"):
+                            p.pop(k)
+                return reply
+            self.assertEqual(self.cycle(mutate)["invalid"],[TODAY])
+            self.assertFalse(self.db.execute("SELECT 1 FROM diary_planned_rest").fetchone())
+        invalid(240,ack=False)
+        invalid(240,linked=False)
+        for bad in (True,-1,3601,2.4,"180",None):
+            invalid(bad)
+
     def test_history_matches_the_original_slot_and_never_changes_execution_fields(self):
         self.peer.features["trainingSessions"]="positions/1"
         self.peer.change("work","set-first",dict(self.plan,completedSets=1))

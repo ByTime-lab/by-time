@@ -552,8 +552,11 @@ class Store:
         if kind == "workouts":
             catalog = Store.exercise_map(db, uid)
             rows = db.execute(
-                "SELECT w.*, m.session_id, m.position, m.phase_override FROM (SELECT * FROM workouts"
-                + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id ORDER BY w.date,w.id", params,
+                "SELECT w.*, m.session_id, m.position, m.phase_override, json_extract(r.prescription,'$.rest') plan_rest "
+                "FROM (SELECT * FROM workouts" + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id "
+                "LEFT JOIN workout_stamps s ON w.id=s.workout_id "
+                "LEFT JOIN workout_step_restore r ON r.workout_id=w.id AND r.stamp=s.version AND r.user_id=w.user_id "
+                "ORDER BY w.date,w.id", params,
             ).fetchall()
         elif kind=="meals":
             rows = db.execute("SELECT m.*, v.revision FROM meals m JOIN meal_revisions v ON v.meal_id=m.id"
@@ -637,6 +640,8 @@ class Store:
                     if r["session_id"] is not None:
                         v.update(setGroup=r["session_id"],setIndex=r["position"],phaseOverride=r["phase_override"])
                     v.setdefault("completedSets",v["sets"] if v["done"] else 0)
+                    if r["plan_rest"] is not None and (v["completedSets"] or v.get("failed")):
+                        v["planRestSeconds"]=r["plan_rest"]
                     working = (v["completedSets"] > 0 and not v.get("failed")
                                and v.get("phase", "work") == "work" and v.get("measure", "reps") == "reps")
                     v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],working)

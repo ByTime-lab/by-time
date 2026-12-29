@@ -11,6 +11,31 @@ def row(n, **kw):
 
 
 class TimePlan(unittest.TestCase):
+    def test_recently_saved_step_can_precede_an_already_completed_third_set(self):
+        ordered=[row(1,completedSets=1,historyOrder=1,rest=240,flowAnchor=1),
+                 row(2,completedSets=1,historyOrder=3,rest=None,planRestSeconds=180,flowAnchor=1),
+                 row(3,completedSets=1,historyOrder=2,rest=60,flowAnchor=1),
+                 row(4,flowAnchor=1)]
+        fit=day_fit.fit(ordered,15)
+        self.assertEqual((fit["segments"][0]["seconds"],fit["segments"][0]["rowId"]),(180,2))
+        self.assertTrue(any("记录顺序" in s for s in fit["assumptions"]))
+        timed=day_fit.fit(ordered,15,rest_remaining=17)
+        self.assertEqual(timed["segments"][0]["seconds"],17)
+        self.assertFalse(any("按当时" in s for s in timed["assumptions"]))
+
+    def test_ambiguous_recent_save_is_conservative_within_one_session(self):
+        rows=[row(1,completedSets=1,historyOrder=1,rest=240,flowAnchor=1),
+              row(2,completedSets=1,historyOrder=3,rest=90,flowAnchor=1),
+              row(3,completedSets=1,historyOrder=2,rest=200,flowAnchor=1),
+              row(4,flowAnchor=1)]
+        result=day_fit.fit(rows,20)
+        self.assertEqual(result["segments"][0]["seconds"],200)
+        self.assertTrue(any("记录顺序" in s for s in result["assumptions"]))
+        self.assertFalse(day_fit.fit(rows,3)["feasible"])
+        unrelated=[row(99,completedSets=1,historyOrder=9,flowAnchor=99,rest=900)]
+        same=day_fit.fit(rows+unrelated,20)
+        self.assertEqual(same["seconds"],result["seconds"])
+
     def test_split_remainder_precedes_later_movement_for_iterators(self):
         rows=[row(1,completedSets=1,flowStart=1,flowPosition=1),row(2,exerciseId=13),
               row(3,sets=2,flowStart=1,flowPosition=2)]

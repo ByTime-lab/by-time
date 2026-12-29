@@ -75,5 +75,41 @@ await runBrowser(async({js,send,view,wait,click,fill,language,shot,url})=>{
     if(!canUndo)assert.match(await js('document.querySelector("dialog").innerText'),/原日记/);
     await close();
   }
+  // The second set was re-entered after the third. The fourth is still
+  // next, while a correction must target the just-added second set.
+  const resumed=(lastId,pending=false)=>js(`(async()=>{
+    const s=await fetch('/api/state?mode=demo').then(r=>r.json());
+    const original=s.workouts.find(w=>w.date===s.today&&w.id===s.agenda.exercise);
+    const row=(id,pos,kg,order,anchor=931)=>({...original,id,weight:kg,flowStart:anchor,flowAnchor:anchor,
+      flowMove:1,flowPosition:pos,flowSize:4,sets:1,reps:5,phase:'work',measure:'reps',
+      completedSets:order?1:0,done:Boolean(order),historyOrder:order,
+      historyPending:pos===2&&${pending},setGroup:undefined,setIndex:undefined});
+    s.workouts=[row(931,1,95,1),row(932,3,75,2),row(933,4,70,null),row(934,2,76,3),
+                row(935,1,60,4,935)];
+    s.agenda.exercise=933;s.agenda.total=4;s.agenda.completed=3;
+    s.agenda.items.find(i=>i.key==='training').status='active';
+    s.focus={startedAt:Date.now()/1000-60,restUntil:0,version:1,lastId:${lastId}};
+    window.attempts=[];
+    await window.ByTimeFocus.open({mode:s.mode,state:s,refresh:async()=>s,
+      api:async(route,opts)=>{
+        if(route==='state')return s;
+        if(route!=='workout-step')throw Error('非预期请求');
+        window.attempts.push(JSON.parse(opts.body));return {};
+      }});
+    return document.querySelector('[data-focus-last]').innerText;
+  })()`);
+  await view(390,844);
+  const last=await resumed(null);
+  assert.match(last,/刚记录/);assert.match(last,/76 公斤/);
+  assert.match(await js('document.querySelector("dialog").innerText'),/4 \/ 4/);
+  await language('补录第二组');await click('[data-focus-do=correct]');
+  await fill('#focus-weight','77');
+  await js('document.querySelector("dialog form").requestSubmit()');
+  await wait(()=>js('window.attempts.length===1'),'未保存更正');
+  assert.equal(await js('window.attempts[0].id'),934);
+  await close();
+  const active=await resumed(932);
+  assert.match(active,/上组/);assert.match(active,/75 公斤/);await close();
+  assert.match(await resumed(null,true),/待同步核对/);await close();
   console.log('合成跨端重试入口通过，回车不确认，计数只送一次，暂不支持时只给原日记核对。');
 },{agentDemo:true});

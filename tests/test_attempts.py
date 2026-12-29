@@ -47,6 +47,39 @@ class AttemptDetails(TestCase):
             self.assertTrue(workout_sets.step(self.store, self.db, 2, cmd)["alreadySaved"])
         return result["id"]
 
+    def test_plan_is_not_a_measured_pause_or_an_effort_report(self):
+        from backend.diary_records import work_wire
+        from backend import day_fit
+        for n in (1,3):
+            with self.subTest(n=n):
+                ident=self.plan(sets=n,rest=240,effort=7,effortMax=8,reserve=2)
+                self.submit(ident,"complete")
+                row=next(w for w in self.rows() if w["id"]==ident)
+                self.assertEqual(row["planRestSeconds"],240)
+                self.assertEqual((row["sets"],row["completedSets"]),(1,1))
+                self.assertFalse(any(row.get(k) is not None for k in ("rest","effort","effortMax","reserve")))
+                self.assertFalse(set(work_wire(row,False)) & {"rpe","rpeMax","rir","restSeconds","planRestSeconds"})
+                if n>1:
+                    group=[w for w in self.rows() if w.get("setGroup")==row["setGroup"]]
+                    self.assertEqual([w.get("rest") for w in group],[None,240,240])
+                    self.assertEqual(day_fit.fit(group,12)["seconds"],540)
+                self.submit(ident,"correct",effort=9,reserve=1)
+                corrected=next(w for w in self.rows() if w["id"]==ident)
+                self.assertEqual((corrected["planRestSeconds"],corrected["effort"],corrected["reserve"]),(240,9,1))
+                self.submit(ident,"undo")
+                original=next(w for w in self.rows() if w["id"]==ident)
+                self.assertEqual((original["rest"],original["effort"],original["effortMax"],original["reserve"]),(240,7,8,2))
+                self.assertNotIn("planRestSeconds",original)
+
+    def test_failed_attempt_retains_only_the_declared_plan_rest(self):
+        ident=self.plan(sets=1,rest=0)
+        self.submit(ident,"fail")
+        failure=next(w for w in self.rows() if w.get("failed"))
+        self.assertIsNone(failure["rest"])
+        self.assertEqual(failure["planRestSeconds"],0)
+        self.submit(failure["id"],"undo")
+        self.assertEqual(self.rows()[0]["rest"],0)
+
     def test_last_rep_failed_correction_preserves_siblings_and_volume(self):
         first = self.plan()
         self.submit(first, "complete")
