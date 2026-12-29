@@ -24,13 +24,15 @@ def _seconds(value, name):
 
 def ordered(rows):
     """Do not let a later edit to a numbered set change its place."""
+    rows=list(rows)
     first={}
+    starts={r.get("id"):i for i,r in enumerate(rows) if r.get("id") is not None}
     indexed=[]
     for i, r in enumerate(rows):
         group=r.get("setGroup")
         date=r.get("date")
-        position=first.setdefault((date,group),i) if group is not None else i
-        indexed.append((position,r.get("setIndex") or 0,i,r))
+        position=first.setdefault((date,group),i) if group is not None else starts.get(r.get("flowStart"),i)
+        indexed.append((position,r.get("setIndex") or r.get("flowPosition") or 0,i,r))
     return [r for *_,r in sorted(indexed)]
 
 

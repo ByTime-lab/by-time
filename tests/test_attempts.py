@@ -1,6 +1,6 @@
 """Synthetic training sets. A missed repetition does not erase the repetitions before it."""
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -165,3 +165,44 @@ class AttemptDetails(TestCase):
         self.assertEqual([(w["sets"],w["completedSets"],w["reps"],w.get("failedReps")) for w in other.rows()],
                          [(1,1,4,1),(2,0,5,None)])
         self.assertEqual(other.sync()["outgoing"],0)
+
+    def test_both_computers_continue_the_same_exercise_after_local_and_remote_steps(self):
+        from backend import strength_history
+        shared={}
+        pc=Desktop(self,self.other,shared)
+        peer=Desktop(self,self.store,shared)
+        self.db,self.store=pc.db,pc.store
+        move=dict(phase="正式",kg=95,reps=5,sets=3,measure="reps",completedSets=0)
+        pc.journal.change("work","press-first",dict(move,name="平板卧推"))
+        pc.journal.change("work","next-row",dict(move,name="坐姿划船"))
+        self.assertEqual(pc.sync()["incoming"],2)
+        self.assertEqual(peer.sync()["incoming"],2)
+        first=self.rows()[0]["id"]
+        def expect(device,n):
+            rows=device.rows()
+            agenda=daily_tasks.timeline(device.db,2,dict(today=TODAY,metrics=[],meals=[],workouts=rows))
+            next_row=next(w for w in rows if w["id"]==agenda["exercise"])
+            self.assertEqual((next_row["name"],next_row.get("flowPosition"),next_row.get("flowSize")),
+                             ("平板卧推",n,3))
+            return next_row["id"]
+        self.submit(first,"complete",weight=95)
+        second=expect(pc,2)
+        self.assertFalse(pc.sync()["invalid"])
+        self.assertFalse(peer.sync()["invalid"])
+        expect(peer,2)
+        self.submit(second,"complete",weight=95)
+        self.assertFalse(pc.sync()["invalid"])
+        self.assertFalse(peer.sync()["invalid"])
+        for device in (pc,peer):
+            third=expect(device,3)
+            self.assertNotEqual(third,first)
+            snapshot=strength_history.latest_actual(device.rows(),dict(exerciseId=4,weight=95,reps=5,
+                date=(date.today()+timedelta(days=1)).isoformat()))
+            self.assertEqual(snapshot["sets"],2)
+            self.assertEqual(snapshot["blocks"][0]["sets"],2)
+        self.submit(third,"complete",weight=95)
+        self.assertFalse(pc.sync()["invalid"])
+        self.assertFalse(peer.sync()["invalid"])
+        for device in (pc,peer):
+            agenda=daily_tasks.timeline(device.db,2,dict(today=TODAY,metrics=[],meals=[],workouts=device.rows()))
+            self.assertEqual(next(w["name"] for w in device.rows() if w["id"]==agenda["exercise"]),"坐姿划船")

@@ -428,6 +428,51 @@ def revision(db, uid, workouts):
     return _digest([uid, sequence, diary_guard.stamp(db, uid), workouts, tasks, stamps])
 
 
+def annotate_steps(db, uid, rows):
+    """Reconstruct a verified execution chain without exposing its remote keys.
+
+    A new remainder gets a later local row number than other exercises.
+    The transfer keys and the pending split, not matching names or weights,
+    identify which original movement it belongs to. Keep editor membership
+    separate: a pending remainder may represent several future sets.
+    """
+    if len(rows)<2:
+        return
+    from .diary_sync import digest
+    selected={r["id"]:r for r in rows if not r.get("setGroup") and not r.get("failed")}
+    if len(selected)<2:
+        return
+    by_key={}
+    for ident,day,key in db.execute("""
+        SELECT CAST(i.local_id AS INTEGER),COALESCE(b.day,s.day),COALESCE(b.remote_id,i.stable_id)
+        FROM diary_identity i
+        LEFT JOIN diary_base b ON b.user_id=i.user_id AND b.kind=i.kind AND b.local_id=i.stable_id
+        LEFT JOIN diary_work_splits s ON s.user_id=i.user_id AND s.remainder=CAST(i.local_id AS INTEGER)
+        WHERE i.user_id=? AND i.kind='work' AND (b.protected=0 OR s.day IS NOT NULL)
+          AND COALESCE(b.day,s.day) BETWEEN ? AND ?""",
+        (uid,rows[0]["date"],rows[-1]["date"])):
+        row=selected.get(ident)
+        if row and row["date"]==day:
+            by_key[day,key]=ident
+    next_id={}
+    for (day,key),ident in by_key.items():
+        current=selected[ident]
+        if current["sets"]!=1 or current["completedSets"]!=1:
+            continue
+        child=by_key.get((day,digest(["remaining/1",day,key])[:32]))
+        if child and current["exerciseId"]==selected[child]["exerciseId"]:
+            next_id[ident]=child
+    for start in set(next_id)-set(next_id.values()):
+        chain=[start]
+        while chain[-1] in next_id and len(chain)<=100:
+            chain.append(next_id[chain[-1]])
+        length=sum(selected[i]["sets"] for i in chain)
+        if length>100:
+            continue
+        for pos,i in enumerate(chain,1):
+            selected[i].update(flowStart=start,flowPosition=pos,flowSize=length)
+
+
 def _split_linked_step(store, db, uid, workout):
     """Keep the stable key on the actual. Leave the original dose on the remainder."""
     linked=db.execute("""SELECT COALESCE(b.remote_id,i.stable_id) FROM diary_identity i LEFT JOIN diary_base b

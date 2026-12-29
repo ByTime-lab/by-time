@@ -645,6 +645,8 @@ class Store:
                     if v.get("weightUnknown") or v.get("side") or v.get("failedReps") or catalog[v["exerciseId"]]["kind"] != "力量":
                         v["e1rm"] = None
                 out.append(v)
+        if kind=="workouts":
+            workout_sets.annotate_steps(db,uid,out)
         return out
 
     @staticmethod

@@ -11,6 +11,11 @@ def row(n, **kw):
 
 
 class TimePlan(unittest.TestCase):
+    def test_split_remainder_precedes_later_movement_for_iterators(self):
+        rows=[row(1,completedSets=1,flowStart=1,flowPosition=1),row(2,exerciseId=13),
+              row(3,sets=2,flowStart=1,flowPosition=2)]
+        self.assertEqual([r["id"] for r in day_fit.ordered(iter(rows))],[1,3,2])
+
     def test_whole_set_cost_with_prep_switches_rests_and_commute(self):
         work=[row(1,sets=4,rest=240),row(2,exerciseId=13,name="坐姿划船",sets=4,rest=100),
               row(3,exerciseId=17,name="提踵",sets=3)]

@@ -9,7 +9,7 @@ from . import (daily_tasks, day_fit, diary_guard, meal_budget, meal_changes, met
 from .diary_sync import digest
 
 ROW_KEYS=("id","name","exerciseId","sets","reps","weight","weightUnknown","completedSets","done",
-          "failed","failedReps","side","perSide","setGroup","setIndex","phase","setRole","measure",
+          "failed","failedReps","side","perSide","setGroup","setIndex","flowStart","flowPosition","flowSize","phase","setRole","measure",
           "rest","minutes","durationSeconds","distanceMeters","effort","reserve","fatigue","equipment")
 
 

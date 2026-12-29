@@ -24,6 +24,10 @@ def _attempted(row):
     return bool(performed(row) or row.get("failed") or row.get("failedReps"))
 
 
+def _session(row):
+    return ("linked",row["flowStart"]) if row.get("flowStart") else row.get("setGroup")
+
+
 def _sessions(rows):
     """Order like the set editor. Legacy adjacent entries have no verified session ID."""
     # Keep movement boundaries *before* filtering. A second visit to the same
@@ -31,7 +35,7 @@ def _sessions(rows):
     groups = {}
     previous = None
     for index, row in sorted(enumerate(rows), key=lambda x: (x[1]["date"], x[1].get("id", x[0]))):
-        key = (row["date"], row["exerciseId"], row.get("setGroup"))
+        key = (row["date"], row["exerciseId"], _session(row))
         if key[-1] is None:
             if key != previous:
                 start = index
@@ -41,7 +45,7 @@ def _sessions(rows):
         groups.setdefault(group, []).append(row)
         previous = key
     for entries in reversed(groups.values()):
-        yield sorted(entries, key=lambda row: row.get("setIndex", 0))
+        yield sorted(entries, key=lambda row: row.get("setIndex", row.get("flowPosition",0)))
 
 
 def _dose(row):
@@ -53,7 +57,7 @@ def _dose(row):
             row.get("effort"), row.get("effortMax"), row.get("reserve"), row.get("fatigue"),
             row.get("rest"), bool(row.get("failed")), row.get("failedReps"),
             row["sets"] != performed(row), row.get("targets"),
-            row.get("id") if row.get("setGroup") is None else None)
+            row.get("id") if _session(row) is None else None)
 
 
 def _block(rows):
@@ -64,7 +68,7 @@ def _block(rows):
     reps = row.get("reps") if measure == "reps" else None
     misses = sum(r.get("failedReps") or 0 for r in rows) or None
     attempts = sum(bool(r.get("failed") or r.get("failedReps")) for r in rows)
-    sources = [dict(id=r.get("id"), setIndex=r.get("setIndex"), plannedSets=r["sets"],
+    sources = [dict(id=r.get("id"), setIndex=r.get("setIndex",r.get("flowPosition")), plannedSets=r["sets"],
                     completedSets=performed(r), failedReps=r.get("failedReps")) for r in rows]
     return dict(exerciseId=row["exerciseId"], measure=measure, unit="kg" if measure == "reps" else None,
                 phase=row.get("phase", "work"), setRole=row.get("setRole"), perSide=bool(row.get("perSide")),
@@ -117,7 +121,7 @@ def _loads(rows, reps):
         # Successful reps still count towards history and volume. A set
         # containing a missed rep must not set the next prescription.
         if performed(row) and not row.get("failedReps") and row["reps"] >= reps:
-            legacy = index if row.get("setGroup") is None else None
+            legacy = index if _session(row) is None else None
             grouped[(row.get("setRole"), _weight(row), row["reps"], legacy)].append(row)
     for (role, weight, completed_reps, _), entries in grouped.items():
         yield dict(weight=weight, weightUnknown=weight is None, setRole=role,
@@ -263,7 +267,7 @@ def _best_dose(entries, target):
         if not performed(row) or _weight(row) is None:
             continue
         group = (row.get("setRole"), row["weight"], row["reps"],
-                 row["id"] if row.get("setGroup") is None else None)
+                 row["id"] if _session(row) is None else None)
         groups[group].append(row)
     best = None
     for (role, weight, reps, _), rows in groups.items():
