@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS diary_decision(
  user_id INTEGER PRIMARY KEY REFERENCES diary_auto(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, review_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL
 );
+-- A reviewed portion can replace only the exact local version previously
+-- released to this device. No meal, account, task or analysis text is stored.
+CREATE TABLE IF NOT EXISTS diary_meal_receipts(
+ user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
+ meal_id INTEGER PRIMARY KEY REFERENCES meals(id) ON DELETE CASCADE,
+ version INTEGER NOT NULL, proof TEXT NOT NULL
+);
 UPDATE diary_decision SET payload='{}' WHERE state='stale' AND payload<>'{}';
 CREATE TABLE IF NOT EXISTS diary_dirty(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,
@@ -192,6 +199,10 @@ def advertised(reply):
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device",
+                 **({"revisedPhotoMeal":True} if flags.get("revisedPhotoMeal")=="reviewed/1" and
+                    flags.get("reviewMealTask")=="explicit/1" and
+                    flags.get("movementDescriptions") is True and
+                    flags.get("reviewMealRelease")=="per-meal-device" else {}),
                 confirmedPhotoMeal=flags.get("confirmedPhotoMeal")=="single-use/1",
                 **{name:True for name in ("reviewMealTask","photoMealTask","attemptDetails","failedSetRetry")
                    if flags.get(name)=="explicit/1"})
@@ -923,12 +934,19 @@ class Cycle:
 
     def download(self, day, probe=None):
         cfg=one(self.cfg,day)
+        permission=None
         args={**cfg,"known":{},"account":self.cfg["account"],"protocol":sync.PROTOCOL}
         extra={"assistant":1} if self.flags.get("assistant") and "reviews" in cfg["scopes"] else {}
         if extra and self.flags.get("perMeal") and "meals" in cfg["scopes"]:
             extra["reviewMeals"]=1
             if self.flags.get("reviewMealTask"):
                 extra["menuLinks"]=1
+                if self.flags.get("revisedPhotoMeal"):
+                    from . import diary_guard
+                    with self.locked() as db:
+                        permission=diary_guard.stamp(db,UID)
+                    if permission:
+                        extra["revisedPhotoMeal"]=1
         if probe:
             extra["checkBatch"]=probe
         if self.flags.get("trainingMinutes") and "schedule" in cfg["scopes"]:
@@ -938,6 +956,8 @@ class Cycle:
             if self.flags.get("trainingSessions"):
                 extra["trainingSessions"]=1
         reply=self.request("download",args=args,**extra)
+        if extra.get("revisedPhotoMeal"):
+            require(reply.get("revisedPhotoMeal")=="reviewed/1","未收到单餐更正确认。")
         if extra.get("trainingSessions"):
             require(reply.get("trainingSessions")=="positions/1","未收到本次训练组次核对信息。")
         if extra.get("failedSetRetry"):
@@ -962,7 +982,8 @@ class Cycle:
                 require(extra.get("reviewMeals")==1 and len(data["days"])==1)
                 from . import diary_assistant
                 approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day,
-                                                          menu_links=extra.get("menuLinks")==1)
+                                                          menu_links=extra.get("menuLinks")==1,
+                                                          correction_grant=permission)
         return data,approvals,applied
 
     def process(self, day):
@@ -1062,7 +1083,8 @@ class Cycle:
                          self.flags.get("trainingMinutes")!=previous.get("trainingMinutes"))):
                     db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                                "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
-                if self.flags.get("perMeal") and not previous.get("perMeal") and {"meals","reviews"}<=set(self.cfg["scopes"]):
+                if ({"meals","reviews"}<=set(self.cfg["scopes"]) and
+                        any(self.flags.get(k) and not previous.get(k) for k in ("perMeal","revisedPhotoMeal"))):
                     # Re-evaluate protected rows once after an upgrade, even if
                     # ordinary snapshots already have the current version.
                     db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_reviews "
