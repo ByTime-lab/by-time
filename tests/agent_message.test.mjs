@@ -16,7 +16,7 @@ test('单次对话中的原餐只定位一次，确认仍复查原日记快照�
   f.calls.length=0;
   const r=await a.confirm(p,yes);
   assert.equal(r.status,'saved');
-  assert.deepEqual(f.calls.map(c=>c.name),['connect','estimate_meal','history','update_meals','history']);
+  assert.deepEqual(f.calls.map(c=>c.name),['connect','estimate_meal','history','connect','update_meals','history']);
   f.calls.length=0;
   const withChanges=await a.prepare({...change,grams:120});
   f.day().meals[0].description='后改的一句内容';
@@ -141,7 +141,7 @@ test('午餐米饭改成 150 克，今天还剩多少热量？只改原餐并按
   assert.equal(f.writes()[0].args.updates[0].id,id);assert.equal(f.writes()[0].args.version,2);
   const calls=f.calls.map(c=>c.name),at=calls.indexOf('update_meals');
   assert.equal(calls[0],'connect');assert.ok(calls.slice(0,at).includes('estimate_meal'));
-  assert.equal(calls[at-1],'history');assert.equal(calls[at+1],'history');
+  assert.deepEqual(calls.slice(at-2,at+2),['history','connect','update_meals','history']);
   assert.doesNotMatch(JSON.stringify([r,f.calls]),/私密描述/);
   const back=await a.undo(r,yes);
   assert.equal(back.status,'saved');assert.equal(back.chart.actual.kcal,430);assert.equal(back.version,4);

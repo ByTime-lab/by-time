@@ -136,6 +136,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   const generation=access.generation;
   const initialTools=new Set(access.tools);
   const initialWrite=access.write instanceof Set ? new Set(access.write) : new Set();
+  const hadSchemas=Object.hasOwn(access,'inputSchemas');
   const used=new Map();
   function assertScope(envelope) {
     // Explicit logout invalidates all outstanding drafts under this grant.
@@ -192,11 +193,37 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     visit(value,0);
     assertScope();
   }
-  async function call(name,args={},write=false) {
+  // A slow read can finish on the next diary day. A successful connection
+  // is fresh for the very next operation only, never after another tool call.
+  let request=0,checked=-1,stale=false;
+  // Revalidate the exact fields inspected by the training adapter, including
+  // fields of an earlier attempt that the new payload would otherwise clear.
+  const dependencies=[];
+  const depend=probe=>(...args)=>{
+    if(!probe(...args))return false;
+    dependencies.push(()=>probe(...args));
+    return true;
+  };
+  async function call(name,args={},write=false,confirm) {
     const tool=allow(name,write);
     used.set(tool,write);
     const input=structuredClone(args);
-    if(write&&beforeWrite)requireValid(beforeWrite()===true,'authorization');
+    if(write){
+      requireValid(connectedDay&&!stale,'conflict');
+      if(checked!==request){
+        try{await connect()}
+        catch(e){
+          // The write has not been dispatched. Lost connectivity here is
+          // not a missing write acknowledgment and needs a new preview.
+          if(maybe(e)==='failed')throw new DiaryIssue('conflict');
+          throw e;
+        }
+      }
+      requireValid(!stale&&checked===request,'conflict');
+      if(beforeWrite)requireValid(beforeWrite()===true,'authorization');
+      if(confirm)requireValid(confirm()===true,'authorization');
+      requireValid(dependencies.every(valid=>valid()),'unsupported');
+    }
     if((name==='next_plan'||name==='schedule')&&Object.hasOwn(input,'adjustDay'))
       requireValid(hasDayAdjustment(),'unsupported');
     if(name==='next_plan'&&Object.hasOwn(input,'trimRemaining')||name==='schedule'&&input.adjustDay?.action==='trim')
@@ -211,6 +238,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     }
     allow(name,write);
     let raw;
+    ++request;
     try { raw=await invoke(tool,input,access); }
     catch { allow(name,write); throw new DiaryIssue('failed'); }
     allow(name,write);
@@ -257,7 +285,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   // schemas. If provided, incomplete or conflicting declarations fail closed.
   // No schema means the host still uses the baseline log_day contract.
   const declared=(name,field)=>{
-    if(!Object.hasOwn(access,'inputSchemas'))return true;
+    if(!Object.hasOwn(access,'inputSchemas'))return !hadSchemas;
     const key='bytime_'+name;
     const schema=access.inputSchemas;
     if(!object(schema)||!Object.hasOwn(schema,key))return false;
@@ -333,9 +361,12 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   }
   let connectedDay;
   async function connect() {
+    const expected=request+1;
     const c=await call('connect');
     requireValid(c.diaryConnected===true,'authorization');
     requireValid(validDate(c.today)&&c.timezone==='Asia/Shanghai','unsupported');
+    if(connectedDay!==undefined&&connectedDay!==c.today)stale=true;
+    requireValid(!stale,'conflict');
     // Only this declaration guarantees resolve_analysis accepts a task ID.
     // Older servers support a distinct task-bound log_day operation.
     mealTaskResolution=c.desktopSync?.reviewMealTask==='explicit/1';
@@ -346,6 +377,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     mealRelease=c.desktopSync?.reviewMealRelease==='per-meal-device';
     revisedMeal=c.desktopSync?.revisedPhotoMeal==='reviewed/1';
     connectedDay=c.today;
+    checked=expected;
     return c.today;
   }
   async function day(date,{confirmMealAbsence=false,forMeal=false}={}) {
@@ -413,7 +445,8 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     return copy;
   }
   return {allow,call,connect,day,access,generation,get connectedDay(){return connectedDay},
-    assertScope,hasAttemptDetails,hasFailedSetAction,hasDayAdjustment,hasTrimRemaining,
+    assertScope,hasAttemptDetails:depend(hasAttemptDetails),hasFailedSetAction:depend(hasFailedSetAction),
+    hasDayAdjustment,hasTrimRemaining,
     hasLogVersion,hasMealRelease,hasOccurrence:()=>declared('log_day','occurrence'),
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
@@ -605,8 +638,16 @@ export function createDiary(host,{projectDay}={}) {
   // choices before the first preview, not just when the user eventually saves.
   let portionOwner;
   try{portionOwner=diarySession(host)}catch{/* Unavailable adapters cannot correct existing rows. */}
-  async function withWrite(work){
-    const s=diarySession(host);
+  async function withWrite(work,options){
+    // The options belong to this invocation only. Do not retain approval in
+    // the receipt, or carry it into a later retry or undo.
+    const s=diarySession(options===undefined?host:{
+      getAccess:host.getAccess,invoke:host.invoke,beforeWrite(){
+        try{
+          return readPortionFields(options,['confirm']).confirm===true&&
+            (!host.beforeWrite||host.beforeWrite()===true);
+        }catch{return false}
+      }});
     if(writing.has(s.access))return result('conflict');
     writing.add(s.access);
     try{return await work(s)}
@@ -680,7 +721,7 @@ export function createDiary(host,{projectDay}={}) {
     let ack;
     try {ack=await s.call(name,args,true);}
     catch(err) {
-      if(['authorization','unsupported','rejected'].includes(maybe(err)))return result(maybe(err));
+      if(['authorization','unsupported','rejected','conflict'].includes(maybe(err)))return result(maybe(err));
       return finish(s,state,null,true);
     }
     return finish(s,state,ack,false);
@@ -759,7 +800,7 @@ export function createDiary(host,{projectDay}={}) {
         if(prior.source)input.source=prior.source==='实测'?'估算':prior.source;
       }else requireValid(!existing.length,'conflict');
       return prepare(s,d,{op:'add',input,structured:true,taskId:q.taskId},q.again?crypto.randomUUID():undefined);
-    });
+    },options);
   });
   // Preview by slot + 1-based meal number. The public preview contains no
   // original descriptions, notes, device references or task identifiers.
@@ -801,7 +842,7 @@ export function createDiary(host,{projectDay}={}) {
       // Only forward the already displayed catalogue values to the calculator.
       // prepare revalidates the entire original day immediately before writing.
       return prepare(s,state.d,state.edit);
-    });
+    },options);
   });
   function extra() {
     const event=Object.freeze({});
@@ -830,7 +871,7 @@ export function createDiary(host,{projectDay}={}) {
       return prepare(s,d,mealIntent(d,intent,event?.id),event?.id);
     });
   });
-  const undo = receipt => safe(()=>withWrite(async s=>{
+  const undo = (receipt,options) => safe(()=>withWrite(async s=>{
     const state=receipts.get(receipt);
     if(!state||receipt.status!=='saved'||!state.id)return result('clarify');
     requireValid(s.access===state.access&&s.generation===state.generation,'authorization');
@@ -843,8 +884,8 @@ export function createDiary(host,{projectDay}={}) {
     const edit=state.edit.op==='add'?{op:'remove',id:m.id,taskId:state.edit.taskId}:
       {op:'change',id:m.id,input:state.edit.original,original:state.edit.input};
     return prepare(s,d,edit);
-  }));
-  const retry = receipt => safe(()=>withWrite(async s=>{
+  },options));
+  const retry = (receipt,options) => safe(()=>withWrite(async s=>{
     const state=receipts.get(receipt);
     if(!state||receipt.status!=='pending')return result('clarify');
     requireValid(s.access===state.access&&s.generation===state.generation,'authorization');
@@ -857,6 +898,6 @@ export function createDiary(host,{projectDay}={}) {
     if(!sameSnapshot(d,state.before))return result('conflict');
     if(state.edit.projection)return prepare(s,d,structuredClone(state.edit));
     return commit(s,state);
-  }));
+  },options));
   return {said,undo,retry,extra,correctPortion,serving};
 }

@@ -147,7 +147,7 @@ test('断线后读回正确记录，不吞掉同时编辑的更新，不把异�
   assert.equal(saved.status,'recovered');
   assert.equal(f.writes().length,1);
   assert.equal(f.readCount,3);
-  assert.deepEqual(f.calls.slice(-3).map(x=>x.name),['nutrition','log_day','history']);
+  assert.deepEqual(f.calls.slice(-4).map(x=>x.name),['nutrition','connect','log_day','history']);
   assert.ok(!JSON.stringify(saved).includes('内部说明'));
   f.after=()=>{ f.version++;f.meals[0].items[0].grams=200;throw Error('conflict') };
   assert.equal((await f.client.said('米饭其实是125克')).status,'conflict');

@@ -900,12 +900,16 @@ export function createAnalysis(host){
     }
     return freeze(result(recovered||ack?.duplicate?'recovered':'saved',info));
   }
-  async function write(s,state){
-    permissions(s,state);
-    if(state.mealTaskId)verify(state.legacyLog===!s.hasMealTaskResolution()&&(!state.legacyLog||s.hasMealTaskLog()));
-    current(s,state.before.day.date,state.before.day.version);
+  async function write(s,state,confirmed){
+    function allowed(){
+      permissions(s,state);
+      if(state.mealTaskId)verify(state.legacyLog===!s.hasMealTaskResolution()&&(!state.legacyLog||s.hasMealTaskLog()));
+      current(s,state.before.day.date,state.before.day.version);
+      return confirmed();
+    }
+    check(allowed(),'authorization');
     let ack;
-    try{ack=await s.call(state.legacyLog?'log_day':state.action?RESOLVE:SAVE,state.params,true)}
+    try{ack=await s.call(state.legacyLog?'log_day':state.action?RESOLVE:SAVE,state.params,true,allowed)}
     catch(e){
       if(problem(e)!=='failed')throw e;
       return readback(s,state,null,true);
@@ -934,8 +938,8 @@ export function createAnalysis(host){
       verify(equal(await estimate(s,p.analysis.dish),state.estimate));
     verify(equal(await snapshot(s,before.day.date,p?.analysis.kind===PHOTO),before));
   }
-  const submit=(map,view,options)=>safe(async()=>{
-    options=data(options);
+  const submit=(map,view,approval)=>safe(async()=>{
+    const options=data(approval);
     check(fields(options,['confirm'])&&options.confirm===true);
     return transaction(map,view,async(s,state)=>{
       permissions(s,state);
@@ -949,11 +953,11 @@ export function createAnalysis(host){
       }
       await recheck(s,state);
       map.delete(view);
-      return write(s,state);
+      return write(s,state,()=>equal(data(approval),options));
     });
   });
-  const resolve=(view,options)=>safe(async()=>{
-    options=data(options);
+  const resolve=(view,approval)=>safe(async()=>{
+    const options=data(approval);
     check(fields(options,['action','confirm','planNumber'])&&options.confirm===true&&[KEEP,RECORD,REMOVE].includes(options.action));
     const action=options.action;
     return transaction(items,view,async(s,state)=>{
@@ -995,7 +999,7 @@ export function createAnalysis(host){
           {...params,taskId:mealTaskId};
       }
       items.delete(view);
-      return write(s,{action,params,before,p,estimate:numeric,today,mealTaskId,legacyLog});
+      return write(s,{action,params,before,p,estimate:numeric,today,mealTaskId,legacyLog},()=>equal(data(approval),options));
     });
   });
   // Device consent is a separate, one-meal decision. Keep the recipient
@@ -1081,7 +1085,7 @@ export function createAnalysis(host){
       const issue=async duplicateOnly=>{
         check(equal(data(options),approval),'authorization');
         check(capable(),'unsupported');
-        try{ack=await s.call(RESOLVE,params,true)}
+        try{ack=await s.call(RESOLVE,params,true,()=>equal(data(options),approval))}
         catch(e){if(problem(e)!=='failed')throw e}
         if(ack)verify(ack.date===date&&ack.version===before.day.version+1&&typeof ack.duplicate==='boolean'&&
           (!duplicateOnly||ack.duplicate)&&equal(ack.ids,[mealId])&&
@@ -1124,7 +1128,7 @@ export function createAnalysis(host){
     if(prior){
       check(view.status==='preview'&&fields(q,['confirm'])&&q.confirm===true);
       corrections.delete(view);
-      return retainCorrection(prior,await prior.correctPortion(view,q));
+      return retainCorrection(prior,await prior.correctPortion(view,options));
     }
     check(fields(q,['mealNumber','foodId','grams','confirm'])&&q.confirm===false);
     const state=items.get(view),s=session(state);
@@ -1148,7 +1152,7 @@ export function createAnalysis(host){
     const q=data(options);
     check(diary&&fields(q,['confirm'])&&q.confirm===true);
     corrections.delete(receipt);
-    return retainCorrection(diary,await diary[action](receipt));
+    return retainCorrection(diary,await diary[action](receipt,options));
   });
   return Object.freeze({list,prepare,resolve,correctPortion,prepareRelease,release,confirm:(draft,options)=>submit(drafts,draft,options),
     retry:(receipt,options)=>follow(receipt,options,'retry'),undoCorrection:(receipt,options)=>follow(receipt,options,'undo')});

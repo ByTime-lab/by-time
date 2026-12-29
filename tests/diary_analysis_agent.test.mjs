@@ -421,6 +421,45 @@ test('单餐授权同时双击只发一次，核对后仍不宣称电脑已接�
   assert.equal(f.writes().length,3);
 });
 
+test('新连接恰在提交前跨日、减少设备或改变能力，不重用旧单餐授权',async()=>{
+  for(const fault of ['midnight','count','version','grant']){
+    const f=await forRelease(),a=f.agent,opts={confirm:true,devices:2};
+    const p=await a.prepareRelease(f.saved.item);
+    let checks=0;
+    f.after=(key,response)=>{
+      if(key!=='connect'||++checks!==2)return;
+      if(fault==='midnight')response.today='2050-09-06';
+      if(fault==='count')opts.devices=1;
+      if(fault==='version')delete response.desktopSync.reviewMealRelease;
+      if(fault==='grant')f.access().write.delete('bytime_resolve_analysis');
+    };
+    const r=await a.release(p,opts);
+    assert.ok(['conflict','unsupported','authorization'].includes(r.status),fault);
+    assert.equal(f.writes().length,2);
+  }
+});
+
+test('保存复盘、把餐图计入实吃都须保持当前确认，临发出前可撤销',async()=>{
+  for(const fault of ['cancel','midnight','deny-meal']){
+    for(const mode of ['save','record']){
+      if(mode==='save'&&fault==='deny-meal')continue;
+      const f=fixture(),a=f.agent,opts=mode==='save'?{...yes}:{...book};
+      const view=mode==='save'?await f.stage(photo):(await f.save(photo)).item;
+      let connects=0;
+      f.after=(key,response)=>{
+        if(key!=='connect'||++connects!==2)return;
+        if(fault==='cancel')opts.confirm=false;
+        if(fault==='midnight')response.today=dateAt(today,1);
+        if(fault==='deny-meal')f.access().write.delete('bytime_log_day');
+      };
+      const result=mode==='save'?await a.confirm(view,opts):await a.resolve(view,opts);
+      assert.equal(result.status,fault==='midnight'?'conflict':'authorization',mode);
+      assert.equal(f.writes().length,mode==='save'?0:1);
+      assert.equal(f.day().meals.length,0);
+    }
+  }
+});
+
 test('纯本地拆解不接触工具，手动标注与画面可见次数分开，未知推起起点只报剩余时段',async()=>{
   const source=readFileSync(new URL('../integrations/chatgpt/diary-analysis.mjs',import.meta.url),'utf8');
   assert.doesNotMatch(source,/fetch\(|https?:|node:|sessionStorage|localStorage|clipboard|console\.|FileReader/);
@@ -739,6 +778,30 @@ test('选择仅保存分析不改计划，确认前能力、计划或档案变�
   }
 });
 
+test('写入前最后核对中计划绑定能力消失，不能擅自改用另一条记餐路径',async()=>{
+  for(const flag of [undefined,'explicit/1'])for(const change of ['feature','schema']){
+    const f=fixture(),task=plannedBreakfast(f);
+    f.taskResolution=flag;
+    f.access().inputSchemas={
+      bytime_log_day:{properties:{taskId:{},occurrence:{}}},
+      bytime_resolve_analysis:{properties:{taskId:{}}}
+    };
+    const {item}=await f.save(photo);
+    assert.equal(item.booking.linksAnalysis,!!flag);
+    let connects=0;
+    f.after=(key,response)=>{
+      if(key!=='connect'||++connects!==2)return;
+      if(change==='feature')response.desktopSync={reviewMealTask:flag?undefined:'explicit/1'};
+      else delete f.access().inputSchemas;
+    };
+    const r=await f.agent.resolve(item,book);
+    assert.ok(['authorization','conflict','unsupported'].includes(r.status),change);
+    assert.equal(f.writes().length,1);
+    assert.equal(f.day().meals.length,0);
+    assert.equal(task.status,'待办');
+  }
+});
+
 test('两种单次写入路径均能核对丢回执、原请求重放和另一端已记入',async()=>{
   for(const [capability,route] of [[undefined,'log_day'],['explicit/1','resolve_analysis']]){
     const f=fixture(),task=plannedBreakfast(f);
@@ -818,6 +881,22 @@ test('更正这餐先试算再原位替换，回读营养和余量，撤销不�
   assert.equal(d.meals[0].items[0].grams,120);assert.equal(d.meals[0].reviewSync,undefined);
   assert.deepEqual(f.writes().map(w=>w.name),['save_analysis','update_meals','update_meals']);
   assert.doesNotMatch(JSON.stringify(f.writes().slice(1)),/合成私有|syncMeal|reviewSync|07:20/);
+});
+
+test('单餐更正或撤销在最后核对中收回确认，保留原餐且不恢复设备许可',async()=>{
+  for(const mode of ['correct','undo']){
+    const f=fixture(),request=eatenBreakfast(f,prior);
+    const {item}=await f.save({...photo,dish:{slot:'早餐',items:[egg]}},prior);
+    const p=await f.agent.correctPortion(item,{mealNumber:1,foodId:1,grams:request.grams,confirm:false});
+    const updated=mode==='undo'?await f.agent.correctPortion(p,yes):null;
+    const before=structuredClone(f.day(prior)),count=f.writes().length,opts={confirm:true};
+    let checks=0;
+    f.after=k=>{if(k==='connect'&&++checks===2)opts.confirm=false};
+    const out=mode==='undo'?await f.agent.undoCorrection(updated,opts):await f.agent.correctPortion(p,opts);
+    assert.equal(out.status,'authorization',mode);
+    assert.equal(f.writes().length,count);
+    assert.deepEqual(f.day(prior),before);
+  }
 });
 
 test('指定单餐的试算绑定查看时账号、日期和版本，失败或权限变化不会另记一餐',async()=>{
