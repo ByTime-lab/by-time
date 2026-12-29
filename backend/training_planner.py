@@ -1,8 +1,9 @@
 """Deterministic local training drafts. Applying a draft is a separate user action."""
 from datetime import date, timedelta
+from itertools import islice
 from statistics import mean, median
 
-from . import planning, training_methods
+from . import planning, strength_history, training_methods
 from .body_heatmap import REGIONS, exercise_regions
 
 
@@ -247,18 +248,16 @@ def _cycle(config, frequency):
     return SPLITS[split][1]
 
 
-def _working_reference(exercise_id, rows):
-    loads, sets = {}, {}
-    for row in rows:
-        if row["exerciseId"]==exercise_id and row.get("measure","reps")=="reps":
-            day = row["date"]
-            sets[day] = sets.get(day,0) + row["completedSets"]
-            if row.get("weight",0)>0:
-                loads[day] = max(row["weight"],loads.get(day,0))
-    recent_load = [loads[key] for key in sorted(loads,reverse=True)[:3]]
-    recent_sets = [sets[key] for key in sorted(sets,reverse=True)[:3]]
-    return (min(recent_load[0],median(recent_load)) if recent_load else 0,
-            max(1,int(median(recent_sets))) if recent_sets else None)
+def _working_reference(exercise_id, rows, reps=1):
+    """The median can lower the latest supported dose, never increase it."""
+    plan = {"exerciseId": exercise_id, "reps": reps}
+    recent = list(islice(strength_history.recent_loads(rows, plan), 3))
+    if not recent:
+        return 0, None
+    loads = [r["weight"] for r in recent if r["weight"] is not None]
+    sets = [r["sets"] for r in recent]
+    return (min(recent[0]["weight"], median(loads)) if recent[0]["weight"] else 0,
+            min(sets[0], int(median(sets))))
 
 
 def _resume_cycle(groups, workouts, parts, end):
@@ -282,7 +281,7 @@ def _prescription(exercise, goal_kind, seasoned, history, cautious):
     sets = 3 if seasoned else 2
     reps = {"strength":5, "power":5, "strength-endurance":12,
             "hypertrophy":10, "technique":6, "specialty":6}.get(goal_kind,8)
-    weight, prior_sets = _working_reference(exercise["id"],history)
+    weight, prior_sets = _working_reference(exercise["id"], history, reps)
     if prior_sets is not None:
         sets = min(sets,prior_sets)
     if cautious:
@@ -299,8 +298,11 @@ def lift_references(state, scope, active):
     earliest = (date.fromisoformat(scope) - timedelta(days=29)).isoformat()
     latest = {}
     for row in active:
-        if (row["exerciseId"] in TEST_LIFTS.values() and row.get("weight") and
-                1 <= row.get("reps", 0) <= 10 and not row.get("perSide") and row.get("measure","reps")=="reps"):
+        if (row["exerciseId"] in TEST_LIFTS.values() and row.get("weight") and not row.get("weightUnknown")
+                and 1 <= row.get("reps", 0) <= 10 and not row.get("perSide") and not row.get("side")
+                and row.get("measure","reps")=="reps" and row.get("phase", "work") == "work"
+                and not row.get("failed") and row.get("completedSets") and earliest <= row["date"] <= scope
+                and row["date"] >= latest.get(row["exerciseId"], {}).get("date", "")):
             latest[row["exerciseId"]] = row
     for test in state.get("liftTests", []):
         eid = TEST_LIFTS.get(test["metric"])
@@ -466,7 +468,20 @@ def recommend(state, selected, *, manual_fatigue=False):
         draft["notes"].append("所选专项在现有器材或分化中没有适合的安排，可补充器材或调整训练部位。")
     if any(len(item["bodyPartIds"])>6 for item in days):
         draft["notes"].append("单次优先安排顺序靠前的部位，最多六个动作。")
-    training_methods.adapt(draft, {exercise["id"]: exercise for exercise in exercises}, active)
+    by_id = {exercise["id"]: exercise for exercise in exercises}
+    training_methods.adapt(draft, by_id, active)
     for row in draft["workouts"]:
+        # A training method can change the target repetition count. Verify the
+        # final dose as well as the initial one, before the single-test cap.
+        if by_id[row["exerciseId"]]["kind"] == "力量":
+            weight, sets = _working_reference(row["exerciseId"], active, row["reps"])
+            if sets is not None:
+                row["sets"] = min(row["sets"], sets)
+            if row["weight"]:
+                row["weight"] = min(row["weight"], weight)
+            if not row["weight"] and by_id[row["exerciseId"]]["equipment"] != "徒手":
+                row["reason"] = row["reason"].replace("，负重参考近三次同动作记录", "")
+                if "手选" not in row["reason"] and any(r["exerciseId"] == row["exerciseId"] for r in active):
+                    row["reason"] += "，缺少可比重量，需手选"
         apply_lift_reference(row, refs.get(row["exerciseId"]), manual_fatigue or recovery["status"]=="cautious")
     return result

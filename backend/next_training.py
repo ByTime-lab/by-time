@@ -8,8 +8,9 @@ import re
 from time import time
 from unicodedata import normalize
 
-from . import bench_feedback, daily_tasks, diary_guard, planning, schedule, training_planner, workout_sets
+from . import bench_feedback, daily_tasks, diary_guard, planning, schedule, strength_history, training_planner, workout_sets
 from .formulas import number
+from .strength_history import latest_actual as _latest_actual, same_movement
 
 
 # A receipt contains no training values. Any later edit invalidates only the
@@ -43,7 +44,7 @@ UNDO_SECONDS = 15 * 60
 SQUAT_EXERCISES = {1, 13, 27}
 PHASES = ("descent", "hold", "ascent")
 PLAN_FIELDS = ("sets", "reps", "weight", "weightUnknown", "measure", "durationSeconds", "distanceMeters",
-               "minutes", "phase", "rest", "perSide")
+               "minutes", "phase", "rest", "perSide", "side")
 FATIGUE_LIMIT = 8
 MINUTES_RANGE = (5, 180)
 PART_OPTIONS = [{"id": key, "name": name} for key, name in training_planner.BODY_PARTS.items()]
@@ -280,39 +281,6 @@ def confirm_squat(db, uid, store, data):
     return _record_result(db, uid, key, signature, [record["id"]])
 
 
-def same_movement(left, right):
-    """Match catalog variants and units, never a fuzzy name or a body region."""
-    return (type(left.get("exerciseId")) is int and type(right.get("exerciseId")) is int
-            and left["exerciseId"] == right["exerciseId"]
-            and left.get("measure", "reps") == right.get("measure", "reps")
-            and left.get("perSide", False) == right.get("perSide", False))
-
-
-def _latest_actual(history, plan):
-    if plan.get("phase", "work") != "work":
-        return None
-    rows = [row for row in history if row["date"] < plan["date"] and same_movement(row, plan)
-            and row.get("setRole") == plan.get("setRole")]
-    if not rows:
-        return None
-    # Match the planner's conservative comparison: a load that was done for
-    # more reps can bound a shorter set, never the opposite.
-    same_dose = [row for row in rows if row.get("measure", "reps") != "reps" or row["reps"] == plan["reps"]]
-    if not same_dose:
-        same_dose = [row for row in rows if row["reps"] > plan["reps"]]
-    latest = max(row["date"] for row in (same_dose or rows))
-    completed = [row for row in (same_dose or rows) if row["date"] == latest]
-    reps = {row["reps"] for row in completed if row.get("measure", "reps") == "reps"}
-    weights = [row["weight"] for row in completed if row.get("measure", "reps") == "reps"
-               and not row.get("weightUnknown")]
-    elapsed = [row["durationSeconds"] for row in completed if row.get("durationSeconds") is not None]
-    return {"date": latest, "sets": sum(row["completedSets"] for row in completed),
-            "comparable": bool(same_dose), "recordIds": [row["id"] for row in completed if "id" in row],
-            "reps": next(iter(reps)) if len(reps) == 1 else None, "weight": max(weights, default=None),
-            "weightUnknown": len(weights) < len(completed) if reps else False,
-            "durationSeconds": elapsed[0] if elapsed and len(set(elapsed)) == 1 else None}
-
-
 def _option(row, actual, recovery, seasoned, reported_fatigue=False):
     record = row.get("id")
     baseline = {key: row[key] for key in PLAN_FIELDS if row.get(key) is not None}
@@ -320,10 +288,14 @@ def _option(row, actual, recovery, seasoned, reported_fatigue=False):
         baseline["notes"] = row["notes"]
     proposal = dict(baseline)
     reasons = [row["reason"]] if record is None else []
-    reference = actual if actual and actual["comparable"] else None
+    reference = actual["reference"] if actual and actual["comparable"] else None
     if reference and reference["sets"] < proposal["sets"]:
         proposal["sets"] = reference["sets"]
-        reasons.append(f"上次同动作实际完成 {reference['sets']} 组，按已完成的量重新起步。")
+        reasons.append(f"上次可比负重下完成 {reference['sets']} 组，按这部分重新起步。")
+    if (reference and reference["weight"] and proposal["sets"] > 1
+            and proposal["weight"] > reference["weight"] and actual["weight"] is None):
+        proposal["weight"] = reference["weight"]
+        reasons.append("同场较重的组没有做够本次组数，按重复完成的负重安排。")
     if (recovery["status"] == "cautious" or reported_fatigue) and row.get("phase", "work") == "work":
         before = dict(proposal)
         if proposal.get("measure") == "seconds":
@@ -408,7 +380,7 @@ def _calendar(db, uid, target):
 def _planner_state(state):
     # The existing generator uses bilateral entries. Do not supply one-sided
     # loads to it as references for a bilateral prescription.
-    return {**state, "workouts": [w for w in state["workouts"] if not w.get("perSide")]}
+    return {**state, "workouts": [w for w in state["workouts"] if not w.get("perSide") and not w.get("side")]}
 
 
 def _verified_load(row, exercise, active, reference):
@@ -419,11 +391,10 @@ def _verified_load(row, exercise, active, reference):
         # The existing planner already scales a recent single to target reps.
         if reference and reference["reps"] == 1 and row["reps"] <= 12:
             return row
-        comparable = [work["weight"] for work in active if work["date"] < row["date"]
-                      and same_movement(work, row) and work.get("setRole") == row.get("setRole")
-                      and work["reps"] >= row["reps"] and not work.get("weightUnknown")]
-        if comparable and max(comparable) > 0:
-            return {**row, "weight": min(row["weight"], max(comparable))}
+        comparable = next(strength_history.recent_loads(active, row), None)
+        if comparable and comparable["weight"]:
+            return {**row, "weight": min(row["weight"], comparable["weight"]),
+                    "sets": min(row["sets"], comparable["sets"])}
         row = {**row, "weight": 0,
                "reason": row["reason"].replace("，负重参考近三次同动作记录", "") + "，缺少可比的负重记录"}
     if exercise["equipment"] != "徒手":
@@ -617,13 +588,13 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
     manual_fatigue = (preferences["fatigue"] or 0) >= FATIGUE_LIMIT
     parts = preferences["parts"]
     method = None
+    frequency = len(config["customDays"]) if config["split"] == "custom" else profile.get("trainingDays")
     if upcoming:
         target = min(row["date"] for row in upcoming)
         candidates = _calendar_order([row for row in upcoming if row["date"] == target])
         missing = []
         note = "沿用日历中最近的一次既有计划日期。"
     else:
-        frequency = len(config["customDays"]) if config["split"] == "custom" else state["profile"].get("trainingDays")
         if last is not None and frequency:
             start = max(start, last + timedelta(days=max(1, 7 // frequency)))
             note = f"上次完成训练在 {last.isoformat()}，按每周 {frequency} 天的频率安排。"
@@ -661,19 +632,21 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
     by_move = {}
     for row in _calendar_order([r for r in state["workouts"] if r.get("id") and r["date"] == state["today"]
                                 and not r.get("failed") and r.get("phase", "work") == "work"]):
-        key = (row["exerciseId"], bool(row.get("perSide")))
-        progress = by_move.setdefault(key, dict(name=row["name"], perSide=key[1], completedSets=0))
+        key = (row["exerciseId"], bool(row.get("perSide")), row.get("side"))
+        progress = by_move.setdefault(key, dict(name=row["name"], perSide=key[1], side=key[2], completedSets=0))
         progress["completedSets"] += row["completedSets"]
     context["todayProgress"] = list(by_move.values())
     catalog = {exercise["id"]: exercise for exercise in state["exercises"]}
     references = training_planner.lift_references(state, state["today"], active)
+    earliest = (today - timedelta(days=28)).isoformat()
+    history = [r for r in state["workouts"] if earliest <= r["date"] <= state["today"]]
     options = []
     for row in candidates:
         if row["date"] != target:
             continue
         exercise = catalog[row["exerciseId"]]
         row = _verified_load(row, exercise, active, references.get(row["exerciseId"]))
-        item = _option(row, _latest_actual(active, row), recovery, seasoned, manual_fatigue)
+        item = _option(row, _latest_actual(history, row), recovery, seasoned, manual_fatigue)
         item["equipment"] = exercise["equipment"]
         item["equipmentAvailable"] = exercise["equipment"] in available if equipment else None
         options.append(item)
@@ -718,6 +691,11 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         if not option["canApply"]:
             option["reasons"] = []
         option["cue"] = _execution_hint(option)
+        proposal = option["proposal"]
+        if (catalog[option["exerciseId"]]["kind"] == "力量" and proposal.get("measure", "reps") == "reps"
+                and proposal.get("phase", "work") == "work"):
+            option["decision"] = strength_history.load_decision(
+                option, recovery, preferences["fatigue"], references.get(option["exerciseId"]))
         if context.get("benchCue") and bench_feedback.eligible({**option["proposal"], "exerciseId": option["exerciseId"]}):
             option["benchCue"] = context["benchCue"]
         if option.get("setGroup") is None:
@@ -751,6 +729,9 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
         if not ok:
             gaps.append(label)
     context["missing"] = gaps
+    context["week"] = strength_history.week_progress(state["workouts"], target, state["today"], frequency)
+    primary = next((row for row in options if row["proposal"].get("phase", "work") == "work"), None)
+    context["mainExercise"] = {key: primary[key] for key in ("key", "exerciseId", "name")} if primary else None
     result = {"mode": state["mode"], "date": target, "items": options,
               "deferred": deferred,
               "methodReference": reference, "canStart": bool(pending_today and target == state["today"]),

@@ -595,6 +595,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="recipes/parse":
                     self.json_out(200,recipe_text.parse_recipe(data.get("text"), FOODS, DISH_REFERENCES.values()));return
+                if method=="POST" and route=="next-training/history":
+                    from backend import strength_history
+                    self.json_out(200,strength_history.query(db,uid,self.store,data));return
                 if method=="POST" and route=="next-training/parse":
                     self.json_out(200,next_training.parse_preferences(data.get("text")));return
                 if method=="POST" and route=="next-training/preview":
