@@ -204,7 +204,7 @@ export function createAgent(source){
     const main=upcoming.findIndex(m=>!warm(m));
     const counts=upcoming.map((m,i)=>i<main?m.sets:Number(i===main));
     function account(blocks){
-      let prior=movement,initial=last?.restSeconds??rest(prior),used=0;
+      let prior=movement,initial=last?.restSeconds??last?.planRestSeconds??rest(prior),used=0;
       for(const [i,m] of upcoming.entries()){
         const sets=counts[i];
         if(!sets)continue;

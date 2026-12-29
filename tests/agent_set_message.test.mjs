@@ -75,6 +75,27 @@ test('先试算、交接到旧服务和信息不全都不能写，重量、时�
 const firstSet={intent:'set',mode:'apply',setNumber:1,successes:5,kg:95,remainingMinutes:12};
 const single={...move,sets:1,reps:5,kg:95,restSeconds:180};
 const backoff={...move,sets:3,reps:5,kg:85,restSeconds:75};
+test('余组改过休息时核对上一组的计划，明确实休优先，未提供计时绝不启动倒计时',async()=>{
+  const f=await ready(4,1),a=createAgent(f.host);
+  const r=f.day().workouts[0];
+  f.day().tasks[0].movements[0].restSeconds=60;
+  r.planRestSeconds=240;
+  const resumed=await a.resume({taskId:plan.id});
+  assert.equal(resumed.restSeconds,240);
+  assert.equal(resumed.restBasis,'上组计划');
+  assert.equal(resumed.last.restSeconds,undefined);
+  assert.equal(resumed.remainingRestSeconds,null);
+  r.restSeconds=0;
+  assert.equal((await a.resume()).restSeconds,0);
+  r.restSeconds=125;
+  assert.equal((await a.resume()).restBasis,'已记录');
+  assert.equal((await a.resume()).restSeconds,125);
+  for(const malformed of ['240',null,1.5,3601,true]){
+    r.planRestSeconds=malformed;
+    assert.equal((await a.resume()).status,'conflict');
+  }
+  assert.equal(f.writes().length,0);
+});
 function multiple(movements){
   const f=attempts(fixture());
   f.assign({...plan,movements});

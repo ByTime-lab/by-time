@@ -36,6 +36,7 @@ export function strengthChecks({require,id,dateOK,integer,within,rounded,object,
         typeof b.failed==='boolean'&&integer(b.sets,0,b.plannedSets)&&(b.failed?b.sets===0:b.sets>0)&&
         (b.reps===null?b.failed:integer(b.reps,1,500))&&b.successReps===(b.reps??0)*b.sets&&
         nullable(b.failedReps,n=>integer(n,1,500)&&b.plannedSets===1&&b.reps!==null)&&
+        (b.restSeconds===undefined||integer(b.restSeconds,0,3600))&&
         b.failedAttempts===Number(b.failed||!!b.failedReps)&&nullable(b.rpe,effort)&&
         nullable(b.rpeMax,n=>effort(n)&&b.rpe!==null&&n>=b.rpe)&&nullable(b.rir,n=>integer(n,0,10)));
       const volumeKg=b.kg===null&&b.sets?null:rounded((b.kg??0)*b.successReps*(b.perSide?2:1));
@@ -52,6 +53,7 @@ export function strengthChecks({require,id,dateOK,integer,within,rounded,object,
         b.retryOf===undefined&&b.priorAttempt===undefined);
       return {id:b.id,kg:b.kg,sets:b.sets,reps:b.reps,plannedSets:b.plannedSets,successReps:b.successReps,
         failed:b.failed,failedAttempts:b.failedAttempts,failedReps:b.failedReps,rpe:b.rpe,rpeMax:b.rpeMax,
+        ...(b.restSeconds!==undefined?{restSeconds:b.restSeconds}:{}),
         rir:b.rir,volumeKg,...groupFields(b),...(src.taskId?{movementNumber:b.movementNumber,setNumber:b.setNumber}:{}),
         ...(b.retryOf?{retryOf:b.retryOf}:{}),...(b.priorAttempt?{priorAttempt:true}:{})};
     });
@@ -105,6 +107,7 @@ export function strengthChecks({require,id,dateOK,integer,within,rounded,object,
           (w.reps??null)===b.reps&&w.sets===b.plannedSets&&w.completedSets===b.sets&&sameSide(b,w)&&
           w.setRole===b.setRole&&!!w.failed===b.failed&&(w.failedReps??null)===b.failedReps&&
           w.retryOf===b.retryOf&&w.priorAttempt===b.priorAttempt&&
+          (b.restSeconds===undefined||w.restSeconds===b.restSeconds)&&
           (w.rpe??null)===b.rpe&&(w.rpeMax??null)===b.rpeMax&&(w.rir??null)===b.rir&&
           (!match.taskId||w.taskId===match.taskId&&w.movementNumber===b.movementNumber&&w.setNumber===b.setNumber));
       }

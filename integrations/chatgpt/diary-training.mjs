@@ -218,6 +218,7 @@ export function verifyTotals(d){
     require(validFields(w)&&typeof w.name==='string'&&id(w.id)&&!ids.has(w.id)&&
       integer(w.completedSets,0,w.sets)&&(w.failed?w.completedSets===0:w.completedSets>0),'conflict');
     ids.add(w.id);
+    if('planRestSeconds' in w)require(integer(w.planRestSeconds,0,3600)&&(w.stepKey||w.priorStepKey),'conflict');
     if(w.stepKey!==undefined||w.priorStepKey!==undefined||w.retryOf!==undefined){
       const active=w.stepKey!==undefined;
       const key=active?w.stepKey:w.priorStepKey;
@@ -381,10 +382,13 @@ async function resumeTraining(s,q,today){
     canRetry:canAct('step')}));
   const canStopAfter=linked.at(-1)?.failed&&canAct('correct')
     ?linked.at(-1).id:null;
+  const canRest=last&&!last.failed&&current.nextSetNumber!==null;
+  const restSeconds=canRest?last.restSeconds??last.planRestSeconds??movement.restSeconds??null:null;
   return freeze(result('read',{date,version:day.version,taskId:task.id,movementNumber:chosen.movementNumber,
     movement,nextSetNumber:current.nextSetNumber,progress,last,finished:allDone,reviewRequired,failedSets,canStopAfter,
     ...(q.includeUpcoming&&!reviewRequired?{upcoming}:{}),
-    restSeconds:last&&!last.failed&&current.nextSetNumber!==null?last.restSeconds??movement.restSeconds??null:null,
+    restSeconds,...(restSeconds!==null?{restBasis:last.restSeconds!==undefined?'已记录':
+      last.planRestSeconds!==undefined?'上组计划':'当前计划'}:{}),
     remainingRestSeconds:null,knownVolumeKg:h.knownVolumeKg,totalVolumeKg:h.totalVolumeKg,unknownLoadSets:h.unknownLoadSets}));
 }
 // Raw titles, notes, links, account fields and uploaded content never become a new tool input.
@@ -488,7 +492,7 @@ async function trainingHistory(s,q,today){
       daily.push({date:d.date,version:d.version,completedSets:d.training.completedSets,
         volumeKg:d.training.volumeKg,...totals,workSets:d.training.workSets,...pick(d,['reportedSessions']),
         ...(details?{workouts:d.workouts.map(w=>({
-          ...pick(w,['id',...record,'volumeKg']),...publicPosition(w),
+          ...pick(w,['id',...record,'volumeKg','planRestSeconds']),...publicPosition(w),
           ...(['top','backoff'].includes(w.details?.setRole)?{setRole:w.details.setRole}:{}),
           name:names.has(canonicalName(w.name))?canonicalName(w.name):'自定义动作'}))}:{})});
     }
