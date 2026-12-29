@@ -1,12 +1,16 @@
 """Use disposable personal diaries and constructed foods, never a model or a photo."""
 from contextlib import closing
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
-from backend import diary_guard, diary_records, journal, meal_changes, meal_photo_review, meal_plans, meal_preview
+from backend import (daily_tasks, diary_guard, diary_records, journal, meal_changes, meal_photo_review,
+                     meal_plans, meal_preview, reminders, schedule)
 from backend.store import Store
 
 
@@ -81,6 +85,246 @@ class MealBalancePreview(unittest.TestCase):
             self.db.execute("BEGIN IMMEDIATE")
             return meal_plans.change(self.store, self.db, 2, dict(data, action="eat", confirm=True,
                                                                 previewId=preview["previewId"]))
+
+    def confirm_menu(self):
+        self.plan("lunch", 1, 200)
+        data = self.menu()
+        data["items"][0]["amountSource"] = "estimate"
+        view = meal_plans.preview(self.store, self.db, 2, data)
+        return data, view, self.consume(data, view)
+
+    def revert(self, saved, uid=2, **fields):
+        request = dict(confirm=True, undo=saved["undo"], requestId=uuid4().hex,
+                       journalVersion=diary_guard.journal_version(self.db, uid))
+        with self.db:
+            return meal_changes.change(self.store, self.db, uid, "UNDO", None, {**request, **fields})
+
+    def test_plan_undo_replayed_lost_response_preserves_preexisting_food_and_completion(self):
+        existing = self.save(self.rice(90))
+        with self.db:
+            self.db.execute("INSERT INTO meal_days VALUES(2,?)", (TODAY,))
+        data, view, saved = self.confirm_menu()
+        self.assertTrue(data["extra"])
+        self.assertNotIn("米饭", str(saved))
+        self.assertFalse(self.budget()["completed"])
+        self.assertEqual(self.budget()["mealCount"], 2)
+        self.store = Store(self.store.path)
+        replay = self.consume(data, view)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["undo"], saved["undo"])
+        key = uuid4().hex
+        undone = self.revert(replay, requestId=key)
+        self.assertIsNone(undone["revision"])
+        self.assertTrue(self.revert(replay, requestId=key)["replayed"])
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(replay)
+        with self.assertRaises(ValueError):
+            self.consume(data, view)
+        meal, = self.store.records(self.db, 2, "meals")
+        self.assertEqual((meal["id"], meal["revision"]), (existing["id"], existing["revision"]))
+        self.assertTrue(self.budget()["completed"])
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+        self.assertFalse(self.db.execute("SELECT 1 FROM meal_plan_undo").fetchone())
+        with self.db:
+            linked = meal_plans.change(self.store, self.db, 2, dict(date=TODAY, key="lunch",
+                action="link", confirm=True, mealId=existing["id"], token=self.menu()["token"]))
+        self.assertNotIn("undo", linked)
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 700)
+
+    def test_plan_undo_is_bound_to_local_record_and_can_only_execute_once(self):
+        data, view, result = self.confirm_menu()
+        with self.assertRaises(ValueError):
+            self.revert(result, uid=1)
+        with self.assertRaises(ValueError):
+            self.revert(result, undo=dict(result["undo"], date=YESTERDAY))
+        with self.assertRaises(ValueError):
+            self.revert(result, undo=dict(result["undo"], planMeal=True))
+        with self.assertRaises(ValueError):
+            self.revert(result, confirm=1)
+        with patch.object(meal_changes, "time", return_value=meal_changes.time()+301):
+            self.assertNotIn("undo", self.consume(data, view))
+            with self.assertRaises(meal_changes.StaleMeal):
+                self.revert(result)
+        barrier = Barrier(2)
+        def revert_one(_):
+            with closing(self.store.connect()) as db, db:
+                barrier.wait(timeout=5)
+                try:
+                    return meal_changes.change(self.store, db, 2, "UNDO", None,
+                        dict(confirm=True, undo=result["undo"], requestId=uuid4().hex))["ok"]
+                except meal_changes.StaleMeal:
+                    return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(revert_one, range(2))), 1)
+        self.assertEqual(self.budget()["mealCount"], 0)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+        new = self.save(self.rice(205))
+        self.assertNotEqual(new["revision"], result["revision"])
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(result)
+        self.assertEqual(self.budget()["mealCount"], 1)
+
+    def test_plan_undo_does_not_cross_grant_sync_day_or_reminder_changes(self):
+        data, view, result = self.confirm_menu()
+        changes = (
+            ("grant", "INSERT INTO diary_grant_stamps VALUES(2,?)", (uuid4().hex,)),
+            ("head", "INSERT INTO diary_head VALUES(2,?,'meals',1,'hash','fixture')", (TODAY,)),
+            ("pending", "INSERT INTO diary_outbox VALUES(2,'local',?,'{}')", (TODAY,)),
+            ("linked", "INSERT INTO diary_identity VALUES(2,'meal',?,?)", (str(result["id"]), uuid4().hex)),
+            ("day", "INSERT INTO meal_days VALUES(2,?)", (TODAY,)),
+            ("reminder", "INSERT INTO reminder_state VALUES(2,?,'lunch','12:00','later')", (TODAY,)),
+            ("detach", "UPDATE meal_plan_links SET receipt=NULL WHERE meal_id=?", (result["id"],)),
+        )
+        for name, sql, fields in changes:
+            with self.subTest(name=name), self.assertRaises(meal_changes.StaleMeal), self.db:
+                # Rollback also restores the base fixture for the next isolated check.
+                self.db.execute(sql, fields)
+                self.revert(result)
+        with self.assertRaises(meal_changes.StaleMeal), self.db:
+            daily_tasks.update(self.db, 2, TODAY, dict(task="lunch", clock="13:20"))
+            daily_tasks.update(self.db, 2, TODAY, dict(task="lunch", clock=None))
+            self.assertNotIn("undo", meal_plans.change(self.store, self.db, 2, dict(data, action="eat",
+                confirm=True, previewId=view["previewId"])))
+            self.revert(result)
+        with self.assertRaises(meal_changes.StaleMeal), self.db:
+            schedule.save(self.db, 2, dict(notifyMeal=True))
+            self.revert(result)
+        self.save(self.rice(150), result)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(result)
+        self.assertNotIn("undo", self.consume(data, view))
+        self.assertEqual(self.budget()["actual"]["kcal"], 174)
+
+    def test_plan_undo_is_not_exposed_for_pending_exchange_or_legacy_call(self):
+        with self.db:
+            self.db.execute("INSERT INTO diary_outbox VALUES(2,'local',?,'{}')", (TODAY,))
+        data, view, saved = self.confirm_menu()
+        self.assertNotIn("undo", saved)
+        with self.db:
+            self.db.execute("DELETE FROM diary_outbox WHERE user_id=2")
+        self.assertNotIn("undo", self.consume(data, view))
+        with self.db:
+            legacy = meal_plans.change(self.store, self.db, 2,
+                dict(self.menu("dinner"), action="eat", confirm=True))
+        self.assertNotIn("undo", legacy)
+
+    def test_plan_undo_before_exchange_is_local_only_after_handoff_never_deletes(self):
+        from backend import diary_auto
+        from test_diary_auto import Journal, ORIGIN
+
+        grant = diary_auto.new_grant(ORIGIN, YESTERDAY, ["meals"])
+        peer = Journal(grant)
+        with self.db:
+            config = diary_auto.bind(self.db, grant, peer.policy)
+        def cycle(transport=peer):
+            return diary_auto.Cycle(self.store, config, transport).run()
+        self.plan("lunch", 1, 200)
+        cycle()
+        self.assertEqual(peer.records()["records"]["menu", "lunch"]["status"], "planned")
+        _, _, result = self.confirm_menu()
+        self.revert(result)
+        self.assertEqual(cycle()["outgoing"], 0)
+        self.assertEqual(peer.records()["records"]["menu", "lunch"]["status"], "planned")
+        data, view, result = self.confirm_menu()
+        def lost(q):
+            answer = peer(q)
+            if q["action"] == "upload":
+                raise diary_auto.LinkError("合成回执丢失")
+            return answer
+        with self.assertRaises(diary_auto.LinkError):
+            cycle(lost)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(result)
+        self.assertNotIn("undo", self.consume(data, view))
+        cycle()
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(result)
+        self.assertEqual(peer.records()["records"]["menu", "lunch"]["status"], "done")
+        meal, = [v for (kind,_),v in peer.records()["records"].items() if kind=="meal"]
+        self.assertEqual(meal["dishes"][0]["amountSource"], "estimate")
+        self.assertNotIn("planMeal", str(meal))
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.assertEqual(cycle()["outgoing"], 0)
+
+    def test_plan_undo_cannot_erase_an_independent_completed_lunch(self):
+        from backend import diary_auto
+        from test_diary_auto import Journal, ORIGIN
+
+        grant = diary_auto.new_grant(ORIGIN, YESTERDAY, ["meals"])
+        peer = Journal(grant)
+        with self.db:
+            config = diary_auto.bind(self.db, grant, peer.policy)
+        def cycle(**fields):
+            return diary_auto.Cycle(self.store, config, peer, **fields).run()
+        self.plan("lunch", 1, 200)
+        cycle()
+        _, _, saved = self.confirm_menu()
+        peer.change("menu", "lunch", dict(items=[dict(foodId=1, grams=200)], status="done"))
+        peer.change("meal", "another-lunch", dict(slot="午餐", dishes=[
+            dict(name="米饭", portionGrams=150, items=[dict(foodId=1, grams=150)])]))
+        conflict, = cycle()["conflicts"]
+        self.assertEqual(conflict["action"], "overlap")
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(saved)
+        cycle(choices={conflict["token"]:"cloud"})
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.revert(saved)
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.assertEqual(self.budget()["actual"]["kcal"], 174)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 700)
+        self.assertEqual(cycle()["outgoing"], 0)
+        rows = peer.records()["records"]
+        self.assertEqual(rows["menu","lunch"]["status"], "done")
+        self.assertEqual(rows["meal","another-lunch"]["dishes"][0]["portionGrams"], 150)
+
+    def lunch_alert(self):
+        self.plan("lunch", 1, 200)
+        with self.db:
+            schedule.save(self.db, 2, dict(notifyMeal=True))
+        return datetime.fromisoformat(TODAY+"T12:00")
+
+    def claim(self, at):
+        with self.db:
+            return reminders.claim(self.store, self.db, 2, at, "test")
+
+    def test_plan_undo_snoozed_lunch_alert_returns_once_without_repeating_acceptance(self):
+        now = self.lunch_alert()
+        first = self.claim(now)
+        with self.db:
+            reminders.change(self.store, self.db, 2, dict(first, action="later"), now)
+        _, _, saved = self.confirm_menu()
+        self.assertIsNone(self.claim(now+timedelta(minutes=1)))
+        key = uuid4().hex
+        self.revert(saved, requestId=key)
+        self.assertTrue(self.revert(saved, requestId=key)["replayed"])
+        self.assertIsNone(self.claim(now+timedelta(minutes=2)))
+        later = now+timedelta(minutes=10)
+        second = self.claim(later)
+        self.assertIsNotNone(second)
+        self.assertEqual(second["task"], "lunch")
+        self.assertIsNone(self.claim(later))
+        with self.db:
+            reminders.receipt(self.store, self.db, 2, dict(second, outcome="accepted"), later)
+        _, _, again = self.confirm_menu()
+        self.revert(again)
+        self.assertIsNone(self.claim(later+timedelta(minutes=1)))
+
+    def test_plan_undo_keeps_missed_lunch_silent_and_rejects_next_local_day(self):
+        now = self.lunch_alert()+timedelta(minutes=1)
+        with self.db:
+            for muted in (True, False):
+                reminders.mute(self.db, 2, dict(date=TODAY, muted=muted), now)
+        self.assertIsNone(self.claim(now))
+        data, view, saved = self.confirm_menu()
+        with patch.object(meal_changes, "date") as clock:
+            clock.today.return_value = date.today()+timedelta(days=1)
+            self.assertNotIn("undo", self.consume(data, view))
+            with self.assertRaises(meal_changes.StaleMeal):
+                self.revert(saved)
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.revert(saved)
+        self.assertIsNone(self.claim(now+timedelta(minutes=1)))
 
     def test_half_rice_preview_is_read_only_releases_just_lunch_and_replays(self):
         self.plan("lunch", 1, 200)

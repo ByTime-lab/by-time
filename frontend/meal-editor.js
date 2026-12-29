@@ -167,11 +167,18 @@
         busy=true;revert.disabled=true;
         try{
           const result=await send('meals/undo','POST',{confirm:true,undo});
+          if(ctx.isCurrent?.()===false)return;
+          const next=await ctx.refresh().catch(()=>null);
           if(!card.isConnected)return;
           revert.remove();
-          date=undo.meal.date;
-          note.textContent=result.changed?'已处理，记录又有更新，请核对。':'已撤销';
-          await ctx.refresh().catch(()=>{note.textContent='已撤销，请刷新查看。';});
+          date=undo.date||undo.meal.date;
+          if(!next)note.textContent='已收到回执，请刷新核对。';
+          else if(result.changed)note.textContent='已处理，记录又有更新，请核对。';
+          else if(undo.planMeal){
+            const plan=next.plannedMeals.find(m=>m.date===date&&m.key===undo.key);
+            note.textContent=plan&&plan.token===result.planToken&&!next.meals.some(m=>m.id===undo.planMeal)?
+              '已恢复'+plan.name+'计划。':'已撤销，请核对当天。';
+          }else note.textContent='已撤销';
           clearTimeout(timer);timer=setTimeout(close,6000);
         }catch(error){note.textContent=error.message;revert.disabled=false;}
         finally{busy=false;}
@@ -179,7 +186,7 @@
     }
     control('×','close',close).setAttribute('aria-label','关闭操作提示');
     document.body.append(card);
-    note.textContent=saved.changed?'上次已处理，记录又有变化。':saved.replayed?'已核对上次保存结果。':message;
+    note.textContent=saved.changed?'上次已处理，记录又有变化。':saved.replayed&&!undo?'已核对上次保存结果。':message;
     timer=setTimeout(close,undo?300000:8500);
   }
 

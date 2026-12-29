@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS meal_plan_requests(
     operation_hash TEXT NOT NULL, identity TEXT NOT NULL,
     PRIMARY KEY(user_id,request_hash)
 );
+-- Short-lived guard for a newly created serving, never for linking existing food.
+-- No meal, grant, notification content or remote references are kept here.
+CREATE TABLE IF NOT EXISTS meal_plan_undo(
+    meal_id INTEGER PRIMARY KEY REFERENCES meals(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL, scope TEXT NOT NULL, was_complete INTEGER NOT NULL,
+    snoozed INTEGER NOT NULL, silenced INTEGER NOT NULL
+);
 INSERT OR IGNORE INTO meal_plan_links(user_id,date,slot)
     SELECT user_id,date,slot FROM planned_meals;
 CREATE TRIGGER IF NOT EXISTS meal_plan_insert AFTER INSERT ON planned_meals
@@ -521,7 +528,11 @@ def change(store,db,uid,data):
         # portion is still current once an edit may have taken place.
         if not revision or revision!=_meal_revision(db,uid,previous[2]):
             return {"ok":True,"replayed":True,"changed":True}
-        return {"ok":True,"id":previous[2],"revision":revision,"linked":action=="link","replayed":True}
+        result={"ok":True,"id":previous[2],"revision":revision,"linked":action=="link","replayed":True}
+        if action=="eat" and "previewId" in data:
+            from . import meal_changes
+            meal_changes.serving_receipt(db,uid,result)
+        return result
     if plan["status"]!="planned" or token!=_token(db,uid,selected,key,previous[1]):
         raise ValueError(_STALE)
     if action=="skip":
@@ -543,6 +554,12 @@ def change(store,db,uid,data):
     if "previewId" in data and data["previewId"]!=_preview_id(db,uid,selected,key,token,meal,extra):
         from .meal_changes import StaleMeal
         raise StaleMeal("份量、目标或偏好有变化，请重新核对。")
+    if "previewId" in data:
+        from . import meal_changes, reminders
+        complete = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?",(uid,selected)).fetchone()
+        marks = reminders.meal_undo_markers(db,uid,selected,key)
     result=store.write(db,uid,"meals","POST",None,meal)
     result["revision"]=_complete(db,uid,selected,key,result["id"],receipt)
+    if "previewId" in data:
+        meal_changes.serving_receipt(db,uid,result,was_complete=bool(complete),marks=marks)
     return result

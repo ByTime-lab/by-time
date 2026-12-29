@@ -212,10 +212,83 @@ def _before(store, db, uid, rec, day, days, request_hash, deleting):
     return undo
 
 
+def _serving_scope(db, uid, rec):
+    """Protect only a new, local serving and the exact task that it completed."""
+    row = db.execute("""SELECT p.date,p.slot,l.identity,l.receipt,m.revision
+        FROM planned_meals p JOIN meal_plan_links l USING(user_id,date,slot)
+        JOIN meals e ON e.id=l.meal_id AND e.user_id=p.user_id AND e.date=p.date
+        JOIN meal_revisions m ON m.meal_id=e.id
+        WHERE p.user_id=? AND l.meal_id=? AND json_extract(p.data,'$.status')='done'""", (uid, rec)).fetchone()
+    if (not row or not row["receipt"] or not row["receipt"].endswith(":"+row["revision"])
+            or _identity(db, uid, rec)):
+        return None
+    day, slot = row["date"], row["slot"]
+    sync = _sync_state(db, uid, [day])
+    if not sync or db.execute("""SELECT 1 FROM diary_decision WHERE user_id=? AND day=?
+            UNION ALL SELECT 1 FROM diary_photo_dispatch WHERE user_id=? AND day=? AND state IN ('sending','queued')""",
+            (uid, day, uid, day)).fetchone():
+        return None
+    # A moved slot, delivery, snooze or quiet-setting change can change what
+    # will happen if this task is reopened. Do not restore across such changes.
+    marks = db.execute("""SELECT date,revision FROM daily_task_revisions
+        WHERE user_id=? AND date IN ('',?) AND task=? ORDER BY date""", (uid,day,slot))
+    controls = db.execute("""SELECT date,setting,revision FROM reminder_controls
+        WHERE user_id=? AND date IN ('',?,date(?,'+1 day')) AND setting IN ('notifyMeal','quietFrom','quietTo','mute',?)
+        ORDER BY date,setting""", (uid,day,day,"silenced:"+slot))
+    delivery = db.execute("""SELECT status,fire_at FROM reminder_state
+        WHERE user_id=? AND date=? AND task=?""", (uid,day,slot))
+    sent = db.execute("""SELECT d.version,superseded,attempts,claimed_at,retry_at,g.task_revision
+        FROM reminder_delivery d LEFT JOIN reminder_snooze_guard g USING(user_id,date,task,version)
+        WHERE d.user_id=? AND d.date=? AND d.task=?""", (uid,day,slot))
+    markers = [[tuple(item) for item in cursor] for cursor in (marks,controls,delivery,sent)]
+    scope = digest(["serving", uid, date.today().isoformat(), rec, tuple(row), sync,
+                    day_revision(db, uid, day), markers])
+    return dict(planMeal=rec, date=day, key=slot, receipt=scope)
+
+
+def serving_receipt(db, uid, result, *, was_complete=None, marks=None):
+    """A retry can return the original undo window but must never extend it."""
+    rec, now = result["id"], int(time())
+    if was_complete is not None:
+        db.execute("""DELETE FROM meal_plan_undo WHERE created<?
+            AND meal_id IN (SELECT id FROM meals WHERE user_id=?)""", (now-UNDO_SECONDS,uid))
+    scope = _serving_scope(db, uid, rec)
+    if not scope:
+        return
+    if was_complete is not None:
+        db.execute("INSERT INTO meal_plan_undo VALUES(?,?,?,?,?,?)",
+                   (rec, now, scope["receipt"], was_complete, marks.get("snoozed",False), marks.get("silenced",False)))
+    row = db.execute("SELECT created,scope FROM meal_plan_undo WHERE meal_id=?", (rec,)).fetchone()
+    if row and row["scope"] == scope["receipt"] and 0 <= now - row["created"] <= UNDO_SECONDS:
+        result["undo"] = scope
+
+
+def _undo_serving(store, db, uid, undo):
+    from . import reminders
+    rec = undo.get("planMeal")
+    if type(rec) is not int or not 0 < rec < 2**63 or _serving_scope(db, uid, rec) != undo:
+        raise StaleMeal(CHANGED)
+    row = db.execute("SELECT * FROM meal_plan_undo WHERE meal_id=?", (rec,)).fetchone()
+    if not row or row["scope"] != undo["receipt"] or not 0 <= int(time()) - row["created"] <= UNDO_SECONDS:
+        raise StaleMeal("撤销已失效，请核对当天记录。")
+    # The normal delete triggers reopen precisely this plan and retire the
+    # local row, its undo proof and its old id, all in the same transaction.
+    anchor = meal_plans.undo_anchor(db, uid, rec)
+    result = store.write(db, uid, "meals", "DELETE", rec, {})
+    reminders.restore_meal_markers(db,uid,anchor["date"],anchor["key"],row)
+    if row["was_complete"]:
+        db.execute("INSERT INTO meal_days VALUES(?,?)", (uid,undo["date"]))
+    token = meal_plans._token(db, uid, anchor["date"], anchor["key"], anchor["identity"])
+    return {**result, "removed":True, "planToken":token}
+
+
 def _undo(store, db, uid, payload):
     undo = payload.get("undo")
-    if (set(payload) != {"confirm", "undo"} or payload.get("confirm") is not True or
-            not isinstance(undo, dict) or not isinstance(undo.get("original"), str)):
+    if set(payload) != {"confirm", "undo"} or payload.get("confirm") is not True or not isinstance(undo, dict):
+        raise ValueError("请核对并确认撤销这次修改。")
+    if "planMeal" in undo:
+        return _undo_serving(store, db, uid, undo)
+    if not isinstance(undo.get("original"), str):
         raise ValueError("请核对并确认撤销这次修改。")
     original = undo["original"]
     receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
@@ -412,7 +485,7 @@ def change(store, db, uid, method, rec, data, *, photo=False):
             result["undo"] = undo
         elif rec is not None:
             result["undoUnavailable"] = True
-    rev = None if method == "DELETE" else _meal(db, uid, result["id"])["revision"]
+    rev = None if method == "DELETE" or result.get("removed") else _meal(db, uid, result["id"])["revision"]
     db.execute("INSERT INTO meal_requests VALUES(?,?,?,?,?,?)",
                (uid, request_hash, signature, result["id"], rev, digest(undo) if undo else None))
     return {**result, "revision":rev}

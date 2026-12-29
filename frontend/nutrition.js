@@ -456,7 +456,13 @@
         p.menus.delete(key);
         const reopened=next.plannedMeals.some(m=>m.key===plan.key&&m.date===plan.date);
         const verified=action==='skip'||next.meals.some(m=>m.id===result.id&&m.date===plan.date&&m.revision===result.revision);
-        ctx.toast?.(result.changed||reopened||!verified?'记录已有变化，请核对当天。':action==='link'?'已关联，无新增摄入。':action==='eat'?'已记入当天饮食。':'已跳过这餐计划。');
+        if(result.changed||reopened||!verified||next.journalVersion!==ctx.state.journalVersion){
+          ctx.toast?.('记录已有变化，请核对当天。');
+        }else if(action==='eat'){
+          const message='已记入'+plan.name+'。';
+          if(result.undo)window.ByTimeMealEditor.receipt(ctx,result,plan.date,message);
+          else ctx.toast?.(message+'请在当天记录里修改。');
+        }else ctx.toast?.(action==='link'?'已关联，无新增摄入。':'已跳过这餐计划。');
       }catch(err){
         if(current()){
           if(err.status===409)request=null;

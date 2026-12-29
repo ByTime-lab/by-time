@@ -101,7 +101,10 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
     for(const span of [1,7,28])assert.deepEqual((await api('energy?trend=1&date='+day+'&days='+span)).items.at(-1).budget,budget);
     return rows[0].id;
   };
-  const id=await actual(100);
+  const first=await actual(100);
+  await shown('[data-receipt=undo]');
+  assert.match(await read('.meal-receipt'),/午餐/);
+  await snap('receipt-390');
   const recover=dinnerCard+'[data-menu-restore]';
   assert.equal(await read(fish,'value'),'160');
   assert.equal(await read(recover,'innerText'),'恢复刚填的份量');
@@ -112,6 +115,22 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   assert.equal((await api('state')).energyDay.budget.reserved.kcal,474);
   await press(dinnerCard+'[data-menu-reset]');
   assert.equal(await read(fish,'value'),'160');
+  await press('[data-receipt=undo]');
+  await wait(async()=>/已恢复午餐计划/.test(await read('.meal-receipt')),'撤销实吃后没有读回原午餐计划');
+  await shown(card);
+  const reverted=await api('state');
+  assert.equal(reverted.meals.some(m=>m.id===first),false);
+  assert.equal(reverted.agenda.items.find(m=>m.key==='lunch').status,'planned');
+  assert.deepEqual(reverted.energyDay.budget,before.energyDay.budget);
+  assert.deepEqual(reverted.plannedMeals.filter(m=>m.date===day).map(plan),before.plannedMeals.filter(m=>m.date===day).map(plan));
+  await press('[data-receipt=close]');
+  await press(card+' summary');
+  assert.equal(await read(rice,'value'),'200');
+  await press(card+' [data-menu-half="0"]');
+  await press(card+' [data-menu-action=eat]');
+  const id=await actual(100);
+  await shown('[data-receipt=undo]');
+  await press('[data-receipt=close]');
   const correction=async()=>{
     await press('[data-n-source="'+id+'"]');
     await press('[data-rv-row="'+id+'"] [data-n-portion="0"]');

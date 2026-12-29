@@ -598,3 +598,44 @@ def change(store, db, uid, data, now=None):
     else:
         raise ValueError('提醒已变化，请重新打开日程。')
     return {'ok':True}
+
+
+def meal_undo_markers(db, uid, day, key):
+    """Preserve only a valid snooze or missed-while-muted mark, never a claim."""
+    if key not in daily_tasks.MEALS:
+        return {}
+    old = db.execute("""SELECT r.status,r.fire_at,d.start_at,s.task_revision FROM reminder_state r
+        JOIN reminder_delivery d USING(user_id,date,task)
+        LEFT JOIN reminder_snooze_guard s USING(user_id,date,task,version)
+        WHERE r.user_id=? AND r.date=? AND r.task=? AND NOT d.superseded""", (uid,day,key)).fetchone()
+    silent = db.execute("SELECT revision FROM reminder_controls WHERE user_id=? AND date=? AND setting=?",
+                        (uid,day,'silenced:'+key)).fetchone()
+    if not silent and not (old and old['status']=='later' and old['task_revision']):
+        return {}
+    clocks = schedule.settings(db, uid)
+    meals = daily_tasks._meal_tasks(db, uid, day)
+    changes = {r[0]: r[1:] for r in db.execute(
+        "SELECT task,clock,status FROM daily_tasks WHERE user_id=? AND date=?", (uid,day))}
+    revision = daily_tasks._revisions(db,uid,day,changes,clocks,meals)[key]
+    start = day+'T'+(changes.get(key,(None,))[0] or meals.get(key,(None,))[0] or clocks[key])
+    prior = old if old and start==old['start_at'] else None
+    at = prior['fire_at'] if prior else start
+    return dict(at=at, revision=revision,
+                snoozed=bool(prior and prior['status']=='later' and prior['task_revision']==revision),
+                silenced=bool(silent and silent[0] in (_occurrence(db,uid,day,key,at),
+                                                       digest([uid,day,key,revision,at]))))
+
+
+def restore_meal_markers(db, uid, day, key, saved):
+    """Caller already verified the original serving, schedule and notification version."""
+    if not saved['snoozed'] and not saved['silenced']:
+        return
+    current = meal_undo_markers(db, uid, day, key)
+    if not current:
+        raise ValueError('提醒已变，请重新核对。')
+    if saved['snoozed']:
+        db.execute("UPDATE reminder_snooze_guard SET task_revision=? WHERE user_id=? AND date=? AND task=?",
+                   (current['revision'], uid, day, key))
+    if saved['silenced']:
+        db.execute("UPDATE reminder_controls SET revision=? WHERE user_id=? AND date=? AND setting=?",
+                   (_occurrence(db,uid,day,key,current['at']), uid, day, 'silenced:'+key))
