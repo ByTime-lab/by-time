@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS diary_training_holds(
  user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+-- Only remember whether the agreed slot carried an explicit duration.
+-- A reduced projection cannot prove a subsequent removal of that value.
+CREATE TABLE IF NOT EXISTS diary_window_baseline(
+ user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, PRIMARY KEY(user_id,day)
+);
 CREATE TABLE IF NOT EXISTS diary_work_splits(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,day TEXT NOT NULL,
  actual INTEGER PRIMARY KEY REFERENCES workouts(id) ON DELETE CASCADE,
@@ -626,8 +632,26 @@ def preview_apply(store,db,uid,day,pulls,analysis):
         db.execute("RELEASE validate_diary")
 
 
+def has_window(db,uid,plan):
+    if any(p["kind"]=="slot" and p["id"]=="training" and
+           any(v and "minutes" in v for v in (p["local"],p["cloud"])) for p in plan["pairs"]):
+        return True
+    return bool(db.execute("SELECT 1 FROM diary_window_baseline WHERE user_id=? AND day=?",
+                           (uid,plan["date"])).fetchone())
+
+
+def remember_window(db,uid,day,value):
+    if value and "minutes" in value:
+        db.execute("INSERT OR IGNORE INTO diary_window_baseline VALUES(?,?)",(uid,day))
+    else:
+        db.execute("DELETE FROM diary_window_baseline WHERE user_id=? AND day=?",(uid,day))
+
+
 def check_manual_steps(db,uid,config,plans):
     """A manual bundle cannot attach a timed correction or a new step link."""
+    if "schedule" in config["scopes"]:
+        require(not any(has_window(db,uid,plan) for plan in plans),
+                "手动交换无法核对单日训练时长，请改用自动同步，或取消勾选日程。")
     if "training" not in config["scopes"]:
         return
     for plan in plans:
@@ -711,6 +735,9 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
             state["auto"]=device
             if plan.get("attemptDetails"):
                 state["attemptDetails"]=True
+            if plan.get("trainingMinutes") and any(kind=="slot" and lid=="training"
+                                                    for kind,lid,*_ in bases):
+                state["trainingMinutes"]=True
             if training_steps and "training" in config["scopes"]:
                 if plan.get("stepCorrections"):
                     state["stepCorrections"] = plan["stepCorrections"]
@@ -828,6 +855,8 @@ def acknowledge(store,db,uid,obj):
                 storage_day="profile" if kind=="setting" else day
                 db.execute("DELETE FROM diary_base WHERE user_id=? AND day=? AND kind=? AND local_id=?",
                            (uid,storage_day,kind,lid))
+                if kind=="slot" and lid=="training" and state.get("trainingMinutes"):
+                    remember_window(db,uid,day,shaped.get((kind,lid)))
                 if signature!=EMPTY:
                     # Store only hashes in the long-lived baseline, never archived medical or meal values.
                     require((kind,lid) in shaped,"本机无法完整表示这条日记，已撤回本次写入。")

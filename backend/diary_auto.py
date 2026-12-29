@@ -59,7 +59,7 @@ DATED = {
     "training": ("workouts",),
     "recovery": ("body_metrics",),
     "performance": ("performance_benchmarks",),
-    "schedule": ("busy_spans", "daily_tasks"),
+    "schedule": ("busy_spans", "daily_tasks", "training_windows"),
     "goals": ("energy_targets", "meal_macro_targets", "meal_macro_confirmations",
               "diary_macro_changes", "diary_target_modes", "user_profiles", "meal_suggestion_preferences"),
 }
@@ -166,6 +166,8 @@ def advertised(reply):
         return {}
     return dict(editableRange=flags.get("editableSyncRange") is True,
                 trainingClock=flags.get("trainingClock") is True,
+                **({"trainingMinutes":True} if flags.get("trainingClock") is True and
+                   flags.get("trainingMinutes")=="explicit/1" else {}),
                 checkBatch=flags.get("checkBatch") is True,
                 trainingSteps=flags.get("trainingSteps") is True,
                 stepCorrections=flags.get("stepCorrections") is True,
@@ -497,6 +499,10 @@ def remember_pushes(db, day, state):
     # (not the newer local edit) is the new common ancestor, for pushes only.
     sync.consume_step_links(db,UID,day,state)
     keys = {(op["kind"],op["id"]) for op in state["pushes"]}
+    if state.get("trainingMinutes"):
+        for op in state["pushes"]:
+            if (op["kind"],op["id"])==("slot","training"):
+                sync.remember_window(db,UID,day,op["value"])
     for kind,lid,rid,signature,protected in state["bases"]:
         if (kind,rid) not in keys:
             continue
@@ -522,6 +528,7 @@ class Cycle:
         self.conflicts, self.legacy, self.invalid, self.holds = [], [], [], []
         self.check_meals = []
         self.wait_details = []
+        self.wait_minutes = []
         self.incoming = self.outgoing = 0
         self.again = False
         self.latest = {}
@@ -617,13 +624,13 @@ class Cycle:
             if state.get("auto")!=self.cfg["device"] or state["config"]!=one(self.cfg,day):
                 self.holds.append(day)
                 return True
-            if state.get("attemptDetails") and not self.flags.get("attemptDetails"):
-                self.holds.append(day)
-                self.wait_details.append(day)
+            if self.held_batch(day,state):
                 return True
             rows,hidden = sync.local(self.store,db,UID,state["config"])
             changed = (sync.local_digest(rows.get(day,{}),hidden,day)!=state["localHash"]
-                       or self.latest.get(day,0)!=state["version"])
+                       or self.latest.get(day,0)!=state["version"]
+                       or (self.flags.get("trainingMinutes") and not state.get("trainingMinutes")
+                           and any(kind=="slot" and lid=="training" for kind,lid,*_ in state["bases"])))
             if not changed:
                 packet = sync.outgoing(self.store,db,UID,pending["batch"],True)
         if changed:
@@ -633,7 +640,9 @@ class Cycle:
             remote=None
             if state["pushes"] and self.latest.get(day,0)>state["version"]:
                 probe=None
-                if self.flags.get("checkBatch") and any(op["kind"]=="work" for op in state["pushes"]):
+                if self.flags.get("checkBatch") and any(op["kind"]=="work" or
+                        (state.get("trainingMinutes") and op["kind"]=="slot" and op["id"]=="training")
+                        for op in state["pushes"]):
                     require(DEVICE.fullmatch(pending["batch"]) and type(state["version"]) is int and state["version"]>=0)
                     probe=dict(batch=pending["batch"],version=state["version"])
                 remote,_,applied=self.download(day,probe)
@@ -659,21 +668,34 @@ class Cycle:
         # Force another comparison in case previous replies were lost during resolution.
         return False
 
+    def held_batch(self,day,state):
+        if state.get("attemptDetails") and not self.flags.get("attemptDetails"):
+            self.wait_details.append(day)
+        if state.get("trainingMinutes") and not self.flags.get("trainingMinutes"):
+            self.wait_minutes.append(day)
+        if day in self.wait_details or day in self.wait_minutes:
+            self.holds.append(day)
+            return True
+        return False
+
     def send(self, day, packet, *, releases=None):
         if not packet["days"]:
             return
         require(len(packet["days"])==1 and packet["days"][0]["date"]==day and not packet["analysis"])
         extra={}
-        if "training" in self.cfg["scopes"]:
+        if {"training","schedule"}.intersection(self.cfg["scopes"]):
             with self.locked() as db:
                 pending=db.execute("SELECT state FROM diary_outbox WHERE batch=? AND day=? AND user_id=?",
                                    (packet["batch"],day,UID)).fetchone()
                 require(pending)
                 state=json.loads(pending[0])
-                if state.get("attemptDetails") and not self.flags.get("attemptDetails"):
-                    self.holds.append(day)
-                    self.wait_details.append(day)
+                if state.get("trainingMinutes"):
+                    require("schedule" in self.cfg["scopes"])
+                    extra["trainingMinutes"]=1
+                if (state.get("attemptDetails") or state.get("trainingMinutes")) and self.held_batch(day,state):
                     return
+                if state.get("stepCorrections") or state.get("workSplits") or state.get("attemptDetails"):
+                    require("training" in self.cfg["scopes"])
                 if state.get("stepCorrections"):
                     require(self.flags.get("stepCorrections"))
                     submitted = {c["id"]: c["value"] for c in packet["days"][0]["changes"] if c["kind"] == "work"}
@@ -691,7 +713,10 @@ class Cycle:
                     expected=sync._linked_steps(db,UID,day,packet["days"][0]["changes"],state["bases"],state.get("settledSteps",()))
                     require(expected and expected==state["workSplits"])
                     extra["workSplits"]=expected
-        result = self.request("upload",args=packet,**extra).get("result")
+        response=self.request("upload",args=packet,**extra)
+        if extra.get("trainingMinutes"):
+            require(response.get("trainingMinutes")=="explicit/1","训练时长回执不完整，请稍后重试。")
+        result=response.get("result")
         require(isinstance(result,dict) and result.get("batch")==packet["batch"] and
                 isinstance(result.get("receipts"),list) and len(result["receipts"])==1)
         receipt = result["receipts"][0]
@@ -744,7 +769,11 @@ class Cycle:
                 extra["menuLinks"]=1
         if probe:
             extra["checkBatch"]=probe
+        if self.flags.get("trainingMinutes") and "schedule" in cfg["scopes"]:
+            extra["trainingMinutes"]=1
         reply=self.request("download",args=args,**extra)
+        if extra.get("trainingMinutes"):
+            require(reply.get("trainingMinutes")=="explicit/1","私有日记尚未核对训练时长。")
         applied=probe is not None and reply.get("applied")==probe and type(reply["applied"]["version"]) is int
         data=reply.get("result")
         approvals=[]
@@ -777,28 +806,32 @@ class Cycle:
             if not plans:
                 mark_ready(db,day)
                 return
-            plan,options,issues = split_plan(plans[0],config,self.choices,db)
-            self.conflicts.extend(issues)
+            plan=plans[0]
+            if "schedule" in config["scopes"]:
+                if self.flags.get("trainingMinutes"):
+                    plan["trainingMinutes"]=True
+                elif sync.has_window(db,UID,plan):
+                    self.wait_minutes.append(day)
             if "training" in config["scopes"] and uses_attempt_details(plan["pairs"]):
                 if self.flags.get("attemptDetails"):
                     plan["attemptDetails"]=True
                 else:
-                    self.holds.append(day)
                     self.wait_details.append(day)
-                    db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)",(UID,day))
-                    # A prescription, its execution and its window travel as a unit.
-                    # Independent meals and other records can still be reconciled.
-                    plan["pairs"]=[p for p in plan["pairs"] if p["kind"]!="work" and
-                                   not (p["kind"]=="slot" and p["id"]=="training")]
-                    plan.pop("stepCorrections",None)
-                    plan.pop("settledSteps",None)
-                    plan["partial"]=True
-                    if "trainingTimeHeld" in plan:
-                        plan["trainingTimeHeld"]=True
-                        if sync.hold_training(db,UID,day,True):
-                            db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
-                    if not releases and "reviews" not in plan and not any(p["action"]!="same" for p in plan["pairs"]):
-                        return
+            waiting=day in self.wait_minutes or day in self.wait_details
+            if waiting:
+                self.holds.append(day)
+                db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)",(UID,day))
+                # Do not present a conflict against an incomplete projection.
+                # An unrelated meal can still proceed on the same day.
+                plan["pairs"]=[p for p in plan["pairs"] if p["kind"]!="work" and
+                               not (p["kind"]=="slot" and p["id"]=="training")]
+                plan.pop("attemptDetails",None)
+                if "trainingTimeHeld" in plan:
+                    plan["trainingTimeHeld"]=True
+            plan,options,issues = split_plan(plan,config,self.choices,db)
+            self.conflicts.extend(issues)
+            if waiting:
+                plan["partial"]=True
             # Even if no other operation can commit, an unresolved or
             # ambiguous clock must retire the stale local reminder now.
             if plan.get("trainingTimeHeld") and sync.hold_training(db,UID,day,True):
@@ -807,7 +840,9 @@ class Cycle:
                 self.legacy.append(day)
             if "check-meals" in plan["warnings"] and day not in self.check_meals:
                 self.check_meals.append(day)
-            if (issues or "check-meals" in plan["warnings"]) and "reviews" not in plan and not any(p["action"]!="same" or "group" in p for p in plan["pairs"]):
+            if ((issues or waiting and not releases or "check-meals" in plan["warnings"])
+                    and "reviews" not in plan
+                    and not any(p["action"]!="same" or "group" in p for p in plan["pairs"])):
                 db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID,day))
                 return
             if releases:
@@ -826,7 +861,9 @@ class Cycle:
         with self.locked() as db:
             previous=features(db)
             if previous!=self.flags:
-                if self.flags.get("trainingClock") and not previous.get("trainingClock") and "schedule" in self.cfg["scopes"]:
+                if ("schedule" in self.cfg["scopes"] and
+                        (self.flags.get("trainingClock") and not previous.get("trainingClock") or
+                         self.flags.get("trainingMinutes")!=previous.get("trainingMinutes"))):
                     db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
                                "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
                 if self.flags.get("perMeal") and not previous.get("perMeal") and {"meals","reviews"}<=set(self.cfg["scopes"]):
@@ -857,4 +894,5 @@ class Cycle:
             db.execute("UPDATE diary_auto SET checked=? WHERE user_id=?", (checked,UID))
         return dict(checked=checked,incoming=self.incoming,outgoing=self.outgoing,conflicts=self.conflicts,
                     invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again,
-                    **({"waitAttempts":self.wait_details} if self.wait_details else {}))
+                    **({"waitAttempts":self.wait_details} if self.wait_details else {}),
+                    **({"waitMinutes":self.wait_minutes} if self.wait_minutes else {}))

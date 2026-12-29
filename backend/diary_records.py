@@ -281,9 +281,23 @@ def collect(store, db, uid, first, last, scopes, analysis):
             if row["start"][:10]==row["end"][:10] and row["start"][11:16]<row["end"][11:16]:
                 add(row["start"][:10],"busy",local_key(db,uid,"busy",row["id"]),
                     {"start":row["start"][11:16],"end":row["end"][11:16]})
+        # A shortened session may still use the profile's usual start. Only
+        # synchronize explicit day overrides, never a guessed clock or duration.
+        windows=dict(db.execute("SELECT date,minutes FROM training_windows WHERE user_id=? AND date BETWEEN ? AND ?",
+                                (uid,first,last)))
         for r in db.execute("SELECT * FROM daily_tasks WHERE user_id=? AND date BETWEEN ? AND ?",(uid,first,last)):
-            if r["clock"] or r["status"]:
-                add(r["date"],"slot",r["task"],{k:r[k] for k in ("clock","status") if r[k]})
+            value={k:r[k] for k in ("clock","status") if r[k]}
+            if r["task"]=="training" and r["date"] in windows:
+                value["minutes"]=windows.pop(r["date"])
+            if value:
+                # The private diary projects an implicit open session as
+                # planned. Both sides must hash that same value after a lost
+                # acknowledgement, including before the follow-up read.
+                if r["task"]=="training":
+                    value.setdefault("status","planned")
+                add(r["date"],"slot",r["task"],value)
+        for day,length in windows.items():
+            add(day,"slot","training",{"minutes":length,"status":"planned"})
     if "personal" in scopes:
         diary_targets.collect(db,uid,store.read_profile(db,uid),first,last,add,hidden)
     if "goals" in scopes:
@@ -421,10 +435,18 @@ def check_value(kind, key, value, day, analysis):
         fields(value,("start","end"),("start","end"))
         require(daily_tasks.minutes(value["start"])<daily_tasks.minutes(value["end"]))
     elif kind=="slot":
-        fields(value,("status","clock"))
+        fields(value,("status","clock","minutes") if key=="training" else ("status","clock"))
         require(key in daily_tasks.SLOTS and value and value.get("status") in ("done","planned","active","skipped",None))
+        if "status" in value:
+            require(value["status"] is not None)
         if "clock" in value:
             daily_tasks.minutes(value["clock"])
+        if "minutes" in value:
+            # Same bounds as the same-day planner. No boolean, decimal or
+            # implicit midnight rollover. This is not an exercise duration.
+            require(type(value["minutes"]) is int and 1<=value["minutes"]<=360)
+            if "clock" in value:
+                require(daily_tasks.minutes(value["clock"])+value["minutes"]<1440)
     elif kind=="target":
         from .store import PROFILE_NUMS
         require(key in TARGET_KEYS)
@@ -565,10 +587,13 @@ def apply_day(store, db, uid, day, operations, analysis):
             meal_plans.set_plan(db,uid,day,key,v)
             continue
         if kind=="slot":
+            if key=="training":
+                from .week_agent import _window
+                _window(db,uid,day,(v or {}).get("minutes"))
             if v is None:
                 db.execute("DELETE FROM daily_tasks WHERE user_id=? AND date=? AND task=?",(uid,day,key))
             else:
-                daily_tasks.update(db,uid,day,{"task":key,"clock":None,"status":None,**v})
+                daily_tasks.update(db,uid,day,{"task":key,"clock":v.get("clock"),"status":v.get("status")})
             continue
         rid=local_id(db,uid,kind,key)
         if rid is not None:
