@@ -310,7 +310,8 @@ async function scheduleView(s,date){
 // The task and its attempts must describe the same revision of the same day.
 // There is no timestamp for an individual set, so remaining rest is unknown.
 async function resumeTraining(s,q,today){
-  require(exact(q,['date','taskId','movementNumber','name']));
+  require(exact(q,['date','taskId','movementNumber','name','includeUpcoming'])&&
+    (!('includeUpcoming' in q)||typeof q.includeUpcoming==='boolean'));
   const date=q.date??today;
   require(dateOK(date)&&date<=today&&(!('taskId' in q)||id(q.taskId))&&
     (!('movementNumber' in q)||q.taskId&&integer(q.movementNumber,1,40)));
@@ -357,7 +358,21 @@ async function resumeTraining(s,q,today){
   const stray=rows.some(w=>!w.taskId&&mayOverlap(w,movement));
   if(stray||movement.name==='自定义动作')return freeze(result('clarify',{date,version:day.version,choices:options}));
   const last=linked.filter(w=>w.movementNumber===chosen.movementNumber).sort((a,b)=>b.setNumber-a.setNumber)[0]??null;
-  const reviewRequired=progress.some(p=>p.failed>0||p.completed!==p.sets&&p.nextSetNumber===null);
+  let reviewRequired=progress.some(p=>p.failed>0||
+    (p.nextSetNumber===null?p.completed!==p.sets:p.completed!==p.nextSetNumber-1));
+  // The running clock must use this exact plan revision. Do not treat a
+  // gap, a stray same-name attempt or a custom movement as a known dose.
+  const upcoming=[];
+  if(q.includeUpcoming){
+    for(const [i,p] of progress.entries()){
+      if(upcoming.length&&p.completed)reviewRequired=true;
+      if(p.nextSetNumber===null)continue;
+      const m=task.movements[i];
+      if(m.name==='自定义动作'||rows.some(w=>!w.taskId&&mayOverlap(w,m)))
+        reviewRequired=true;
+      upcoming.push({...m,firstSetNumber:p.nextSetNumber,sets:m.sets-p.completed});
+    }
+  }
   const canAct=tool=>{
     try{return s.hasFailedSetAction(tool)&&Boolean(s.allow(tool,true))}
     catch{s.assertScope();return false}
@@ -368,6 +383,7 @@ async function resumeTraining(s,q,today){
     ?linked.at(-1).id:null;
   return freeze(result('read',{date,version:day.version,taskId:task.id,movementNumber:chosen.movementNumber,
     movement,nextSetNumber:current.nextSetNumber,progress,last,finished:allDone,reviewRequired,failedSets,canStopAfter,
+    ...(q.includeUpcoming&&!reviewRequired?{upcoming}:{}),
     restSeconds:last&&!last.failed&&current.nextSetNumber!==null?last.restSeconds??movement.restSeconds??null:null,
     remainingRestSeconds:null,knownVolumeKg:h.knownVolumeKg,totalVolumeKg:h.totalVolumeKg,unknownLoadSets:h.unknownLoadSets}));
 }
