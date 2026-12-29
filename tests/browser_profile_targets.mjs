@@ -58,11 +58,16 @@ await runBrowser(async({send,js,view,url,click,fill,submit,wait,language,shot})=
   await wait(async()=>(await state()).workouts.length===1,'切换目标后不能单独采纳训练');
   assert.deepEqual((await state()).dailyTargets,daily);
   assert.deepEqual((await state()).fixedTargets,partial);
-  await profile({nutritionMode:'固定',viewMode:'record'});
+  const precision={height:169.58,weight:72.35,targetWeight:69.55};
+  await profile({nutritionMode:'固定',viewMode:'record',...precision});
   await send('Page.navigate',{url:url+'/?targets=1#profile'});
   await wait(()=>js('location.search==="?targets=1"&&!!document.querySelector("[data-fx=profile]")'),'档案未重读');
   await open();
   assert.deepEqual(await values(),['','145.25','','']);
+  for(const [key,number] of Object.entries(precision)){
+    assert.equal(Number(await get(field(key))),number);
+    assert.equal(await get(field(key),'validity.stepMismatch'),false,'合法的两位小数不应阻止保存 '+key);
+  }
   await shown(field('energyTarget'));
   await fill(field('name'),'合成档案');
   await submit();
@@ -104,6 +109,8 @@ await runBrowser(async({send,js,view,url,click,fill,submit,wait,language,shot})=
   await submit();
   const full={...partial,carbs:250,fat:65,kcal:2210};
   assert.deepEqual((await state()).dailyTargets,full);
+  const saved=(await state()).profile;
+  for(const [key,number] of Object.entries(precision))assert.equal(saved[key],number);
   assert.equal((await state()).energyDay.targetEvidence.protein.date,prior);
   assert.deepEqual((await call('state?date='+prior)).dailyTargets,partial);
   const {journalVersion}=await state();

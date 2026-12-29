@@ -55,6 +55,7 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
   assert.equal((await priorityOrder())[0],'提升耐力','触摸拖动也应调整优先级');
   await click('[data-bt=save-goals]');
   await wait(async()=>(await api('state')).profile.goals[0]==='提升耐力','目标优先级调序未保存');
+  await wait(()=>js('document.querySelector(".goal-direction h2")?.textContent.split(" · ")[0]==="提升耐力"'),'已保存的首要目标未刷新到页面');
   await click('[data-view-mode=record]');await wait(()=>exists('.energy-card'),'切换回记录模式失败');
   await view(390,844);await language('手机记录模式');
   await view(320,720);await language('窄屏记录模式');await view(390,844);
