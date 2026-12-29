@@ -4,8 +4,11 @@ from . import daily_tasks, device_data, diary_guard, focus_clock, reminders, sch
 
 
 def attach(db,uid,state):
+    from . import diary_auto
     plan=schedule.settings(db,uid)
     state['agenda']=daily_tasks.timeline(db,uid,state,clocks=plan)
+    state['retryChoices']=diary_auto.retry_choices(db,uid,state['today'])
+    state['retryFeedback']=diary_auto.retry_feedback(db,uid,state['today'])
     active=any(t['key']=='training' and t['status']=='active' for t in state['agenda']['items'])
     state['focus']=focus_clock.read(db,uid,state['today']) if active else None
     state['schedule']=schedule.summary(db,uid,state)

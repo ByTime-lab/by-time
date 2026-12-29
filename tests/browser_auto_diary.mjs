@@ -165,6 +165,10 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await simulate();await has('暂不支持训练时长');await fits();
   assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
   await js("Object.assign(info,{holds:[],waitMinutes:[]});true");await simulate();await has('含时长');
+  await js("Object.assign(info,{holds:['2026-01-12'],waitRetries:['2026-01-12']});true");
+  await simulate();await has('失败组需要核对');await fits();
+  assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
+  await js("Object.assign(info,{holds:[],waitRetries:[]});true");await simulate();await has('含时长');
   await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
   await fits();await shot("diary-connection-check-390");
   await view(1280,850);

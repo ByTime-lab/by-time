@@ -733,6 +733,10 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
             state["reviews"]=plan["reviews"]
         if device:
             state["auto"]=device
+            if "training" in config["scopes"] and "retryMetadata" in plan:
+                state["retryMetadata"]=plan["retryMetadata"]
+                if plan.get("failedRetries"):
+                    state["failedRetries"]=plan["failedRetries"]
             if plan.get("attemptDetails"):
                 state["attemptDetails"]=True
             if plan.get("trainingMinutes") and any(kind=="slot" and lid=="training"
@@ -802,6 +806,8 @@ def before_handoff(store,db,config,request):
     from . import diary_auto as auto
     args=request.get("args",{})
     require(isinstance(args,dict))
+    if "operation" in args and ("failedSetRetry" in request or "failedRetries" in request):
+        raise auto.LinkError("editing")
     if args.get("operation")=="confirmedPhotoMeal":
         # A withdrawn photo confirmation expects the existing per-meal
         # failure path. Never turn it into a generic retry.
@@ -829,6 +835,14 @@ def before_handoff(store,db,config,request):
         state=json.loads(raw)
         require(day>=config["first"] and state.get("auto")==config["device"]
                 and state.get("config")==auto.one(config,day))
+        if state.get("failedRetries"):
+            from . import diary_failed_set
+            require(type(request.get("failedSetRetry")) is int and request["failedSetRetry"]==1 and
+                    state["failedRetries"]==request.get("failedRetries") and
+                    auto.features(db).get("failedSetRetry") is True and
+                    diary_failed_set.verify_intents(db,auto.UID,day,state))
+        else:
+            require("failedSetRetry" not in request and "failedRetries" not in request)
         require(encode(outgoing(store,db,auto.UID,batch,True))==encode(args))
     except (KeyError,TypeError,ValueError,OverflowError) as exc:
         # Keep the exact outbox for the next version comparison. An older
@@ -878,6 +892,10 @@ def acknowledge(store,db,uid,obj):
                 receipt["version"]!=state["version"]+int(bool(state["pushes"]))):
             stale.append(day)
             db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?",(EMPTY,uid,day))
+            if state.get("auto") and state.get("failedRetries") and receipt["status"]=="stale":
+                # A lost acceptance followed by a journal correction can also
+                # produce this receipt. Keep the batch number for read-back.
+                continue
         else:
             consume_step_links(db,uid,day,state)
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])

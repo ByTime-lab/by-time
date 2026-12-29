@@ -606,7 +606,7 @@ def step(store, db, uid, data):
     from .store import day
     action, ident, key = data.get('action'), data.get('id'), data.get('requestId')
     actual={'weight','reps','durationSeconds','effort','reserve','failedReps'}
-    fields = {'complete':actual, 'correct':actual|{'setNumber'}, 'fail':actual, 'undo': set(), 'replace': {'exerciseId'}}
+    fields = {'complete':actual|{'retryOf'}, 'correct':actual|{'setNumber'}, 'fail':actual, 'undo': set(), 'replace': {'exerciseId'}}
     if (not isinstance(action, str) or action not in fields or type(ident) is not int or not 0<ident<2**63 or
             set(data) - {'action','id','requestId','date','revision','focusVersion'} - fields[action] or
             not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', key)):
@@ -643,6 +643,10 @@ def step(store, db, uid, data):
             action not in ('undo','correct') and row['completedSets'] >= row['sets']):
         raise ValueError('这组训练当前无法执行该操作。')
     changes = {k: data[k] for k in fields[action] if k in data}
+    from . import diary_failed_set
+    if "retryOf" in changes and type(changes["retryOf"]) is not int:
+        raise ValueError("请核对原失败记录。")
+    mark_retry=diary_failed_set.check_retry(db,uid,row,action,changes.pop("retryOf",None))
     number=changes.pop("setNumber",1 if row["sets"]==1 else None)
     if action=="correct" and (type(number) is not int or not 1<=number<=row["completedSets"]):
         raise ValueError("请选择已完成的具体组号。")
@@ -720,4 +724,6 @@ def step(store, db, uid, data):
         proof(db, uid, 'step', key, affected, save=True)
     db.execute('INSERT INTO workout_set_writes VALUES(?,?,?,?)', (uid,key,signature,json.dumps(affected)))
     focus_clock.after_step(db,uid,selected,clock,action,row,ident)
+    if mark_retry:
+        diary_failed_set.mark_intent(db,uid,row,action)
     return dict(ok=True, id=ident, alreadySaved=False)

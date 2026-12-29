@@ -36,6 +36,7 @@
     let session,current,previous,restUntil=0,timer,busy=false,editing=false,dirty=false,checking=false;
     const task=()=>session.agenda.items.find(t=>t.key==='training');
     const held=()=>task().timeHeld;
+    const attempts=s=>JSON.stringify([s.retryChoices||[],s.retryFeedback||[]]);
     const status=value=>ctx.api(`daily-task?date=${date}`,{method:'PUT',body:JSON.stringify({
       task:'training',status:value,revision:task().revision
     })});
@@ -56,9 +57,9 @@
         if(!host.isConnected||busy||session!==first)return;
         if(!valid(next)){showError('日期或档案已变更，请重新打开训练。');return}
         if(next.workoutRevision!==session.workoutRevision||next.focus?.version!==session.focus?.version||
-            next.schedule.minutes!==session.schedule.minutes){
+            next.schedule.minutes!==session.schedule.minutes||attempts(next)!==attempts(session)){
           if(editing||dirty){
-            host.querySelectorAll('form button[type=submit], [data-focus-do=replace]').forEach(b=>b.disabled=true);
+            host.querySelectorAll('form button[type=submit], [data-focus-do=replace], [data-focus-retry], [data-focus-do=miss]').forEach(b=>b.disabled=true);
             if(!host.querySelector('[data-focus-do=reload]'))host.insertAdjacentHTML('afterbegin',button('reload','按最新记录继续','fx-secondary'));
             m.error('另一端有更新。核对后再填写这组。');
           }else {session=next;draw()}
@@ -91,7 +92,7 @@
           const r=seconds(restUntil);
           if(!r){
             block.remove();
-            if(!host.querySelector('[data-focus-do=reload]'))host.querySelectorAll('[data-focus-complete],[data-focus-do=miss]').forEach(b=>b.disabled=false);
+            if(!host.querySelector('[data-focus-do=reload]'))host.querySelectorAll('[data-focus-complete],[data-focus-do=miss],[data-focus-retry]').forEach(b=>b.disabled=false);
             stop();if(time)timer=setInterval(tick,1000);return;
           }
           block.querySelector('[role=timer]').textContent=timeLabel(r);
@@ -134,6 +135,8 @@
       const list=workouts.filter(w=>w.date===date);
       const groups=window.ByTimeTraining.groupSets(list.filter(w=>!w.failed));
       current=list.find(w=>w.id===agenda.exercise&&!w.done&&!w.failed);
+      const attemptsHere=(session.retryChoices||[]).filter(c=>c.id===current?.id);
+      const retry=attemptsHere[0];
       const group=groups.find(g=>g.includes(current));
       const rows=groups.flat();
       const finished=['done','skipped'].includes(task().status);
@@ -142,17 +145,22 @@
         completed.filter(w=>w.flowPosition&&w.flowStart===current?.flowStart).sort((a,b)=>b.flowPosition-a.flowPosition)[0]||
         completed.filter(w=>w.setGroup&&w.setGroup===current?.setGroup).at(-1)||completed.at(-1);
       restUntil=(focus?.restUntil||0)*1000;
-      const canUndo=previous&&(!previous.failed||previous.id===focus?.lastId);
-      const canCorrect=previous&&!previous.failed&&!previous.videoTiming&&(previous.measure||'reps')==='reps';
+      const guarded=(session.retryFeedback||[]).find(r=>r.id===previous?.id);
+      const canUndo=!retry&&previous&&(guarded?guarded.canUndo:!previous.failed||previous.id===focus?.lastId);
+      const canCorrect=!guarded&&!retry&&previous&&!previous.failed&&!previous.videoTiming&&(previous.measure||'reps')==='reps';
       const last=previous?`<div class="focus-previous"><div data-focus-last><span>${focus?.lastId===previous.id?'上组':'已记'} · ${esc(previous.name)}</span>
-        <strong>${esc(shown(previous))}</strong></div>${canCorrect?button('correct','更正'):''}</div>`:'';
+        <strong>${esc(shown(previous))}</strong>${guarded&&!guarded.canUndo&&!retry?'<small>修改或撤销请到原日记核对。</small>':''}</div>${canCorrect?button('correct','更正'):''}</div>`:'';
       const tools=`<footer>${canUndo?button('undo',icon('undo',16)+(previous.failed?'撤销尝试':'撤销一组')):''}
-        ${current&&!finished&&!held()?button('shorten','只改余组'):''}
-        ${button('end',held()||finished?'关闭':'结束训练')}</footer>`;
+        ${current&&!finished&&!held()&&!retry?button('shorten','只改余组'):''}
+        ${retry?button('close','关闭'):button('end',held()||finished?'关闭':'结束训练')}</footer>`;
       if(!current||finished){
         const review=window.ByTimeBenchFeedback.launch(rows,session.benchFeedback);
         host.innerHTML=progress()+`<h3>${current?'本次训练已结束':agenda.total?'今日计划已完成':'暂无待训练动作'}</h3>`+
           last+review+(current?button('resume','继续未完成的组','fx-primary'):'')+tools;
+      }else if(retry&&(attemptsHere.length!==1||!retry.canRetry)){
+        host.innerHTML=progress()+`<h3>${esc(current.name)} · 失败组待核对</h3>
+          <p class="fx-note">请在原日记中核对失败组，再同步最新进度。</p>`+
+          button('reload','重新读取训练','fx-primary')+tools;
       }else{
         const w=current, phase=w.setRole?window.ByTimeTrainingImport.phaseLabel(w):w.phase==='warmup'?'热身组':w.phase==='mobility'?'活动度':'正式组';
         const target=window.ByTimeTrainingImport.targetLabel(w),cue=window.ByTimeBenchFeedback.current(session,w);
@@ -164,7 +172,8 @@
           ${button('extend','加 15 秒','fx-secondary')}${button('skip','跳过休息','fx-secondary')}</div>`:'';
         const side=w.perSide?'每侧':w.side==='left'?'左侧':w.side==='right'?'右侧':null;
         host.innerHTML=progress()+rest+`<section class="focus-exercise">${window.ByTimeExerciseMotion.player(w)}<div><h3>${esc(w.name)}</h3>
-          <p>${phase} <strong>${index} / ${total}</strong>${side?' · '+side:''}</p></div></section>${last}
+          <p>${phase} <strong>${retry?'第 '+retry.setNumber+' 组 · 重试':index+' / '+total}</strong>${side?' · '+side:''}</p></div></section>${last}
+          ${retry?'<p class="fx-note">上次失败记录保留。完成后填写这次实际重量和次数。</p>':''}
           ${window.ByTimeBenchFeedback.hint(cue)}
           ${target?`<p class="fx-note" data-focus-target>计划 · ${esc(target)}</p>`:''}
           <form>${w.measure==='activity'?'':`<div class="focus-numbers">${counter('weight',w.weightUnknown?'':w.weight,'重量（公斤）',2.5,0,1200,!!w.weightUnknown)}
@@ -172,15 +181,20 @@
           ${w.distanceMeters?`<p>距离 ${w.distanceMeters} 米</p>`:''}${w.pain?`<p role="alert">不适记录 · ${esc(w.pain)}</p>`:''}
           ${w.notes?`<p class="fx-note">${esc(w.notes)}</p>`:''}
           <details><summary>记录强度与余力</summary>${feedback(w)}</details>
-          <div class="focus-buttons">${(w.measure||'reps')==='reps'?button('miss','未完成','fx-secondary'):''}
-          <button type="submit" data-focus-complete class="fx-btn fx-primary">${icon('check',20)}完成本组</button></div></form>
-          <details><summary>替换动作</summary><label class="fx-field">仅替换剩余组，重新填写重量<select data-replacement><option value="">选择动作</option>${options}</select></label>
-          ${button('replace','确认替换','fx-secondary')}</details>`+tools;
-        if(resting)host.querySelectorAll('[data-focus-complete],[data-focus-do=miss]').forEach(b=>b.disabled=true);
+          <div class="focus-buttons">${!retry&&(w.measure||'reps')==='reps'?button('miss','未完成','fx-secondary'):''}
+          ${retry?`<button type="button" data-focus-retry class="fx-btn fx-primary">重试第 ${retry.setNumber} 组并记入</button>`:
+            `<button type="submit" data-focus-complete class="fx-btn fx-primary">${icon('check',20)}完成本组</button>`}</div></form>`+
+          (retry?'':`<details><summary>替换动作</summary><label class="fx-field">仅替换剩余组，重新填写重量<select data-replacement><option value="">选择动作</option>${options}</select></label>
+          ${button('replace','确认替换','fx-secondary')}</details>`)+tools;
+        if(resting)host.querySelectorAll('[data-focus-complete],[data-focus-do=miss],[data-focus-retry]').forEach(b=>b.disabled=true);
         const form=host.querySelector('form');
+        if(retry)host.querySelector('[data-focus-retry]').onclick=e=>{
+          if(!busy&&e.detail<2&&!seconds(restUntil)&&!host.querySelector('[data-focus-do=reload]')&&form.reportValidity())
+            perform('complete',{...collect(form),retryOf:retry.failedId});
+        };
         form.onsubmit=e=>{
           e.preventDefault();
-          if(!seconds(restUntil)&&!host.querySelector('[data-focus-do=reload]'))perform('complete',collect(form));
+          if(!retry&&!seconds(restUntil)&&!host.querySelector('[data-focus-do=reload]'))perform('complete',collect(form));
         };
       }
       m.dialog.scrollTop=0;ticking();
@@ -214,10 +228,10 @@
           session.focus=await ctx.api(`schedule/rest?date=${date}`,{method:'POST',body:JSON.stringify({version:session.focus.version,action})});
           const next=await ctx.api('state');
           if(!valid(next))throw Error('日期或档案已变更。');
-          if(next.workoutRevision===session.workoutRevision&&next.focus?.version===session.focus?.version){
+          if(next.workoutRevision===session.workoutRevision&&next.focus?.version===session.focus?.version&&attempts(next)===attempts(session)){
             restUntil=next.focus.restUntil*1000;
             lock.forEach(b=>b.disabled=false);
-            if(seconds(restUntil))host.querySelectorAll('[data-focus-complete],[data-focus-do=miss]').forEach(b=>b.disabled=true);
+            if(seconds(restUntil))host.querySelectorAll('[data-focus-complete],[data-focus-do=miss],[data-focus-retry]').forEach(b=>b.disabled=true);
             stop();ticking();return;
           }
           session=next;
@@ -248,6 +262,7 @@
       }
       if(e.detail>1){e.preventDefault();return}
       const a=b.dataset.focusDo;
+      if(a==='close')return m.finish();
       if(a==='shorten'){
         m.finish();return window.ByTimeDayAgent.open({...ctx,state:session},{shorten:true,restUntil});
       }else if(a==='miss'||a==='correct'){

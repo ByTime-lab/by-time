@@ -34,6 +34,8 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & node tests/agent_worker_contract.mjs $WorkerBuild --day
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node tests/agent_worker_contract.mjs $WorkerBuild --v3
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             [Environment]::SetEnvironmentVariable('BYTIME_TEST_PY_LAUNCHER', $previousLauncher, 'Process')
         }
@@ -61,7 +63,7 @@ try {
                              'tests/browser_next_meal.mjs', 'tests/browser_coach_loop.mjs', 'tests/browser_next_training.mjs', 'tests/browser_bench_feedback.mjs', 'tests/browser_diary_sync.mjs',
                              'tests/browser_diary_review.mjs', 'tests/browser_plate.mjs',
                              'tests/browser_meal_budget.mjs', 'tests/browser_nutrition_trace.mjs',
-                             'tests/browser_strength_history.mjs', 'tests/browser_focus_clock.mjs',
+                             'tests/browser_strength_history.mjs', 'tests/browser_focus_clock.mjs', 'tests/browser_retry_focus.mjs',
                              'tests/browser_week_agent.mjs', 'tests/browser_day_agent.mjs', 'tests/browser_shortcuts.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

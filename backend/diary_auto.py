@@ -9,7 +9,8 @@ import json
 import re
 from uuid import uuid4
 
-from . import diary_sync as sync, diary_records as records, daily_tasks
+from . import diary_sync as sync, diary_records as records, daily_tasks, diary_failed_set
+from .diary_failed_set import retry_choices, retry_feedback
 from .diary_records import require
 from .diary_sync import digest, encode, EMPTY
 
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS diary_browser(
  device TEXT NOT NULL, tab_digest TEXT NOT NULL, desktop_id TEXT NOT NULL
 );
 """
+SCHEMA += diary_failed_set.SCHEMA
 # Both the old and new date matter when moving an entry. Track commits made
 # from any writer, including plan acceptance, imports and the local web UI.
 DATED = {
@@ -189,7 +191,7 @@ def advertised(reply):
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device",
                 confirmedPhotoMeal=flags.get("confirmedPhotoMeal")=="single-use/1",
-                **{name:True for name in ("reviewMealTask","photoMealTask","attemptDetails")
+                **{name:True for name in ("reviewMealTask","photoMealTask","attemptDetails","failedSetRetry")
                    if flags.get(name)=="explicit/1"})
 
 
@@ -267,6 +269,8 @@ def apply_policy(store, cfg, pending, transfer, active=lambda:True):
         db.execute("DELETE FROM diary_work_splits WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
         db.execute("DELETE FROM diary_training_remainder WHERE user_id=? AND (day<? OR ?)",
+                   (UID,first,"training" not in target["scopes"]))
+        db.execute("DELETE FROM diary_retry_link WHERE user_id=? AND (day<? OR ?)",
                    (UID,first,"training" not in target["scopes"]))
         release_window_waits(db,first,"schedule" not in target["scopes"])
         db.execute("DELETE FROM diary_dirty WHERE user_id=? AND day<?", (UID,first))
@@ -577,6 +581,7 @@ def remember_pushes(db, day, state):
     # A save may race with a successful upload. If so, the version just sent
     # (not the newer local edit) is the new common ancestor, for pushes only.
     sync.consume_step_links(db,UID,day,state)
+    diary_failed_set.seal_submitted(db,UID,day,state)
     keys = {(op["kind"],op["id"]) for op in state["pushes"]}
     if state.get("trainingMinutes"):
         for op in state["pushes"]:
@@ -608,6 +613,8 @@ class Cycle:
         self.check_meals = []
         self.wait_details = []
         self.wait_minutes = []
+        self.wait_retries = []
+        self.retry_metadata = None
         self.incoming = self.outgoing = 0
         self.again = False
         self.latest = {}
@@ -736,11 +743,21 @@ class Cycle:
                     cloud,=remote["days"]
                     values={(x["kind"],x["id"]):x["value"] for x in cloud["records"]}
                     hidden={(x["kind"],x["id"]) for x in cloud.get("hidden",[])}
-                    if (cloud["version"]>state["version"] and not cloud.get("warnings") and
-                            (applied or all((p["kind"],p["id"]) not in hidden and
+                    equal = all((p["kind"],p["id"]) not in hidden and
                                 digest(values.get((p["kind"],p["id"])))==digest(p["value"])
-                                for p in state["pushes"]))):
+                                for p in state["pushes"])
+                    if (cloud["version"]>state["version"] and not cloud.get("warnings") and (applied or equal)):
                         remember_pushes(db,day,state)
+                    elif state.get("failedRetries"):
+                        # An interrupted write may already have been accepted
+                        # and deliberately undone. Never infer rejection from
+                        # absence of a marker on a reader that did not check.
+                        if applied:
+                            diary_failed_set.seal_submitted(db,UID,day,state)
+                        elif applied is not False:
+                            self.holds.append(day)
+                            self.wait_retries.append(day)
+                            return True
                 abort_outbox(db,day)
             return False
         self.send(day, packet)
@@ -748,14 +765,18 @@ class Cycle:
         return False
 
     def held_batch(self,day,state):
-        if state.get("attemptDetails") and not self.flags.get("attemptDetails"):
-            self.wait_details.append(day)
-        if state.get("trainingMinutes") and not self.flags.get("trainingMinutes"):
-            self.wait_minutes.append(day)
-        if day in self.wait_details or day in self.wait_minutes:
+        # A hold on this date's training must not block a fresh meal-only batch.
+        held = False
+        for field, flag, affected in (("attemptDetails","attemptDetails",self.wait_details),
+                                      ("trainingMinutes","trainingMinutes",self.wait_minutes),
+                                      ("failedRetries","failedSetRetry",self.wait_retries)):
+            if state.get(field) and not self.flags.get(flag):
+                if day not in affected:
+                    affected.append(day)
+                held = True
+        if held and day not in self.holds:
             self.holds.append(day)
-            return True
-        return False
+        return held
 
     def send(self, day, packet, *, releases=None):
         if not packet["days"]:
@@ -771,8 +792,14 @@ class Cycle:
                 if state.get("trainingMinutes"):
                     require("schedule" in self.cfg["scopes"])
                     extra["trainingMinutes"]=1
-                if (state.get("attemptDetails") or state.get("trainingMinutes")) and self.held_batch(day,state):
+                if self.held_batch(day,state):
                     return
+                if state.get("failedRetries"):
+                    if not diary_failed_set.verify_intents(db, UID, day, state):
+                        self.holds.append(day)
+                        self.wait_retries.append(day)
+                        return
+                    extra.update(failedSetRetry=1,failedRetries=state["failedRetries"])
                 if state.get("stepCorrections") or state.get("workSplits") or state.get("attemptDetails"):
                     require("training" in self.cfg["scopes"])
                 if state.get("stepCorrections"):
@@ -793,6 +820,8 @@ class Cycle:
                     require(expected and expected==state["workSplits"])
                     extra["workSplits"]=expected
         response=self.request("upload",args=packet,**extra)
+        if extra.get("failedSetRetry"):
+            require(response.get("failedSetRetry")=="explicit/1","未收到失败重试的确认，请先核对。")
         if extra.get("trainingMinutes"):
             require(response.get("trainingMinutes")=="explicit/1","训练时长回执不完整，请稍后重试。")
         result=response.get("result")
@@ -813,6 +842,11 @@ class Cycle:
             stopped = _withdrawn_remainder(self.store,db,day,state)
             status = sync.acknowledge(self.store, db, UID, result)
             if status["stale"]:
+                if state.get("failedRetries") and receipt["status"]=="stale":
+                    # Keep the original batch for a device-specific read-back.
+                    # A duplicate receipt can be stale after a subsequent edit.
+                    self.again=True
+                    return
                 if receipt["status"]=="ok" and state["pushes"] and receipt["version"]==state["version"]+1:
                     remember_pushes(db,day,state)
                 abort_outbox(db,day)
@@ -823,6 +857,7 @@ class Cycle:
             if stopped:
                 db.execute("INSERT INTO diary_training_remainder VALUES(?,?,?,?)",
                            (UID,day,receipt["version"],stopped))
+            diary_failed_set.remember(db,UID,day,receipt["version"],state)
             if sync.needs_workout_readback(state):
                 state["partial"]=True
                 self.again=True
@@ -856,11 +891,23 @@ class Cycle:
             extra["checkBatch"]=probe
         if self.flags.get("trainingMinutes") and "schedule" in cfg["scopes"]:
             extra["trainingMinutes"]=1
+        if self.flags.get("failedSetRetry") and "training" in cfg["scopes"]:
+            extra["failedSetRetry"]=1
         reply=self.request("download",args=args,**extra)
+        if extra.get("failedSetRetry"):
+            require(reply.get("failedSetRetry")=="explicit/1","未收到失败组核对信息。")
         if extra.get("trainingMinutes"):
             require(reply.get("trainingMinutes")=="explicit/1","私有日记尚未核对训练时长。")
-        applied=probe is not None and reply.get("applied")==probe and type(reply["applied"]["version"]) is int
+        applied=None
+        if probe is not None:
+            if reply.get("applied")==probe and type(reply["applied"]["version"]) is int:
+                applied=True
+            elif (extra.get("failedSetRetry") and reply.get("checkedRetryBatch")==probe and
+                  type(reply["checkedRetryBatch"]["version"]) is int and "applied" not in reply):
+                applied=False
         data=reply.get("result")
+        self.retry_metadata=diary_failed_set.extract(data, day, extra.get("failedSetRetry")==1,
+                                                    window=extra.get("trainingMinutes")==1)
         approvals=[]
         if isinstance(data,dict) and isinstance(data.get("days"),list):
             for cloud in data["days"]:
@@ -887,7 +934,9 @@ class Cycle:
             if db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?", (UID,day)).fetchone():
                 self.holds.append(day)
                 return
-            config,plans,_ = sync.compare(self.store,db,UID,{**cfg,"bundle":data})
+            config,plans,blocked = sync.compare(self.store,db,UID,{**cfg,"bundle":data})
+            if blocked and self.retry_metadata:
+                self.retry_metadata.pop("projection",None)
             if not plans:
                 mark_ready(db,day)
                 return
@@ -902,7 +951,10 @@ class Cycle:
                     plan["attemptDetails"]=True
                 else:
                     self.wait_details.append(day)
-            waiting=day in self.wait_minutes or day in self.wait_details
+            if "training" in config["scopes"] and not diary_failed_set.prepare(
+                    db,UID,plan,self.retry_metadata):
+                self.wait_retries.append(day)
+            waiting=day in self.wait_minutes or day in self.wait_details or day in self.wait_retries
             capability_only=waiting and not plan.get("trainingTimeHeld") and not any(
                 p["kind"]=="slot" and p["id"]=="training" and p["action"] in ("conflict","defer")
                 for p in plan["pairs"])
@@ -914,6 +966,8 @@ class Cycle:
                 plan["pairs"]=[p for p in plan["pairs"] if p["kind"]!="work" and
                                not (p["kind"]=="slot" and p["id"]=="training")]
                 plan.pop("attemptDetails",None)
+                plan.pop("failedRetries",None)
+                plan.pop("retryMetadata",None)
                 if "trainingTimeHeld" in plan:
                     plan["trainingTimeHeld"]=True
             plan,options,issues = split_plan(plan,config,self.choices,db)
@@ -953,6 +1007,10 @@ class Cycle:
         with self.locked() as db:
             previous=features(db)
             if previous!=self.flags:
+                if ("training" in self.cfg["scopes"] and self.flags.get("failedSetRetry") and
+                        not previous.get("failedSetRetry")):
+                    db.execute("INSERT OR IGNORE INTO diary_dirty SELECT user_id,day FROM diary_head "
+                               "WHERE user_id=? AND day>=?",(UID,self.cfg["first"]))
                 if ("schedule" in self.cfg["scopes"] and
                         (self.flags.get("trainingClock") and not previous.get("trainingClock") or
                          self.flags.get("trainingMinutes")!=previous.get("trainingMinutes"))):
@@ -987,4 +1045,5 @@ class Cycle:
         return dict(checked=checked,incoming=self.incoming,outgoing=self.outgoing,conflicts=self.conflicts,
                     invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again,
                     **({"waitAttempts":self.wait_details} if self.wait_details else {}),
+                    **({"waitRetries":self.wait_retries} if self.wait_retries else {}),
                     **({"waitMinutes":self.wait_minutes} if self.wait_minutes else {}))
