@@ -162,6 +162,7 @@
       $(m.body,'.bt-ex-list').innerHTML=hits.length?hits.map(x=>'<button type="button" class="bt-ex" data-bt-exercise="'+x.id+'">'+motion(x)+'<span class="bt-ex-label"><b>'+esc(x.name)+'</b><small>'+esc([x.custom?'自建':'',x.kind,area(x),eq(x)].filter(Boolean).join(' · '))+'</small></span>'+icon('chevron',13)+'</button>').join(''):none('没有匹配的动作','换一个关键词，或放宽筛选条件。');
     }
     paint();$(m.body,'[data-ex-search]').oninput=paint;m.body.querySelectorAll('select').forEach(el=>el.onchange=paint);
+    window.ByTimeShortcuts?.equipment(m.body,ctx,paint);
     m.body.addEventListener('click',e=>{const el=e.target.closest('[data-bt-exercise]');if(el){const x=ex.find(x=>x.id===Number(el.dataset.btExercise));if(x)recordForm(ctx,x,kind)}});
     $(m.body,'[data-ex-search]').focus({preventScroll:true});
   }

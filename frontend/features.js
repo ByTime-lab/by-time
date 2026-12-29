@@ -839,7 +839,8 @@
       if(rows.some(r=>r.name==="米饭")&&dishes.some(d=>/米饭|白饭/.test(d.name)))throw Error("草稿中已经有米饭，请先核对是否重复。");
       appendDraft(rows);
       list.scrollIntoView({block:"nearest"});
-    });
+    },existing?null:send);
+    if(existing)window.ByTimeShortcuts?.comparison(qs(form,".meal-main"),ctx,existing);
     const hasPendingText=window.ByTimeMealEditor.textEntry(importPanel,ctx,result=>{
       appendDraft(result.dishes.map(row=>({
         name:row.name,portionGrams:row.portionGrams??null,referenceDishId:row.referenceDishId,

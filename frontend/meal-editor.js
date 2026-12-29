@@ -98,6 +98,13 @@
     let uncertain=false, first=null;
     const send=async (path,method,body)=>{
       if(ctx.isCurrent?.()===false)throw Error('档案已切换，请重新打开。');
+      // A changed or mixed draft is still a valid meal, but no longer proof of the quoted price.
+      const basis=send.canteen;
+      if(path==='meals'&&method==='POST'&&basis&&body.dishes?.length===basis.portions.length&&
+        body.dishes.every((d,i)=>d.amountSource==='estimate'&&d.name===basis.portions[i].name&&
+          d.portionGrams===basis.portions[i].portionGrams)){
+        body={...body,shortcutHints:basis.hint};
+      }
       const post=(url,data,verb='POST')=>ctx.api(url,{method:verb,body:JSON.stringify(data)});
       const check=async()=>{
         const r=await post('meals/receipt',{requestId,journalVersion});
@@ -245,7 +252,7 @@
     };
   }
 
-  function canteenEntry(root,ctx,add){
+  function canteenEntry(root,ctx,add,send=null){
     const price=ctx.state.profile.canteenPrice||{};
     const numberField=(label,key,value,max=10000)=>{
       const container=el('label',null,'fx-field');
@@ -267,8 +274,15 @@
     const more=button('加一道'),clear=button('清空'),accept=button('加入草稿','fx-primary');
     accept.dataset.weighAdd='';accept.disabled=true;
     controls.append(more,clear,accept);
-    root.append(grid,el('p','只填称重菜金额，扣除餐盒费和另付的米饭。','fx-note'),amounts,rice,feedback,controls);
-    let version=0,timer,draft;
+    root.append(grid,el('p','只填称重菜金额，扣除餐盒费和另付的米饭。','fx-note'),amounts,rice);
+    if(send){
+      const protein=numberField('口述蛋白质（克，选填）','protein',null,2000);
+      protein.querySelector('input').min='0';
+      protein.append(el('small','仅在本机对照，营养仍按食材计算。','fx-note'));
+      root.append(protein);
+    }
+    root.append(feedback,controls);
+    let version=0,timer,draft,hint;
     const read=(key,from=root)=>from.querySelector('[data-weigh="'+key+'"]').value;
     const entries=()=>[...amounts.children].map(r=>({name:read('name',r).trim(),yuan:Number(read('yuan',r))}));
     function insert(){
@@ -285,6 +299,7 @@
     }
     function reset(){
       amounts.replaceChildren();insert();root.querySelector('[data-weigh="rice"]').value='';
+      if(send)root.querySelector('[data-weigh="protein"]').value='';
       change();
     }
     function change(){
@@ -292,7 +307,7 @@
       clearTimeout(timer);draft=null;accept.disabled=true;
       const rows=entries(),bowls=read('rice');
       feedback.textContent='';
-      if(!rows.some(r=>r.name||r.yuan)&&!bowls)return;
+      if(!rows.some(r=>r.name||r.yuan)&&!bowls&&!(send&&read('protein')))return;
       if(!read('cost')||!read('unit')||rows.some(r=>!r.name||!r.yuan)){
         feedback.textContent='请补全计价、菜名和实付金额。';return;
       }
@@ -300,6 +315,7 @@
       if(read('bowl'))pricing.riceGramsPerBowl=Number(read('bowl'));
       const body={pricing,dishes:rows.map(r=>({yuan:r.yuan,parts:[{name:r.name}]}))};
       if(bowls)body.riceBowls=Number(bowls);
+      if(send&&read('protein')!=='')body.reportedProtein=Number(read('protein'));
       feedback.textContent='正在换算…';
       timer=setTimeout(async()=>{
         try{
@@ -307,21 +323,31 @@
           if(!root.isConnected||version!==current)return;
           if(!result.items||result.items.some(i=>i.grams<.1))throw Error('每项至少需 0.1 克，请核对计价。');
           draft=result.items.map(i=>({name:i.name,portionGrams:i.grams,items:[],amountSource:'estimate'}));
+          hint={pricing,amounts:rows.map(r=>r.yuan)};
+          if(bowls)hint.riceBowls=body.riceBowls;
+          if(result.reportedProtein!=null)hint.reportedProtein=result.reportedProtein;
           feedback.textContent=draft.map(d=>d.name+' '+fmt(d.portionGrams)+' 克').join(' · ');
+          if(hint.reportedProtein!=null)feedback.textContent+=' · 口述蛋白质 '+fmt(hint.reportedProtein)+' 克';
           accept.disabled=false;
         }catch(e){if(version===current)feedback.textContent=e.message}
       },135);
     }
     insert();
     root.addEventListener('input',change);
+    window.ByTimeShortcuts?.canteen(root,ctx,change);
     more.onclick=()=>{insert().focus();change()};
     clear.onclick=reset;
     accept.onclick=()=>{
       if(!draft)return;
-      try{add(draft);reset();root.open=false}catch(e){feedback.textContent=e.message}
+      try{
+        const portions=draft.map(({name,portionGrams})=>({name,portionGrams}));
+        add(draft);
+        if(send)send.canteen={hint,portions};
+        reset();root.open=false;
+      }catch(e){feedback.textContent=e.message}
     };
     return ()=>{
-      const pending=entries().some(r=>r.name||r.yuan)||!!read('rice');
+      const pending=entries().some(r=>r.name||r.yuan)||!!read('rice')||!!(send&&read('protein'));
       if(pending)root.open=true;
       return pending;
     };

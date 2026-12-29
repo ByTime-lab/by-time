@@ -443,7 +443,7 @@ class Store:
     def __init__(self,path):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True,exist_ok=True)
-        from . import next_training, week_agent, day_agent
+        from . import next_training, week_agent, day_agent, shortcuts
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
@@ -453,6 +453,7 @@ class Store:
                               +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA+diary_photo_dispatch.SCHEMA
                               +week_agent.SCHEMA+day_agent.SCHEMA)
             con.execute("BEGIN IMMEDIATE")
+            shortcuts.initialize(con)
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
             dish_columns = {r["name"] for r in con.execute("PRAGMA table_info(meal_dishes)")}

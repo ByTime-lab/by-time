@@ -5,6 +5,7 @@ import json
 import re
 from datetime import date
 from itertools import groupby
+from unicodedata import normalize
 
 from .formulas import number
 from . import exercise_catalog, training_text as grammar, workout_sets
@@ -45,6 +46,61 @@ ALIASES = {
     "pull-up":"引体向上", "pull ups":"引体向上", "push-ups":"俯卧撑", "push up":"俯卧撑",
 }
 ALIAS_KEYS = {key(alias): key(name) for alias, name in ALIASES.items()}
+SHORTHAND = re.compile(rf"(.+?)\s+({grammar.NUM})\s+/\s+(\d{{1,4}})\s+/\s+(\d{{1,4}})")
+
+
+def _shortcut_hint(row):
+    """Only unambiguous typed units and set order. Do not persist the input line."""
+    if (not row.get("exerciseId") or row.get("failed") or row.get("invalid")
+            or row.get("targets") or row.get("measure") != "reps"):
+        return None
+    raw = normalize("NFKC", row["text"]).lower()
+    loads = re.findall(rf"{grammar.NUM}\s*({grammar.LOAD})", raw, re.I)
+    facts = {}
+    if row["weight"] and len(loads) == 1:
+        facts["unit"] = "lb" if loads[0] in ("lb", "lbs", "磅") else "kg"
+    pattern = rf"(?<![.\d])(\d+)\s*(组|次)?\s*{grammar.MULT}\s*(\d+)\s*(组|次)?(?![\d.])"
+    parts = re.findall(pattern, raw)
+    if len(parts) == 1:
+        first, a, second, b = parts[0]
+        order = "reps" if a == "次" or b == "组" else "sets"
+        expected = [row["sets"], row["reps"]]
+        if [int(first), int(second)] == (expected if order == "sets" else expected[::-1]):
+            facts["notation"] = order
+    if facts:
+        return {**facts, **{k:row[k] for k in ("exerciseId", "weight", "sets", "reps")}}
+    return None
+
+
+def preview_request(data, exercises):
+    """Opt-in shorthand is deliberately disjoint from ordinary units and per-set lists."""
+    text, option = data.get("text"), data.get("shortcut")
+    if "shortcut" in data and (not isinstance(option, dict) or set(option) != {"unit", "notation"}
+            or option["unit"] not in ("kg", "lb") or option["notation"] not in ("sets", "reps")):
+        raise ValueError("请核对速记单位和组次顺序。")
+    if not isinstance(text, str) or len(text) > MAX_TEXT:
+        raise ValueError(f"请填写一至 {MAX_TEXT} 字的训练文字。")
+    exercises = list(exercises)
+    names = {key(ex["name"]):ex["name"] for ex in exercises}
+    lines, short = text.replace("\\n", "\n").splitlines(), []
+    for i, line in enumerate(lines):
+        if len(line) > 2400:
+            raise ValueError(f"第 {i+1} 行过长，请按动作分行后再预览。")
+        match = SHORTHAND.fullmatch(normalize("NFKC", line).strip())
+        if not match:
+            continue
+        name, weight, first, second = match.groups()
+        name = names.get(key(name)) or names.get(ALIAS_KEYS.get(key(name)))
+        if (not name or not option or not int(first) or not int(second)):
+            raise ValueError(f"第 {i+1} 行请核对动作、单位和组次，或改写为「卧推 60公斤 3组×5次」。")
+        unit = "磅" if option["unit"] == "lb" else "公斤"
+        a, b = ("组", "次") if option["notation"] == "sets" else ("次", "组")
+        lines[i] = f"{name} {weight}{unit} {first}{a}×{second}{b}"
+        short.append(i+1)
+    result = parse_preview("\n".join(lines), data.get("kind"), exercises)
+    result["shortcutLines"] = short
+    result["shortcutHints"] = [_shortcut_hint(row) for row in result["rows"]]
+    return result
 
 
 def import_kind(kind):
@@ -334,7 +390,13 @@ def apply_batch(db, uid, data, store, validate_day):
     individual = data.get("individualSets", any(w.get("setRole") or w.get("targets") for w in workouts))
     if type(individual) is not bool:
         raise ValueError("分组方式无效。")
-    signature = hashlib.sha256(json.dumps([kind, individual, workouts], sort_keys=True, ensure_ascii=False)
+    hints = data.get("shortcutHints", [])
+    if not isinstance(hints, list) or hints and len(hints) != len(rows):
+        raise ValueError("请重新核对导入单位。")
+    signature_fields = [kind, individual, workouts]
+    if hints and "requestId" in data:
+        signature_fields.append(hints)
+    signature = hashlib.sha256(json.dumps(signature_fields, sort_keys=True, ensure_ascii=False)
                                .encode("utf-8")).hexdigest()
     request_key = data.get("requestId", signature)
     if not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", request_key):
@@ -352,5 +414,8 @@ def apply_batch(db, uid, data, store, validate_day):
     prepared = [prepare_workout(row, catalog=catalog) for row in workouts]
     ids = _store_prescriptions(db, uid, store, prepared, individual)
     workout_sets.proof(db, uid, "import", request_key, ids, save=True)
+    if hints and kind == "actual":
+        from . import shortcuts
+        shortcuts.remember_import(db, uid, prepared, ids, individual, hints)
     db.execute("INSERT INTO workout_imports VALUES (?,?,?,?)", (uid, request_key, signature, json.dumps(ids)))
     return {"ok": True, "created": len(ids), "ids": ids}

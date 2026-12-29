@@ -105,7 +105,7 @@ def check_import(data):
     # labels are ignored by the writer and never become part of a receipt.
     metadata={"name","line","text","phaseSource","invalid","warning"}
     rows=data.get("rows")
-    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId"}
+    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId","shortcutHints"}
             or not isinstance(rows,list) or any(not isinstance(row,dict) or row.keys()-fields-metadata for row in rows)):
         raise ValueError("请重新打开训练导入预览。")
 
@@ -415,6 +415,22 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route == "shortcuts" and method in ("GET","POST"):
+                    from backend import shortcuts
+                    if method=="GET":
+                        db.execute("BEGIN")
+                        ref=q.get("meal")
+                        if ref is not None:
+                            if not re.fullmatch(r"[1-9][0-9]{0,18}",ref) or int(ref)>2**63-1:
+                                raise ValueError("请重新选择一餐。")
+                            result={"comparison":shortcuts.comparison(db,uid,int(ref))}
+                        else:
+                            result=shortcuts.read(db,uid)
+                    else:
+                        data=self.data()
+                        db.execute("BEGIN IMMEDIATE")
+                        result=shortcuts.change(db,uid,data)
+                    db.commit();self.json_out(200,result);return
                 if route == "bench-feedback" and method == "POST":
                     data = self.data()
                     db.execute("BEGIN IMMEDIATE")
@@ -661,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit()
                     self.json_out(200,training_plan_model.generate(model_plan["_connection"],data,model_plan));return
                 if method=="POST" and route=="workout-import/preview":
-                    self.json_out(200,workout_import.parse_preview(data.get("text"),data.get("kind"),self.store.exercises(db,uid)));return
+                    self.json_out(200,workout_import.preview_request(data,self.store.exercises(db,uid)));return
                 if method=="POST" and route=="workout-import/apply":
                     db.execute("BEGIN IMMEDIATE")
                     data,_=workout_form(self.store,db,uid,data,receipt="import")

@@ -36,8 +36,15 @@ def split_mass(mass,parts):
 
 
 def weigh(data,default=None):
-    if not isinstance(data,dict) or data.keys()-{"dishes","pricing","riceBowls"}:
+    if not isinstance(data,dict) or data.keys()-{"dishes","pricing","riceBowls","reportedProtein"}:
         raise ValueError("请核对本次称重信息。")
+    comparison={}
+    if "reportedProtein" in data:
+        reported=data["reportedProtein"]
+        if type(reported) not in (int,float) or number(reported,"口述蛋白质",0,2000)!=reported:
+            raise ValueError("请核对口述蛋白质克数，最多保留两位小数。")
+        # A comparison only. Never add a nutrient mass to the purchased weight.
+        comparison["reportedProtein"]=reported
     price=data.get("pricing",default)
     if not isinstance(price,dict) or price.keys()-{"yuanPerUnit","unitGrams","riceGramsPerBowl"}:
         raise ValueError("请先填写食堂的单价和计价克数。")
@@ -73,4 +80,4 @@ def weigh(data,default=None):
     if len(items)>35:
         raise ValueError("请合并同类食材，最多三十五项。")
     return dict(dishes=dishes,dishGrams=total/100,riceGrams=rice/100,totalGrams=(total+rice)/100,
-                items=items if all(d["items"] for d in dishes) else None)
+                items=items if all(d["items"] for d in dishes) else None, **comparison)

@@ -55,7 +55,7 @@
       field('导入到','<select data-import-kind>'+option('actual','实际训练记录',initialKind)+option('plan','训练计划',initialKind)+'</select>')+
       field('训练日期','<input type="date" data-import-date-field value="'+esc(initialDate)+'" required>')+
       '</div><div data-import-entry>'+field('训练文字','<textarea rows="7" data-import-text maxlength="12000" spellcheck="false" placeholder="粘贴训练计划或实做记录，动作和组次可以分行写"></textarea>')+
-      '<div class="work-import-actions"><button type="button" class="fx-btn fx-secondary" data-import-example>填入示例</button>'+
+      '<div data-import-shortcuts></div><div class="work-import-actions"><button type="button" class="fx-btn fx-secondary" data-import-example>填入示例</button>'+
       '<button type="button" class="fx-btn fx-primary" data-import-preview>解析并预览</button></div></div>'+
       '<section class="work-import-review" hidden data-import-review aria-label="待确认训练">'+
       '<div class="work-import-overview"><div><strong data-import-title></strong><p class="work-import-count" data-import-summary role="status"></p></div>'+
@@ -202,6 +202,10 @@
 
     function updateHint(){
       const hint=[];
+      if(result.shortcutLines?.length){
+        const {unit,notation}=result.shortcut;
+        hint.push('第 '+result.shortcutLines.join('、')+' 行按'+(unit==='lb'?'磅换算为公斤':'公斤记录')+'，'+(notation==='reps'?'次数在前。':'组数在前。'));
+      }
       if(kind.value==='plan'&&rows.some(r=>r.targets&&Object.values(r.targets).some(t=>t.length>1)))hint.push('区间按下限预填，训练时可调整。');
       if(kind.value==='actual'&&rows.some(needsActual))hint.push('请补齐实际重量、次数或秒数。');
       if(result.date&&result.date!==date.value)hint.push('文字日期为 '+result.date+'，将使用上方日期。');
@@ -216,6 +220,8 @@
         automaticTimer=setTimeout(()=>{if(dialog.dialog.isConnected&&!saving)runPreview(true)},480);
       }
     };
+    const shortcuts=by('[data-import-shortcuts]');
+    const shorthand=window.ByTimeShortcuts?.training(shortcuts,ctx,()=>entry.oninput(),entry);
     dialog.dialog.addEventListener('close',()=>clearTimeout(automaticTimer),{once:true});
     date.oninput=()=>{
       manualDate=true;
@@ -243,7 +249,8 @@
       if(!text){dialog.error('请先粘贴训练文字。');entry.focus();return}
       const submitted=++revision;
       preview.disabled=!automatic;
-      const parse=mode=>ctx.api('workout-import/preview',{method:'POST',body:JSON.stringify({kind:mode,text})});
+      const shortcut=shorthand?.();
+      const parse=mode=>ctx.api('workout-import/preview',{method:'POST',body:JSON.stringify({kind:mode,text,shortcut})});
       const stale=()=>!dialog.dialog.isConnected||submitted!==revision;
       try{
         let parsed=await parse(kind.value);
@@ -254,7 +261,7 @@
           if(stale())return;
           kind.value='plan';
         }
-        result=parsed;
+        result={...parsed,shortcut};
         if(result.date&&!manualDate)date.value=result.date;
         rows=result.rows.map(row=>({...row,selected:!row.invalid,
           unmatched:!row.exerciseId&&!row.invalid&&row.name?normalizeName(row.name):null}));
@@ -340,10 +347,12 @@
       const individualSets=chosen.some((row,i)=>row.targets||row.setRole||
         importKind==='plan'&&i>0&&identity(chosen[i-1])===identity(row));
       const payload={date:day,kind:importKind,confirm:true,individualSets,rows:chosen};
+      const hints=rows.flatMap((row,i)=>row.selected?[result.shortcutHints?.[i]??null]:[]);
+      if(importKind==='actual'&&entry.value.trim()!==sample&&hints.some(Boolean))payload.shortcutHints=hints;
       const signature=JSON.stringify(payload);
       if(signature!==lastPayload){requestId=crypto.randomUUID?.();lastPayload=signature}
       saving=true;
-      list.inert=true;
+      list.inert=shortcuts.inert=true;
       entry.disabled=kind.disabled=date.disabled=preview.disabled=true;
       by('[data-import-edit]').disabled=by('[data-import-example]').disabled=true;
       updateSummary();
@@ -363,7 +372,7 @@
         else ctx.toast?.(committed?'训练已保存，刷新页面即可查看。':'暂未确认导入结果，请查阅训练日历。');
       }finally{
         saving=false;
-        list.inert=false;
+        list.inert=shortcuts.inert=false;
         entry.disabled=kind.disabled=date.disabled=preview.disabled=false;
         by('[data-import-edit]').disabled=by('[data-import-example]').disabled=false;
         updateSummary();

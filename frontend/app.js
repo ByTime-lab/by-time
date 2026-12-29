@@ -246,7 +246,10 @@
         window.ByTimeBodyHeatmap?.mount(main,ctx);
         window.ByTimeActivityTrends?.mount(main,ctx);
       }
-      if(key==='profile')window.ByTimeTrainingPlanner?.profile(main,ctx);
+      if(key==='profile'){
+        window.ByTimeTrainingPlanner?.profile(main,ctx);
+        window.ByTimeShortcuts?.profile(main,ctx);
+      }
     }
     const newList=$('.training-card .work-list');
     if(newList&&lastOffset&&oldList.dataset.listKey===newList.dataset.listKey)newList.scrollTop=lastOffset;

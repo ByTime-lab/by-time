@@ -185,6 +185,7 @@ def _snapshot(row):
 
 
 def _before(store, db, uid, rec, day, days, request_hash, deleting):
+    from . import shortcuts
     if day > date.today().isoformat():
         return None
     fence = _sync_state(db, uid, days)
@@ -205,6 +206,9 @@ def _before(store, db, uid, rec, day, days, request_hash, deleting):
         # Returned to this window as part of the single-use undo packet.
         # The persistent receipt contains only a digest.
         undo["photoParts"] = parts[0]
+    local_price = shortcuts.comparison(db, uid, rec, for_undo=True)
+    if local_price is not None:
+        undo["localPrice"] = local_price
     return undo
 
 
@@ -248,6 +252,9 @@ def _undo(store, db, uid, payload):
     rec = result["id"]
     if "photoParts" in undo:
         db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (rec, undo["photoParts"]))
+    if "localPrice" in undo:
+        from . import shortcuts
+        shortcuts.restore_price(db, uid, rec, undo["localPrice"])
     if stable:
         db.execute("INSERT INTO diary_identity VALUES(?,'meal',?,?)", (uid, str(rec), stable))
     meal_plans.restore_anchor(db, uid, undo["plan"], rec)
@@ -354,6 +361,11 @@ def change(store, db, uid, method, rec, data, *, photo=False):
     if method == "UNDO":
         result = _undo(store, db, uid, body)
     else:
+        price_hint = None
+        if "shortcutHints" in body:
+            if (method != "POST" or photo or "labelValues" in body or not isinstance(body["shortcutHints"], dict)):
+                raise ValueError("请在记录新餐食时核对计价依据。")
+            price_hint = body.pop("shortcutHints")
         if photo:
             from . import meal_photo_review
             body, parts, plan = meal_photo_review.verified(store, db, uid, body)
@@ -383,6 +395,9 @@ def change(store, db, uid, method, rec, data, *, photo=False):
                 meal_plans.bind_photo(db, uid, body["date"], plan, result["id"])
         if plan:
             result["completedPlan"] = plan["key"]
+        if price_hint is not None:
+            from . import shortcuts
+            shortcuts.remember_price(db, uid, result["id"], price_hint)
         if parts:
             db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (result["id"], parts))
         if undo:
