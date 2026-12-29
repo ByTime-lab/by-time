@@ -321,10 +321,15 @@
   function conflict(p,i){
     const overlap=p.action==='overlap';
     const options=overlap?['local','cloud','both']:['local','cloud'];
+    const names=overlap&&p.kind==='meal'?{
+      local:'本机 '+p.local.length+' 笔 · 将替换私有日记 '+p.cloud.length+' 笔',
+      cloud:'私有日记 '+p.cloud.length+' 笔 · 将替换本机 '+p.local.length+' 笔',
+      both:'全部保留 '+(p.local.length+p.cloud.length)+' 笔'
+    }:{local:'本机',cloud:'私有日记',both:'两份都保留'};
     return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?(p.kind==='meal'?'餐食可能重复':'训练可能重复'):esc(p.label||'记录冲突'))+
       (p.pairedWith?' · 关联 '+esc(p.pairedWith):'')+'</legend>'+
       options.map(k=>'<label><input type="radio" data-key="'+esc(p.token)+'" name="decision-'+i+'" value="'+k+'" '+(choices[p.token]===k?'checked':'')+'><span><b>'+
-        ({local:'本机',cloud:'私有日记',both:'两份都保留'})[k]+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
+        esc(names[k])+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
   }
   function updateResolve(body,s){
     const button=body.querySelector('[data-ad="resolve"]');

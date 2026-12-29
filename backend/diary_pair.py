@@ -74,21 +74,33 @@ def _pick(cycle, db, meals, cfg, row, context):
     # a remote acknowledgement for it. Same rows need no second local write.
     if pushes or not pulls:
         return ()
-    require(len(pulls) == len(bases) == 1 and pulls[0]["value"] == row["cloud"])
-    return pulls[0], bases[0]
+    # A new PC can have several independent local servings overlapping
+    # the same remote meal. Only an explicit choice covers the entire group.
+    if len(pulls) > 1:
+        require("group" in row and choices.get(row["group"]) == "cloud")
+        require(all(not records.has_analysis("meal", value) for p in related
+                    for value in (p["local"], p["cloud"]) if value))
+    require(len(pulls) == len(bases) and
+            sum(base[2] == row["remoteId"] and op["value"] == row["cloud"]
+                for op, base in zip(pulls, bases)) == 1)
+    return pulls, bases
 
 
-def _apply(store, db, day, op, base):
-    kind, lid, rid, remote_hash, protected = base
-    require(kind == op["kind"] == "meal" and op["id"] == lid and not protected)
-    records.apply_day(store, db, UID, day, [op], False)
+def _apply(store, db, day, pulls, bases):
+    require(len({op["id"] for op in pulls}) == len(pulls))
+    for op, (kind, lid, rid, remote_hash, protected) in zip(pulls, bases):
+        require(kind == op["kind"] == "meal" and op["id"] == lid and not protected)
+        require(remote_hash == sync.digest(op["value"]))
+    records.apply_day(store, db, UID, day, pulls, False)
     rows, hidden = records.collect(store, db, UID, day, day, ["meals"], False)
-    stored = rows.get(day, {}).get((kind, lid))
-    require(stored and (day, kind, lid) not in hidden)
-    db.execute("DELETE FROM diary_base WHERE user_id=? AND day=? AND kind=? AND local_id=?",
-               (UID, day, kind, lid))
-    db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
-               (UID, day, kind, lid, rid, sync.digest(stored), remote_hash, 0))
+    for kind, lid, rid, remote_hash, _ in bases:
+        stored = rows.get(day, {}).get((kind, lid))
+        require((stored is None) == (remote_hash == sync.EMPTY) and (day, kind, lid) not in hidden)
+        db.execute("DELETE FROM diary_base WHERE user_id=? AND day=? AND kind=? AND local_id=?",
+                   (UID, day, kind, lid))
+        if stored is not None:
+            db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,?)",
+                       (UID, day, kind, lid, rid, sync.digest(stored), remote_hash, 0))
     # The day is still dirty. A normal day receipt must cover any other edits,
     # including an offline change made between this commit and its next read.
     db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID, day))
@@ -164,6 +176,6 @@ def receive(cycle, day, data):
         if accepted:
             db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
     cycle.pair_context.update(dict.fromkeys(days, context))
-    cycle.incoming += len(accepted)
+    cycle.incoming += sum(len(pulls) for _, pulls, _ in accepted)
     cycle.checked_pairs.update((stamp, (peer, marker["version"], marker["key"], day, version)))
     return True

@@ -127,6 +127,92 @@ class Pair(TestCase):
         self.assertEqual(len(result["conflicts"]),1)
         self.assertNotEqual(result["conflicts"][0]["token"],first["token"])
 
+    def test_local_decisions_are_rechecked_after_first_upload_breaks_the_link(self):
+        self.edit(0,175)
+        self.edit(1,125)
+        ids=[m["id"] for m in self.current()]
+        choices={p["token"]:"local" for p in self.cycle()["conflicts"]}
+        def unlink(q):
+            result=self.exchange(q)
+            if q["action"]=="upload":
+                self.paired.clear()
+                self.tags.clear()
+            return result
+        result=auto.Cycle(self.store,self.cfg,unlink,choices=choices).run()
+        self.assertEqual(result["outgoing"],1)
+        self.assertEqual(set(result["waitPairs"]),set(self.days))
+        self.store=Store(self.store.path)
+        check=self.cycle(choices)
+        self.assertEqual(check["outgoing"],0)
+        fresh,=check["conflicts"]
+        self.assertNotIn(fresh["token"],choices)
+        self.assertEqual(self.cycle({fresh["token"]:"local"})["outgoing"],1)
+        self.assertEqual(self.grams(),[175,125])
+        for day,g in zip(self.days,self.grams()):
+            self.assertEqual(self.site.records(day)["records"],{("meal","rice"):rice(g)})
+        self.assertEqual(ids,[m["id"] for m in self.current()])
+        self.assertEqual(self.cycle(choices)["outgoing"],0)
+
+    def fresh_overlap(self):
+        self.store=Store(self.store.path.parent/"fresh.sqlite3")
+        self.db=self.enterContext(closing(self.store.connect()))
+        with self.db:
+            auto.bind(self.db,self.cfg,self.site.policy)
+            for grams in (120,121):
+                self.store.write(self.db,2,"meals","POST",None,
+                                 dict(name="午餐",date=EARLIER,dishes=rice(grams)["dishes"]))
+        report=self.cycle()
+        issue,=report["conflicts"]
+        self.assertEqual((issue["action"],issue["pairedWith"]),("overlap",TODAY))
+        self.assertEqual([len(issue[k]) for k in ("local","cloud")],[2,1])
+        self.assertEqual(self.servings(),[[],[120,121]])
+        self.assertEqual(report["incoming"],0)
+        return issue["token"]
+
+    def servings(self):
+        return [sorted(records.meal_wire(m)["dishes"][0]["items"][0]["grams"]
+                       for m in self.store.records(self.db,2,"meals",d,d)) for d in self.days]
+
+    def verify_overlap(self,choice,expected):
+        token=self.fresh_overlap()
+        report=self.cycle({token:choice})
+        self.assertFalse(report["invalid"] or report["conflicts"] or report["holds"])
+        self.assertEqual(self.servings(),[[200],expected])
+        self.assertEqual(sorted(r["dishes"][0]["items"][0]["grams"]
+                                for r in self.site.records(EARLIER)["records"].values()),expected)
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_outbox").fetchone())
+        again=self.cycle()
+        self.assertFalse(again["incoming"] or again["outgoing"] or again["conflicts"])
+
+    def test_first_pair_use_one_remote_in_place_of_two_local_meals(self):
+        self.verify_overlap("cloud",[150])
+
+    def test_first_pair_keep_local_servings(self):
+        self.verify_overlap("local",[120,121])
+
+    def test_first_pair_keep_all_servings_only_by_explicit_choice(self):
+        self.verify_overlap("both",[120,121,150])
+
+    def test_first_pair_interrupt_during_replacement_restores_every_local_meal(self):
+        token=self.fresh_overlap()
+        ids=[m["id"] for m in self.store.records(self.db,2,"meals",EARLIER,EARLIER)]
+        old=records.apply_day
+        attempts=[]
+        def interrupt(store,db,uid,day,ops,analysis):
+            if day==EARLIER and any(o["value"] is None for o in ops):
+                attempts.append(day)
+                old(store,db,uid,day,[o for o in ops if o["value"] is None],analysis)
+                raise ValueError("synthetic")
+            return old(store,db,uid,day,ops,analysis)
+        with patch.object(records,"apply_day",interrupt):
+            self.cycle({token:"cloud"})
+        self.assertTrue(attempts)
+        self.assertEqual(self.servings(),[[],[120,121]])
+        self.assertEqual(ids,[m["id"] for m in self.store.records(self.db,2,"meals",EARLIER,EARLIER)])
+        self.assertFalse(self.db.execute("SELECT 1 FROM diary_outbox").fetchone())
+        self.cycle({token:"cloud"})
+        self.assertEqual(self.servings(),[[200],[150]])
+
     def test_peer_must_be_reciprocal_in_scope_and_same_revision(self):
         for key,value in [("key","d"*32),("version",3),("peer","other"),("day",BEFORE)]:
             with self.subTest(key=key):

@@ -229,6 +229,13 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
     {action:'conflict',date:"2026-01-12",kind:"work",token:"b".repeat(64),label:"训练",
      local:null,cloud:{name:"平板卧推",phase:"正式",sets:3,completedSets:3,reps:8,kg:70}}];
   const paired=changes.map((p,i)=>({...changes[0],date:p.date,token:p.token,pairedWith:changes[1-i].date}));
+  await view(390,844);
+  const overlap={...paired[0],action:"overlap",local:[paired[0].local,paired[0].local],cloud:[paired[0].cloud]};
+  await js(`Object.assign(info,{count:1,conflicts:[${JSON.stringify(overlap)}],waitPairs:${JSON.stringify(paired.map(p=>p.date))}});true`);
+  await simulate();await has("本机 2 笔");await has("私有日记 1 笔");await has("全部保留 3 笔");
+  await has("将替换本机 2 笔");await fits();
+  await js("document.querySelector('.ad-conflict').scrollIntoView({block:'center'});true");
+  await shot("diary-overlap-pair-390");
   await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(paired)},waitPairs:${JSON.stringify(paired.map(p=>p.date))}});true`);
   await simulate();await has("有 2 项冲突");
   await click('[name=decision-0][value=cloud]');
