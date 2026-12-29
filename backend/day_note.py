@@ -9,8 +9,11 @@ _HOUR = re.compile(
     r"(?P<period>早上|上午|中午|下午|今早|今晚|傍晚|晚上)?(?<![\d.])"
     r"(?P<hour>\d{1,2}|[一二两三四五六七八九十]{1,3})"
     r"(?::(?P<minutes>\d{2})(?!\d)|[点时](?P<suffix>半|一刻|三刻|[一二两三四五六七八九十0-9]{1,3}分?)?)")
-_END = re.compile(r"会开到|开到|(?:会|会议|开会).*?(?:到|至)|散会|结束|会后")
+_END = re.compile(r"开到|(?:会|加班|忙).*?(?:到|至)|散会|结束|会后")
 _BUSY = re.compile(r"开会|会议|散会|会开到|有会|加班|忙到")
+_NO_MEETING = re.compile(r"不(?:再|用|必)?开会|无需开会|没(?:有)?会|会议?(?:取消|不开)|取消会议?")
+_NO_SLEEP_LOG = re.compile(r"(?:(?:别|不|不必|不用|不要)记(?:录|下)?(?:昨晚的?)?睡|睡眠.*(?:别|不|不必|不用|不要)记)")
+_UNCERTAIN = re.compile(r"不确定|不确认|不清楚|记不清|没定|待定|不知道")
 _EXERCISE = re.compile(r"(?:优先保留|保留|主项是?|优先练)(.+)$|^(.+?)(?:先别动|留着|保留|优先)$")
 _TRAIN = re.compile(r"训练|开练|健身|练|改成|改到|推迟到|开始|只剩|只有|还有|还剩|剩下|可用|最多|能用")
 _DENY = re.compile(r"别练|取消|不要|不用|不留|不练|不改|不想|不打算|不是|没睡|无须|不必|如果|假设|要是|可能|预计|大概|差不多|打算睡|想睡|计划睡|准备睡|能睡|打算补")
@@ -62,14 +65,15 @@ def describe(raw, rows):
     if not isinstance(raw,str) or not raw.strip() or len(raw)>300:
         raise ValueError("请用三百字以内描述今天的变化。")
     note=re.sub(r"[ \t\u3000]+","",normalize("NFKC",raw))
-    if _OFF_DAY.search(note):
+    parts=re.split(r"[,、。;!?\n]+",note)
+    if _OFF_DAY.search(note) or any("昨天" in p and ("睡" not in p or _BUSY.search(p)) for p in parts):
         return dict(fields={},unresolved=["日期"])
     available={w["exerciseId"]:w["name"] for w in rows if w.get("phase") not in ("warmup","mobility")
                and not w.get("done") and not w.get("failed") and w["completedSets"]<w["sets"]}
-    result,missed={},set()
+    result,missed,removed={},set(),set()
 
     def put(key,value):
-        if key in missed:
+        if key in missed or key in removed:
             return
         if key=="meeting" and key in result and not (
                 set(result[key])&set(value) and any(v!=result[key].get(k,v) for k,v in value.items())):
@@ -84,17 +88,35 @@ def describe(raw, rows):
 
     def unclear(key):
         result.pop(key,None)
-        missed.add(key)
+        if key not in removed:
+            missed.add(key)
 
-    for part in re.split(r"[,、。;!?\n]+",note):
+    def retract(key):
+        result.pop(key,None)
+        missed.discard(key)
+        removed.add(key)
+
+    previous=None
+    for part in parts:
         if not part:
             continue
+        # Explicit retractions dominate earlier values. Never turn an
+        # uncertain second clause into an unrelated training duration.
+        if _NO_SLEEP_LOG.search(part):
+            retract("sleep")
+        if _NO_MEETING.search(part):
+            retract("meeting")
         sleeping=bool(re.search("睡|昨夜",part))
         busy=bool(_BUSY.search(part))
         meal=bool(re.search("晚餐|晚饭",part))
         moving=bool(re.search("通勤|路上|路程|车程|单程",part))
         times=list(_HOUR.finditer(part))
         duration=bool(re.search("小时|分钟|钟头",part))
+        if previous=="sleep" and duration and re.match(r"或|还是|也许|可能",part) and not _TRAIN.search(part):
+            sleeping=True
+        if previous=="meeting" and _END.search(part) and not _TRAIN.search(part):
+            busy=True
+        previous="sleep" if sleeping else "meeting" if busy else None
         if meal:
             if re.search("别动|不动|不变|保持|固定|别改|不要改",part) and not times:
                 put("lockDinner",True)
@@ -102,6 +124,9 @@ def describe(raw, rows):
                 unclear("lockDinner")
             continue
         if sleeping:
+            if _UNCERTAIN.search(part):
+                unclear("sleep")
+                continue
             if duration:
                 try:
                     if _DENY.search(part) or times or not re.search("昨晚|昨夜|昨儿|睡了|睡眠|只睡|睡够",part):
@@ -112,12 +137,12 @@ def describe(raw, rows):
             continue
         if busy:
             try:
-                if duration or _DENY.search(part) or len(times)>2 or re.search("或|还是|大约",part):
+                if duration or _DENY.search(part) or _UNCERTAIN.search(part) or len(times)>2 or re.search("或|还是|大约",part):
                     raise ValueError
                 if len(times)==2:
                     put("meeting",dict(start=_clock(times[0]),end=_clock(times[1])))
                 elif len(times)==1:
-                    put("meeting",{"end" if _END.search(part) or "忙到" in part else "start":_clock(times[0])})
+                    put("meeting",{"end" if _END.search(part) else "start":_clock(times[0])})
                 else:
                     put("meeting",{})
             except ValueError:

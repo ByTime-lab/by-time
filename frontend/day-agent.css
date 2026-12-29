@@ -59,6 +59,11 @@ html[data-disposable] :is(.local-status,.fx-setting:has([data-fx="switch-mode"])
 .da-dialog .da-confirm .fx-btn{min-height:44px}
 .da-dialog .da-confirm .fx-primary{flex:1 1 110px}
 .da-dialog .da-receipt+.da-plan{border-top:1px solid var(--line);padding-top:14px}
+.da-dialog .da-recheck{display:grid;gap:6px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--inset)}
+.da-dialog .da-recheck strong{font-size:15px;color:var(--lime)}
+.da-dialog .da-recheck p{font-size:13px;color:var(--muted);margin:0}
+.da-dialog .da-recheck li{font-size:14px}
+.da-dialog .da-recheck li b{color:var(--text)}
 @media(max-width:530px){
   .da-dialog .da-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
   .da-dialog :where([data-day-adjust],.da-plan,.da-edit,.da-receipt){gap:9px}
