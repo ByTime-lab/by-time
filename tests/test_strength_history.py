@@ -270,6 +270,39 @@ class StrengthHistoryTests(unittest.TestCase):
                          (240, 1, 4))
         self.assertEqual(next_training._latest_actual(rows, {**plan,"side":"left"})["reference"]["recordIds"], [2])
 
+    def test_partial_attempt_is_evidence_for_successes_only_not_a_loading_reference(self):
+        support = self.workout(85, 3, -5)
+        last = self.workout(105, 1, -1, reps=5, failedReps=1)
+        result = self.query("last")["session"]
+        self.assertEqual((result["volume"], result["sets"]), (525, 1))
+        self.assertIsNone(self.query("complete", weight=105, sets=1, reps=6)["session"])
+        self.assertEqual(self.query("complete", weight=105, sets=1, reps=5)["session"]["recordIds"], [last])
+        item = self.next_squat()
+        self.assertEqual(item["actual"]["reference"]["recordIds"], [support])
+        self.assertEqual((item["proposal"]["weight"], item["proposal"]["sets"]), (76.5, 2))
+        self.assertEqual(item["actual"]["newerAttempt"]["recordIds"], [last])
+        self.assertEqual((result["failedAttempts"], result["failedReps"]), (1, 1))
+        self.assertEqual(result["blocks"][0]["failureLabel"], "1 次未完成")
+        self.assertIn("未完成", item["decision"]["reason"])
+        self.assertNotIn("未达到本次每组次数", item["decision"]["reason"])
+        state = self.store.state(self.db, 2, self.day())
+        refs = training_planner.lift_references(state, self.day(), state["workouts"])
+        self.assertEqual(refs[1]["id"], support)
+
+    def test_full_failure_is_not_a_session_and_constrains_only_recent_work(self):
+        self.workout(75, 3, -8)
+        self.workout(85, 1, -7, failed=True, failedReps=1, completedSets=0)
+        self.workout(88, 1, -3, failed=True, failedReps=1, completedSets=0, phase="warmup")
+        self.workout(90, 1, -1, failed=True, failedReps=1, completedSets=0, uid=1)
+        self.assertEqual(self.next_squat()["proposal"]["weight"], 75)
+        self.workout(95, 1, -6, failed=True, failedReps=1, completedSets=0)
+        review = next_training.preview_for_db(self.db, 2, self.store, self.day(), {})
+        self.assertEqual(review["readiness"]["recentSessions"], 1)
+        self.assertEqual(review["readiness"]["recentWorkingSets"], 3)
+        self.assertEqual(review["readiness"]["status"], "cautious")
+        self.assertIn(self.day(-6), " ".join(review["readiness"]["reasons"]))
+        self.assertEqual(self.next_squat()["proposal"]["weight"], 67.5)
+
     def test_week_distinguishes_training_days_from_plans_and_warmups(self):
         rows = [
             dict(date="2026-12-27", sets=3, completedSets=3),

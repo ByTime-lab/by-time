@@ -175,7 +175,8 @@
     const suffix=w.perSide?'／侧':'',activity=w.measure==='activity';
     return [w.phase?window.ByTimeTrainingImport.phaseLabel(w):'',
       activity&&!w.distanceMeters&&!w.durationSeconds?'动作记录':fmt(completed(w))+'／'+fmt(w.sets)+' 组',
-      w.measure==='seconds'?'每组 '+fmt(w.durationSeconds,2)+' 秒'+suffix:activity?'':'每组 '+fmt(w.reps)+' 次'+suffix,
+      w.measure==='seconds'?'每组 '+fmt(w.durationSeconds,2)+' 秒'+suffix:activity?'':(w.side==='left'?'左侧 ':w.side==='right'?'右侧 ':'')+
+        (w.failed?'成功 0 次':'每组 '+fmt(w.reps)+' 次')+suffix,w.failedReps?'未完成 '+fmt(w.failedReps)+' 次':'',
       w.weightUnknown?'负重未记录':!activity||w.weight>0?fmt(w.weight)+' 公斤':'',w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',
       w.rest!=null?'组间休息 '+fmt(w.rest)+' 秒':'',w.targets?'原定 '+window.ByTimeTrainingImport.targetLabel(w):''].filter(Boolean).join(' · ');
@@ -201,7 +202,8 @@
   function setDose(w){
     const planned=!recorded(w),suffix=w.perSide?'／侧':'';
     const value=key=>planned&&w.targets?.[key]?w.targets[key].map(v=>fmt(v,2)).join('–'):fmt(w[key],2);
-    const amount=w.measure==='seconds'?value('durationSeconds')+' 秒'+suffix:w.measure==='activity'?'':value('reps')+' 次'+suffix;
+    const amount=w.measure==='seconds'?value('durationSeconds')+' 秒'+suffix:w.measure==='activity'?'':(w.side==='left'?'左侧 ':w.side==='right'?'右侧 ':'')+
+      (w.failed?'成功 0':value('reps'))+' 次'+suffix+(w.failedReps?' · 未完成 '+fmt(w.failedReps)+' 次':'');
     const weight=w.weightUnknown?'负重未记录':w.weight>0||w.targets?.weight?value('weight')+' 公斤':'';
     return [[weight,amount].filter(Boolean).join(' × '),w.distanceMeters?fmt(w.distanceMeters,2)+' 米':'',
       w.measure!=='seconds'&&w.durationSeconds!=null?fmt(w.durationSeconds,2)+' 秒':'',

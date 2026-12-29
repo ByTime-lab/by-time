@@ -469,7 +469,7 @@ def _build(store, db, uid, now, constraints):
     loads = {str(length):_load(records, metrics, catalog, today, length) for length in (7,28)}
     comparison = _weeks(records, metrics, catalog, today)
     active = training_planner.working_rows(records,today)
-    readiness = training_planner.readiness(active,metrics,today)
+    readiness = training_planner.readiness(active,metrics,today,attempts=records)
     train = training_planner.settings(profile)
     frequency = len(train["customDays"]) if train["split"]=="custom" else profile.get("trainingDays")
     goal = training_planner.GOAL_BY_ID.get(train["goal"]) or next(

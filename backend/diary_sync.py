@@ -189,7 +189,7 @@ def match_value(kind,v):
 def workout_identity(v):
     """Loose link only for first contact with legacy rows missing exercise details."""
     core = ("name", "phase", "measure", "sets", "completedSets", "reps", "kg", "seconds",
-            "distanceM", "perSide", "failed")
+            "distanceM", "perSide", "failed", "side", "failedReps")
     return digest([v.get(k) for k in core])
 
 
@@ -709,6 +709,8 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
             state["reviews"]=plan["reviews"]
         if device:
             state["auto"]=device
+            if plan.get("attemptDetails"):
+                state["attemptDetails"]=True
             if training_steps and "training" in config["scopes"]:
                 if plan.get("stepCorrections"):
                     state["stepCorrections"] = plan["stepCorrections"]

@@ -586,7 +586,7 @@ def preview(state, selected, preferences=None, *, db=None, uid=None):
     if start == today and pending_today:
         upcoming = pending_today
     note = ""
-    recovery = training_planner.readiness(active, state["metrics"], today.isoformat())
+    recovery = training_planner.readiness(active, state["metrics"], today.isoformat(), attempts=state["workouts"])
     seasoned = planning.has_experience(state["profile"].get("experience", ""))
     config = training_planner.settings(state["profile"])
     context = _automatic_context(state, active, last, recovery, config)

@@ -40,7 +40,7 @@ METRICS = dict(weight="weightKg", sleep="sleepHours", bodyFat="bodyFatPct", wais
 PHASES = {"work": "正式", "warmup": "热身", "mobility": "活动度"}
 WORK = dict(weight="kg", rest="restSeconds", effort="rpe", effortMax="rpeMax", reserve="rir", fatigue="fatigue",
             minutes="minutes", durationSeconds="seconds", distanceMeters="distanceM",
-            setRole="setRole", targets="targets")
+            setRole="setRole", targets="targets", side="side", failedReps="failedReps")
 SOURCES = {"标签": "label", "估算": "estimate", "照片估算": "photo", "实测": "weighed"}
 MEALS = ("早餐", "午餐", "晚餐", "加餐", "其他")
 PROFILE_WIRE = {"targetWaistCm":"targetWaist","minutes":"sessionMinutes","sleepHours":"sleepGoal",
@@ -353,6 +353,11 @@ def checked_work(v, day, analysis):
     require(v["phase"] in PHASES.values() and v["measure"] in ("reps","seconds","activity"))
     require("timing" not in v or analysis, "本次未同意交换动作节奏。")
     require(v["measure"]!="reps" or "reps" in v)
+    if "side" in v:
+        require(v["measure"]=="reps" and v["side"] in ("left","right") and not v.get("perSide"))
+    if "failedReps" in v:
+        require(v["measure"]=="reps" and type(v["failedReps"]) is int and 1<=v["failedReps"]<=500 and
+                v["sets"]==1 and v["completedSets"]==int(not v.get("failed")))
     title(v["name"])
     data={"phase":next(k for k,val in PHASES.items() if val==v["phase"]), "date":day, "measure":v["measure"],
           "sets":v["sets"],"reps":v.get("reps",1),"completedSets":v["completedSets"],

@@ -53,13 +53,14 @@ def _phase(w):
 def _dose(w):
     weight = None if w.get("weightUnknown") else w.get("weight")
     return (_phase(w), w.get("measure", "reps"), weight, w.get("reps"),
-            w.get("durationSeconds"), w.get("distanceMeters"), bool(w.get("perSide")), w.get("minutes"))
+            w.get("durationSeconds"), w.get("distanceMeters"), bool(w.get("perSide")), w.get("minutes"),
+            w.get("side"), w.get("failedReps"), w.get("effort"), w.get("effortMax"), w.get("reserve"), w.get("rest"))
 
 
 def _runs(rows):
     # Keep the order of ramps and drop sets. Only consecutive identical doses collapse.
     for dose, group in groupby(rows, _dose):
-        phase, measure, weight, reps, seconds, meters, side, minutes = dose
+        phase, measure, weight, reps, seconds, meters, side, minutes, limb, misses, rpe, upper, rir, rest = dose
         blocks = list(group)
         count = sum(map(performed, blocks))
         # Legacy minutes apply to a whole entry. Seconds and distance describe one set.
@@ -81,10 +82,15 @@ def _runs(rows):
             detail = "负重未填 · " + detail
         elif weight:
             detail = f"{weight:g} 公斤 · " + detail
+        if limb:
+            detail = ("左侧" if limb=="left" else "右侧") + " · " + detail
+        if misses:
+            detail += f" · {'每组' if count>1 else ''}未完成 {misses} 次"
+        optional = {"side":limb,"failedReps":misses,"effort":rpe,"effortMax":upper,"reserve":rir,"rest":rest}
         yield dict(phase=phase, sets=count, weight=weight, weightUnknown=weight is None and measure == "reps",
                    detail=detail, reps=reps if measure == 'reps' else None,
                    seconds=seconds or (round(minutes*60, 2) if minutes and count==len(blocks) else None),
-                   meters=meters, perSide=side)
+                   meters=meters, perSide=side, **{k:v for k,v in optional.items() if v is not None})
 
 
 _LABELS = {"warmup": "热身", "top": "顶单", "backoff": "回退", "mobility": "活动度", "work": "正式"}
@@ -127,12 +133,14 @@ def _metrics(rows):
     load = load_totals(same)
     known_peak = max((w["weight"] for w in same if not w.get("weightUnknown") and w.get("weight") is not None),
                      default=None)
+    limbs = {w.get("side") for w in same}
     per_side = {bool(w.get("perSide")) for w in same}
     measures = {w.get("measure", "reps") for w in same}
-    comparable = len(per_side) == len(measures) == 1
+    comparable = len(per_side) == len(measures) == len(limbs) == 1
     return dict(phase=phase, peak=known_peak if comparable and not load["unknownSets"] else None,
                 knownPeak=known_peak if comparable else None,
-                perSide=next(iter(per_side)) if len(per_side) == 1 else None,
+                perSide=next(iter(per_side)) if len(per_side) == len(limbs) == 1 else None,
+                **({"side":next(iter(limbs))} if len(limbs)==1 and None not in limbs else {}),
                 measure=next(iter(measures)) if len(measures) == 1 else None,
                 effort=max(efforts, default=None), seconds=round(timed, 2), meters=round(distance, 2),
                 reps=reps, **load)
@@ -157,7 +165,7 @@ def movements(rows):
 
 def comparison(current, prior, prior_date):
     """Values from one comparable previous day. Missing or changed units get no delta."""
-    if current.get("unknownSets") or prior.get("unknownSets"):
+    if current.get("unknownSets") or prior.get("unknownSets") or current.get("side")!=prior.get("side"):
         return None
     if any(current.get(key) is None or current[key] != prior.get(key) for key in ("perSide", "measure")):
         return None

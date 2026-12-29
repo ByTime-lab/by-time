@@ -202,10 +202,10 @@
   }
   function intro(s,heading,sub){const today=date(s.today);return '<header class="dash-intro"><div><div class="intro-title"><h1>'+heading+'</h1><span class="space-tag">'+(mode==='demo'?'演示数据':'个人空间')+'</span></div><p>'+sub+'</p></div><div class="date-badge">'+icon('calendar',16)+'<time datetime="'+esc(s.today)+'">'+shortDate(today)+' · 星期'+'日一二三四五六'[today.getDay()]+'</time></div></header>'}
   function coachLoop(s=state){
-    const remaining=s.energyDay?.kcal==null||s.energyDay.target==null||s.summary.nutritionIncomplete?null:Math.round(s.energyDay.target-s.summary.kcal);
+    const remaining=s.energyDay?.budget?.remaining?.kcal;
     const recovery=s.companion?.current?.fatigue;
     const entries=[
-      ['next-meal','nutrition','下一餐',remaining>0?'余量 '+n(remaining)+' 千卡':'菜品与份量'],
+      ['next-meal','nutrition','下一餐',remaining==null?'菜品与份量':(remaining<0?'超出 ':'余量 ')+n(Math.abs(remaining),2)+' 千卡'],
       ['next-training','barbell','下一练',recovery==null?'训练方案':'疲劳 '+recovery+' 级']
     ];
     return '<section class="coach-loop" aria-label="接下来的饮食和训练">'+entries.map(([action,mark,title,detail])=>

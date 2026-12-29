@@ -196,7 +196,10 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await stable();assert.equal(await selected(),date(-11));
   await op('today');await stable();assert.equal(await selected(),today);
   await op('review');await see('.rv-clip');await click('.rv-clip summary');
-  assert.match(await inner('.rv-clip'),/最低点 5\.3/);
+  const bottom='.rv-clip button[data-rv-at="5.3"]';
+  await see(bottom);
+  assert.match(await inner(bottom),/最低点\s+5\.30 秒/);
+  assert.equal(await js(`document.querySelector('${bottom}').getAttribute('aria-label')`),'回看第 2 次最低点 5.30 秒');
   assert.match(await inner('.rv-clip'),/推起/);
   await click('dialog [data-close]'); await sleep(120);await stable();
   await fill('[data-at-move]','1');

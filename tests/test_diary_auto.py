@@ -503,6 +503,42 @@ class Automatic(TestCase):
         self.assertFalse(self.cycle()["conflicts"])
         self.assertEqual([r["completedSets"] for r in self.store.records(self.db,2,"workouts")],[3])
 
+    def test_defer_only_unsupported_work_and_keep_meal_ack_independent(self):
+        self.bind()
+        self.write("workouts",exerciseId=4,sets=1,reps=4,failedReps=1,weight=60,done=True)
+        self.write("meals",name="午餐",items=[dict(foodId=1,grams=150)])
+        result=self.cycle()
+        self.assertEqual((result["outgoing"],result["waitAttempts"]),(1,[TODAY]))
+        self.assertEqual([k for k,_ in self.server.records()["records"]],["meal"])
+        self.assertEqual(self.cycle()["waitAttempts"],[TODAY])
+        self.server.features["attemptDetails"]="explicit/1"
+        self.assertEqual(self.cycle()["outgoing"],1)
+        self.assertEqual(self.cycle()["outgoing"],0)
+        self.assertCountEqual([k for k,_ in self.server.records()["records"]],["meal","work"])
+
+    def test_outbox_holds_old_service_after_capability_loss_even_for_erase(self):
+        self.bind()
+        self.server.features["attemptDetails"]="explicit/1"
+        ident=self.write("workouts",exerciseId=4,sets=1,reps=4,failedReps=1,weight=60,done=True)
+        self.cycle()
+        self.write("workouts",record=ident,failedReps=None)
+        def offline(q):
+            if q["action"]=="upload":
+                raise auto.LinkError("offline")
+            return self.server(q)
+        with self.assertRaises(auto.LinkError):
+            self.cycle(offline)
+        self.server.features.pop("attemptDetails")
+        self.server.calls.clear()
+        result=self.cycle()
+        self.assertEqual(result["holds"],[TODAY])
+        self.assertEqual(result["waitAttempts"],[TODAY])
+        self.assertFalse(any(c["action"]=="upload" for c in self.server.calls))
+        self.assertEqual(next(iter(self.server.records()["records"].values()))["failedReps"],1)
+        self.server.features["attemptDetails"]="explicit/1"
+        self.cycle()
+        self.assertNotIn("failedReps",next(iter(self.server.records()["records"].values())))
+
     def test_ack_lost_and_restarted_replay_without_duplication(self):
         self.bind()
         rid=self.write("workouts",exerciseId=4,sets=1,reps=6,weight=50,done=True)

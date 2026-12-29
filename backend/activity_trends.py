@@ -22,7 +22,7 @@ def _dose(row):
     if (not _formal(row) or row.get("measure", "reps") != "reps" or row.get("weightUnknown")
             or row.get("weight") is None):
         return None
-    return row["exerciseId"], row["reps"], row.get("perSide", False), row.get("setRole")
+    return row["exerciseId"], row["reps"], row.get("perSide", False), row.get("setRole"), row.get("side")
 
 
 def _prior(db, uid, start, wanted):
@@ -92,7 +92,7 @@ def _moves(records, prior, reviews):
             data["reps"] = row["reps"]
         if _formal(row) and row.get("videoTiming"):
             data["hasTiming"] = True
-        for field in ("setRole", "perSide", "durationSeconds", "distanceMeters", "minutes",
+        for field in ("setRole", "perSide", "side", "failedReps", "durationSeconds", "distanceMeters", "minutes",
                       "rest", "effort", "effortMax", "reserve", "targets"):
             if row.get(field) is not None:
                 data[field] = row[field]

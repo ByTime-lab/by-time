@@ -167,12 +167,13 @@
     const phase = row.phase==='warmup' ? '热身' : row.phase==='mobility' ? '活动度' :
       row.setRole==='top' ? '顶单' : row.setRole==='backoff' ? '回退' : '正式';
     const dose = row.measure==='reps' ?
-      (row.weight==null ? '负重未知' : unit(row.weight,'公斤'))+' × '+(row.perSide?'每侧 ':'')+unit(row.reps,'次') :
+      (row.weight==null ? '负重未知' : unit(row.weight,'公斤'))+' × '+
+        (row.perSide?'每侧 ':row.side==='left'?'左侧 ':row.side==='right'?'右侧 ':'')+unit(row.failed?0:row.reps,'次') :
       [row.durationSeconds!=null && unit(row.durationSeconds,'秒'),row.distanceMeters!=null && unit(row.distanceMeters,'米'),
        row.minutes!=null && unit(row.minutes,'分钟')].filter(Boolean).join(' · ') || '活动记录';
     const progress = row.failed ? '未成功' : row.sets>1 ? `${row.completedSets}/${row.sets} 组` :
       row.completedSets ? '已完成' : '待完成';
-    return {phase,dose,progress};
+    return {phase,dose,progress:row.failedReps?(row.failed?'':progress+' · ')+'未完成 '+unit(row.failedReps,'次'):progress};
   }
   function timing(row,ctx) {
     // The local squat editor retains durations only. Do not derive absolute

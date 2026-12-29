@@ -50,6 +50,8 @@ SCHEMA += _watch('daily_tasks', 'slot', '@.task', columns=('clock','status'),
 SCHEMA += _watch('workouts', 'training', "'training'",
                  fields=('sets', 'completedSets', 'done', 'failed', 'exerciseId', 'reps', 'weight',
                          'weightUnknown', 'phase', 'measure', 'durationSeconds', 'distanceMeters', 'perSide'))
+SCHEMA += _watch('workouts', 'attempt_meta', "'training'", fields=('side','failedReps'),
+                 relevant="json_type(@.data,'$.side') IS NOT NULL OR json_type(@.data,'$.failedReps') IS NOT NULL")
 SCHEMA += _watch('planned_meals', 'plan', '@.slot', fields=('start','end','status','items'))
 _meal = "CASE @.name " + ' '.join(f"WHEN '{label}' THEN '{slot}'" for label,slot in MEAL_LABELS.items()) + ' END'
 SCHEMA += _watch('meals', 'meal', _meal, columns=('name',))

@@ -24,10 +24,10 @@
   function blockText(row) {
     const load = row.weightUnknown ? '重量未填' : row.measure==='reps' ? unit(row.weight,'公斤') : null;
     const dose = row.measure==='reps' ? unit(row.reps,'次') : unit(row.durationSeconds,'秒');
-    const status = row.failed ? unit(row.failedAttempts,'组未完成') : !row.sets ? '尚未完成' :
+    const status = row.failed ? row.failureLabel||'该组尝试未完成' : !row.sets ? '尚未完成' :
       format(row.sets)+(row.sets===row.plannedSets?'':' / '+format(row.plannedSets))+' 组'+(dose?' × '+dose:'');
     return line([roleLabel(row),sideLabel(row),load,status,
-      row.failedReps?'另有 '+unit(row.failedReps,'次未完成'):null,unit(row.distanceMeters,'米／组')]);
+      !row.failed&&row.failureLabel?'另有 '+row.failureLabel:null,unit(row.distanceMeters,'米／组')]);
   }
 
   function feedbackText(row) {
@@ -69,7 +69,8 @@
       (row.actual?'<p>'+escape(readout||'没有可比的主观强度或剩余次数。')+'</p>':'')+
       '<p class="fx-note">'+escape(d.recheck)+'</p></div>' : '';
     return (row.actual?'<p class="fx-note">'+(row.actual.comparable?'最近可比训练':'上次尝试 · 仅供参考')+'</p>'+
-      performance(row.actual):'')+explanation+
+      performance(row.actual):'')+(row.actual?.newerAttempt?'<p class="fx-note">最近尝试 · 仅供参考</p>'+
+        performance(row.actual.newerAttempt):'')+explanation+
       (d?'<button type="button" class="nt-link" data-nt-history="'+escape(row.key)+'">查询动作历史</button>':'');
   }
 

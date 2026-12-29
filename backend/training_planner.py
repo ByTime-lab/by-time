@@ -187,7 +187,7 @@ def _average(rows, key):
     return round(mean(values),1) if values else None
 
 
-def readiness(workouts, metrics, end):
+def readiness(workouts, metrics, end, *, attempts=None):
     first = window_start(end,14)
     session_days = sorted({row["date"] for row in workouts if first<=row["date"]<=end},reverse=True)[:3]
     active_rows = [row for row in workouts if row["date"] in session_days]
@@ -204,6 +204,13 @@ def readiness(workouts, metrics, end):
     soreness, motivation, body_fatigue = (latest_signals[key][key] if latest_signals[key] else None
                                          for key in ("soreness", "motivation", "fatigue"))
     reasons = []
+    # Failed-only attempts do not create completed sessions. Explicit misses
+    # still matter to a short-term recommendation, including in such sessions.
+    missed = max((r["date"] for r in (workouts if attempts is None else attempts)
+                  if recovery_window <= r["date"] <= end and r.get("failedReps")
+                  and r.get("phase", "work") == "work"), default=None)
+    if missed:
+        reasons.append(f"{missed} 正式组有未完成次数，本次先减量")
     if sleep is not None and sleep<6:
         reasons.append("最近记录的平均睡眠少于 6 小时")
     if sleep_quality is not None and sleep_quality<=4:
@@ -306,7 +313,8 @@ def lift_references(state, scope, active):
         if (row["exerciseId"] in TEST_LIFTS.values() and row.get("weight") and not row.get("weightUnknown")
                 and 1 <= row.get("reps", 0) <= 10 and not row.get("perSide") and not row.get("side")
                 and row.get("measure","reps")=="reps" and row.get("phase", "work") == "work"
-                and not row.get("failed") and row.get("completedSets") and earliest <= row["date"] <= scope
+                and not row.get("failed") and not row.get("failedReps")
+                and row.get("completedSets") and earliest <= row["date"] <= scope
                 and row["date"] >= latest.get(row["exerciseId"], {}).get("date", "")):
             latest[row["exerciseId"]] = row
     for test in state.get("liftTests", []):
@@ -344,7 +352,7 @@ def recommend(state, selected, *, manual_fatigue=False):
     legacy = planning.suggest(energy_profile,exercises,workouts,selected)
     scope = min(state.get("today",selected),selected)
     active = working_rows(workouts,scope)
-    recovery = readiness(active,state["metrics"],scope)
+    recovery = readiness(active,state["metrics"],scope,attempts=workouts)
     result = {"settings":config, "catalog":catalog(),
               "draft":{**legacy,"goal":selected_goal,"explicitGoals":declared_goals,
                        "workouts":[],"days":[],"readiness":recovery}}

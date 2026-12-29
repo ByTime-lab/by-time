@@ -173,8 +173,16 @@ def advertised(reply):
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device",
                 confirmedPhotoMeal=flags.get("confirmedPhotoMeal")=="single-use/1",
-                **{name:True for name in ("reviewMealTask","photoMealTask")
+                **{name:True for name in ("reviewMealTask","photoMealTask","attemptDetails")
                    if flags.get(name)=="explicit/1"})
+
+
+def uses_attempt_details(pairs):
+    # Check the old value as well as its replacement. Deletions have no
+    # outgoing value and a downgraded reader can project a partial record.
+    return any(p["kind"]=="work" and p["action"]!="same" and
+               any(v and ("side" in v or "failedReps" in v) for v in (p["local"],p["cloud"]))
+               for p in pairs)
 
 
 def changed_policy(db, cfg, request):
@@ -513,6 +521,7 @@ class Cycle:
         self.choices = choices or {}
         self.conflicts, self.legacy, self.invalid, self.holds = [], [], [], []
         self.check_meals = []
+        self.wait_details = []
         self.incoming = self.outgoing = 0
         self.again = False
         self.latest = {}
@@ -608,6 +617,10 @@ class Cycle:
             if state.get("auto")!=self.cfg["device"] or state["config"]!=one(self.cfg,day):
                 self.holds.append(day)
                 return True
+            if state.get("attemptDetails") and not self.flags.get("attemptDetails"):
+                self.holds.append(day)
+                self.wait_details.append(day)
+                return True
             rows,hidden = sync.local(self.store,db,UID,state["config"])
             changed = (sync.local_digest(rows.get(day,{}),hidden,day)!=state["localHash"]
                        or self.latest.get(day,0)!=state["version"])
@@ -657,6 +670,10 @@ class Cycle:
                                    (packet["batch"],day,UID)).fetchone()
                 require(pending)
                 state=json.loads(pending[0])
+                if state.get("attemptDetails") and not self.flags.get("attemptDetails"):
+                    self.holds.append(day)
+                    self.wait_details.append(day)
+                    return
                 if state.get("stepCorrections"):
                     require(self.flags.get("stepCorrections"))
                     submitted = {c["id"]: c["value"] for c in packet["days"][0]["changes"] if c["kind"] == "work"}
@@ -762,6 +779,26 @@ class Cycle:
                 return
             plan,options,issues = split_plan(plans[0],config,self.choices,db)
             self.conflicts.extend(issues)
+            if "training" in config["scopes"] and uses_attempt_details(plan["pairs"]):
+                if self.flags.get("attemptDetails"):
+                    plan["attemptDetails"]=True
+                else:
+                    self.holds.append(day)
+                    self.wait_details.append(day)
+                    db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)",(UID,day))
+                    # A prescription, its execution and its window travel as a unit.
+                    # Independent meals and other records can still be reconciled.
+                    plan["pairs"]=[p for p in plan["pairs"] if p["kind"]!="work" and
+                                   not (p["kind"]=="slot" and p["id"]=="training")]
+                    plan.pop("stepCorrections",None)
+                    plan.pop("settledSteps",None)
+                    plan["partial"]=True
+                    if "trainingTimeHeld" in plan:
+                        plan["trainingTimeHeld"]=True
+                        if sync.hold_training(db,UID,day,True):
+                            db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
+                    if not releases and "reviews" not in plan and not any(p["action"]!="same" for p in plan["pairs"]):
+                        return
             # Even if no other operation can commit, an unresolved or
             # ambiguous clock must retire the stale local reminder now.
             if plan.get("trainingTimeHeld") and sync.hold_training(db,UID,day,True):
@@ -819,4 +856,5 @@ class Cycle:
             checked = sync.stamp()
             db.execute("UPDATE diary_auto SET checked=? WHERE user_id=?", (checked,UID))
         return dict(checked=checked,incoming=self.incoming,outgoing=self.outgoing,conflicts=self.conflicts,
-                    invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again)
+                    invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again,
+                    **({"waitAttempts":self.wait_details} if self.wait_details else {}))

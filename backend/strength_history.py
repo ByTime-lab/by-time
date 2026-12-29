@@ -62,6 +62,8 @@ def _block(rows):
     completed = sum(map(performed, rows))
     weight = _weight(row)
     reps = row.get("reps") if measure == "reps" else None
+    misses = sum(r.get("failedReps") or 0 for r in rows) or None
+    attempts = sum(bool(r.get("failed") or r.get("failedReps")) for r in rows)
     sources = [dict(id=r.get("id"), setIndex=r.get("setIndex"), plannedSets=r["sets"],
                     completedSets=performed(r), failedReps=r.get("failedReps")) for r in rows]
     return dict(exerciseId=row["exerciseId"], measure=measure, unit="kg" if measure == "reps" else None,
@@ -69,8 +71,8 @@ def _block(rows):
                 side=row.get("side"), weight=weight, weightUnknown=weight is None and measure == "reps",
                 sets=completed, plannedSets=sum(r["sets"] for r in rows), reps=reps,
                 successReps=completed * reps if reps is not None else None,
-                failed=bool(row.get("failed")), failedAttempts=len(rows) if row.get("failed") else 0,
-                failedReps=sum(r["failedReps"] for r in rows) if row.get("failedReps") is not None else None,
+                failed=bool(row.get("failed")), failedAttempts=attempts, failedReps=misses,
+                failureLabel=f"{misses} 次未完成" if misses else f"{attempts} 组未完成" if attempts else None,
                 sources=sources, recordIds=[r["id"] for r in rows if "id" in r], **load_totals(rows),
                 **{k: row.get(k) for k in ("effort", "effortMax", "reserve", "fatigue",
                                           "durationSeconds", "distanceMeters", "minutes", "rest")})
@@ -95,10 +97,13 @@ def summarize(entries):
     done = [r for r in rows if performed(r)]
     first = rows[0]
     blocks = [_block(list(run)) for _, run in groupby(rows, _dose)]
+    attempts = sum(b["failedAttempts"] for b in blocks)
     return dict(date=first["date"], exerciseId=first["exerciseId"], name=first.get("name"),
                 setGroup=first.get("setGroup"), measure=first.get("measure", "reps"),
                 perSide=bool(first.get("perSide")), side=first.get("side"),
                 recordIds=[r["id"] for r in rows if "id" in r], blocks=blocks,
+                failedAttempts=attempts, failedReps=sum(b["failedReps"] or 0 for b in blocks) or None,
+                failureLabel=f"有 {attempts} 条记录包含未完成尝试" if attempts else None,
                 sets=sum(map(performed, done)), plannedSets=sum(r["sets"] for r in rows if not r.get("failed")),
                 reps=_only(r["reps"] for r in done if r.get("measure", "reps") == "reps"),
                 weight=_only(_weight(r) for r in done), weightUnknown=any(_weight(r) is None for r in done),
@@ -109,7 +114,9 @@ def _loads(rows, reps):
     """One observed dose only. A longer set may bound a shorter one, not vice versa."""
     grouped = defaultdict(list)
     for index, row in enumerate(rows):
-        if performed(row) and row["reps"] >= reps:
+        # Successful reps still count towards history and volume. A set
+        # containing a missed rep must not set the next prescription.
+        if performed(row) and not row.get("failedReps") and row["reps"] >= reps:
             legacy = index if row.get("setGroup") is None else None
             grouped[(row.get("setRole"), _weight(row), row["reps"], legacy)].append(row)
     for (role, weight, completed_reps, _), entries in grouped.items():
@@ -233,8 +240,12 @@ def load_decision(item, recovery, fatigue=None, single=None):
             reasons.append(f"另按 {single['date']} 实测单次 {single['weight']:g} 公斤限制试用重量。")
         elif action == "hold" and original == base:
             reasons.append("日历原定负重与可比实绩一致。")
-    if actual and actual.get("newerAttempt"):
-        reasons.append(f"{actual['newerAttempt']['date']} 有尝试，未达到本次每组次数。")
+    newer = actual and actual.get("newerAttempt")
+    if newer and not newer.get("failedAttempts"):
+        reasons.append(f"{newer['date']} 有尝试，未达到本次每组次数。")
+    interrupted = newer if newer and newer.get("failedAttempts") else actual
+    if interrupted and interrupted.get("failureLabel"):
+        reasons.append(f"{interrupted['date']} {interrupted['failureLabel']}，不以这些组作为负重依据。")
     if fatigue is not None:
         reasons.append(f"本次疲劳 {fatigue:g} 级。")
     if recovery.get("reasons"):

@@ -267,6 +267,18 @@ def prepare_workout(data, old=None, *, catalog=None):
         completed=min(total,old["completedSets"])
     if result.get("failed") and completed:
         raise ValueError("失败尝试的已完成组数应为零。")
+    attempt = w if not old or same_lift else data
+    if attempt.get("side") is not None:
+        if (attempt["side"] not in ("left","right") or result.get("perSide")
+                or result.get("measure","reps")!="reps"):
+            raise ValueError("单侧记录请指定左侧或右侧，不能同时选择每侧。")
+        result["side"]=attempt["side"]
+    if attempt.get("failedReps") is not None:
+        misses=attempt["failedReps"]
+        if (type(misses) is not int or not 1<=misses<=500 or total!=1 or not (completed or result.get("failed"))
+                or result.get("measure","reps")!="reps" or not attempt.get("reps")):
+            raise ValueError("请在单组实绩中分别填写成功次数和未完成次数。")
+        result["failedReps"]=misses
     result.update(completedSets=completed,done=completed==total)
     explicit_timing = "videoTiming" in data
     timing = data.get("videoTiming")
@@ -630,7 +642,7 @@ class Store:
                     v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],working)
                     if v.get("perSide"):
                         v["volume"] *= 2
-                    if v.get("weightUnknown") or catalog[v["exerciseId"]]["kind"] != "力量":
+                    if v.get("weightUnknown") or v.get("side") or v.get("failedReps") or catalog[v["exerciseId"]]["kind"] != "力量":
                         v["e1rm"] = None
                 out.append(v)
         return out
@@ -679,7 +691,7 @@ class Store:
     def single_workout(self,db,uid,method,rec,data,*,versioned):
         """HTTP single-row editor. Internal set and sync writers have their own guards."""
         fields = {"date","exerciseId","pain","done","completedSets","phase","measure","weightUnknown",
-                  "durationSeconds","distanceMeters","failed","perSide","notes","setRole","targets",
+                  "durationSeconds","distanceMeters","failed","failedReps","side","perSide","notes","setRole","targets",
                   "videoTiming",*TRAIN_NUMS}
         if data.keys()-fields or (method=="DELETE" and data) or (method!="DELETE" and not data):
             raise ValueError("请核对单条训练的内容。")
