@@ -43,6 +43,26 @@ class DiaryIssue extends Error {
 }
 function requireValid(ok,code='failed') { if (!ok) throw new DiaryIssue(code); }
 const object = v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+// Recipient approval is a separate operation from logging a meal. Even a
+// direct adapter caller may transmit only identifiers and compact quantities.
+function checkRelease(input,day,capable){
+  const id=v=>typeof v==='string'&&/^[a-f0-9]{16}$/.test(v);
+  const only=(v,keys)=>object(v)&&Object.getPrototypeOf(v)===Object.prototype&&
+    Object.keys(v).every(k=>keys.includes(k));
+  const changed=Object.hasOwn(input,'verifiedPortions'),current=input.verifiedPortions;
+  requireValid(only(input,['action','date','id','version','syncMeal','recipientVersion','verifiedPortions'])&&
+    input.action==='同步已记餐食'&&input.syncMeal===true&&id(input.id)&&
+    validDate(input.date)&&input.date>='1900-01-01'&&input.date<=day&&
+    validVersion(input.version)&&input.version>0&&typeof input.recipientVersion==='string'&&
+    /^[0-9a-f]{64}$/.test(input.recipientVersion),'clarify');
+  if(changed){
+    const grams=current?.grams,weight=g=>gram(g)&&g>=.1;
+    requireValid(only(current,['id','grams','portionGrams'])&&id(current.id)&&current.id!==input.id&&
+      Array.isArray(grams)&&grams.length>0&&grams.length<=35&&Reflect.ownKeys(grams).length===grams.length+1&&
+      Array.from(grams).every(weight)&&(!Object.hasOwn(current,'portionGrams')||weight(current.portionGrams)),'clarify');
+  }
+  requireValid(capable(changed,current?.portionGrams!==undefined),'unsupported');
+}
 // Tool envelopes may carry a transport status as well as a typed result.
 // Do not accept unknown or contradictory denial codes as a successful call.
 const success=new Set(['ok','success','200','201','202','204']);
@@ -94,9 +114,14 @@ function checkSubject(access,generation,envelope) {
   let binding=subjects.get(access);
   if(!binding||binding.generation!==generation){
     if(binding)retire(access,binding.generation);
-    binding={generation,values:new Map()};
+    binding={generation,values:new Map(),keys:identifiers.filter(k=>Object.hasOwn(access,k))};
     subjects.set(access,binding);
   }
+  // A preview and its confirmation use separate sessions. The access
+  // object must keep the same identity fields across both, even if a
+  // particular tool response legitimately omits those optional fields.
+  if(envelope===access)
+    requireValid(identifiers.every(k=>Object.hasOwn(access,k)===binding.keys.includes(k)),'authorization');
   for(const key of identifiers){
     if(!Object.hasOwn(envelope,key))continue;
     const id=envelope[key];
@@ -109,7 +134,6 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   const access=getAccess();
   requireValid(access&&Array.isArray(access.tools),'authorization');
   const generation=access.generation;
-  const accountKeys=identifiers.filter(k=>Object.hasOwn(access,k));
   const initialTools=new Set(access.tools);
   const initialWrite=access.write instanceof Set ? new Set(access.write) : new Set();
   const used=new Map();
@@ -118,18 +142,15 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     // Granting access again requires a fresh object or a fresh generation.
     if(getAccess()!==access||access.generation!==generation)retire(access,generation);
     requireValid(!revoked.get(access)?.has(generation),'authorization');
-    try {checkFlags(access)}
+    try {checkFlags(access);checkSubject(access,generation,access)}
     catch(e){if(maybe(e)==='authorization')retire(access,generation);throw e}
-    requireValid(Array.isArray(access.tools)
-      && accountKeys.every(k=>Object.hasOwn(access,k))
-      && identifiers.every(k=>!Object.hasOwn(access,k)||accountKeys.includes(k)),'authorization');
+    requireValid(Array.isArray(access.tools),'authorization');
     // A decision assembled from several reads is no longer authorized if
     // one of those sources disappears while a later call is in flight.
     for(const [tool,write] of used){
       requireValid(Array.prototype.includes.call(access.tools,tool),'authorization');
       if(write)requireValid(access.write instanceof Set && Set.prototype.has.call(access.write,tool),'authorization');
     }
-    checkSubject(access,generation,access);
     if(envelope!==undefined){
       checkFlags(envelope);
       checkSubject(access,generation,envelope);
@@ -178,9 +199,9 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     if(write&&beforeWrite)requireValid(beforeWrite()===true,'authorization');
     if((name==='next_plan'||name==='schedule')&&Object.hasOwn(input,'adjustDay'))
       requireValid(hasDayAdjustment(),'unsupported');
-    if(name==='resolve_analysis'&&input.action==='同步已记餐食')
-      requireValid(hasMealRelease(!!input.verifiedPortions)&&input.syncMeal===true&&
-        typeof input.recipientVersion==='string'&&/^[0-9a-f]{64}$/.test(input.recipientVersion),'unsupported');
+    if(name==='resolve_analysis'&&(input.action==='同步已记餐食'||
+        ['syncMeal','recipientVersion','verifiedPortions'].some(k=>Object.hasOwn(input,k))))
+      checkRelease(input,connectedDay,hasMealRelease);
     if(write&&name==='log_day'){
       if(input.occurrence)requireValid(declared(name,'occurrence'),'unsupported');
       if(input.taskId)requireValid(declared(name,'taskId'),'unsupported');
@@ -245,15 +266,24 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     access.inputSchemas.bytime_log_day.properties.version.type==='integer';
   let mealTaskResolution=false,attemptDetails=false,failedSetRetry=false,dayAdjustment=false;
   let mealRelease=false,revisedMeal=false;
-  function hasMealRelease(changed=false){
+  function hasMealRelease(changed=false,portion=false){
     if(!mealRelease||!Object.hasOwn(access,'inputSchemas')||
       !['action','syncMeal','recipientVersion'].every(k=>declared('resolve_analysis',k)))return false;
     const fields=access.inputSchemas.bytime_resolve_analysis.properties;
     const revised=fields.verifiedPortions;
-    return fields.syncMeal.type==='boolean'&&fields.recipientVersion.type==='string'&&
-      Array.isArray(fields.action.enum)&&fields.action.enum.includes('同步已记餐食')&&
-      (!changed||revisedMeal&&revised?.type==='object'&&Array.isArray(revised.required)&&
-        ['id','grams'].every(k=>revised.required.includes(k)));
+    if(fields.syncMeal.type!=='boolean'||fields.recipientVersion.type!=='string'||
+        !Array.isArray(fields.action.enum)||!fields.action.enum.includes('同步已记餐食'))return false;
+    if(!changed)return true;
+    if(!revisedMeal||revised?.type!=='object'||!Array.isArray(revised.required)||
+        !['id','grams'].every(k=>revised.required.includes(k))||
+        revised.required.some(k=>!['id','grams'].includes(k)&&!(portion&&k==='portionGrams')))return false;
+    // A lightweight host can omit nested schemas. Reject explicit
+    // contradictions before presenting an unusable confirmation.
+    if(!Object.hasOwn(revised,'properties'))return true;
+    const props=revised.properties;
+    return object(props)&&props.id?.type==='string'&&props.grams?.type==='array'&&
+      (!Object.hasOwn(props.grams,'items')||props.grams.items?.type==='number')&&
+      (!portion||props.portionGrams?.type==='number');
   }
   function hasDayAdjustment(){
     if(!dayAdjustment||!Object.hasOwn(access,'inputSchemas')||!declared('next_plan','adjustDay')||

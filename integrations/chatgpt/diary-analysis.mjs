@@ -1013,11 +1013,17 @@ export function createAnalysis(host){
       typeof revision==='string'&&/^[a-f0-9]{64}$/.test(revision),'unsupported');
     const ref=returned(row)?.analysis?.dish;
     const m=before.day.meals.find(m=>m.id===row.recordIds[0]);
-    verify(ref&&m&&m.slot===ref.slot&&m.source==='照片估算'&&!m.dishes&&m.cookedGrams===ref.cookedGrams&&
-      m.description===ref.description&&before.day.meals.filter(t=>t.slot===m.slot).length===1);
-    if(approved===eligible&&row.released&&m.reviewSync===true)
-      return freeze(result('same',{date:row.date,devices:eligible,authorizedForSync:true}));
-    check(!approved&&!row.released,'conflict');
+    verify(ref&&m&&m.slot===ref.slot&&m.source==='照片估算'&&!m.dishes&&m.nutrients==null&&
+      m.cookedGrams===ref.cookedGrams&&m.description===ref.description&&
+      before.day.meals.filter(t=>t.slot===m.slot).length===1&&
+      before.rows.filter(t=>t.recordIds?.includes(m.id)).length===1);
+    if(m.taskId!==undefined){
+      const task=before.day.tasks.find(t=>t.id===m.taskId);
+      verify(task?.type==='用餐'&&task.status==='完成'&&task.meal?.slot===m.slot&&
+        before.day.meals.filter(t=>t.taskId===m.taskId).length===1);
+    }
+    const granted=approved===eligible&&row.released&&m.reviewSync===true;
+    verify(granted||!approved&&!row.released);
     check(array(m.items,1,35)&&array(ref.items,m.items.length,m.items.length),'unsupported');
     const itemsNow=m.items.map(food);
     verify(itemsNow.every((v,i)=>v.foodId===ref.items[i].foodId&&v.name===ref.items[i].name&&v.grams>=.1));
@@ -1025,10 +1031,12 @@ export function createAnalysis(host){
     else verify(m.portionGrams==null);
     const portions=pick(m,['cookedGrams','portionGrams']);
     const revised=itemsNow.some((v,i)=>v.grams!==ref.items[i].grams)||ref.portionGrams!==m.portionGrams;
-    check(s.hasMealRelease(revised),'unsupported');
+    if(revised)verify([m.items,row.analysis.dish.items].every(list=>list.every(v=>Object.hasOwn(v,'foodId'))));
+    check(s.hasMealRelease(revised,m.portionGrams!==undefined),'unsupported');
     const entry={items:itemsNow,...portions};
     const totals=values(m.totals);
     verify(equal(totals,(await estimate(s,entry)).totals));
+    if(granted)return freeze(result('same',{date:row.date,devices:eligible,authorizedForSync:true}));
     const params={action:'同步已记餐食',date:row.date,version:row.version,id:row.id,syncMeal:true,recipientVersion:revision};
     if(revised)params.verifiedPortions={id:m.id,grams:itemsNow.map(m=>m.grams),...pick(m,['portionGrams'])};
     const prompt=result('preview',{date:row.date,slot:m.slot,items:itemsNow,...portions,totals,revised,devices:eligible,
@@ -1042,6 +1050,7 @@ export function createAnalysis(host){
     const current=after.rows.find(r=>r.id===row.id);
     verify(after.day.version===before.day.version+1&&equal(comparableDay(expected),comparableDay(after.day))&&
       current?.released===true&&current.mealRecipients?.eligible===devices&&current.mealRecipients.approved===devices&&
+      current.mealRecipients.revision!==row.mealRecipients.revision&&
       typeof current.mealRecipients.revision==='string'&&/^[a-f0-9]{64}$/.test(current.mealRecipients.revision));
     const project=rows=>rows.map(r=>r.id===row.id?without(r,['version','released','mealRecipients']):comparableReview(r));
     verify(equal(project(after.rows),project(before.rows)));
@@ -1053,7 +1062,8 @@ export function createAnalysis(host){
     return transaction(map,view,async(s,state)=>{
       const {before,params,devices,revised,mealId,entry,totals}=state;
       check(approval.devices===devices);
-      check(s.hasMealRelease(revised),'unsupported');
+      const capable=()=>s.hasMealRelease(revised,entry.portionGrams!==undefined);
+      check(capable(),'unsupported');
       s.allow(RESOLVE,true);
       const date=before.day.date;
       const current=await snapshot(s,date,true);
@@ -1070,7 +1080,7 @@ export function createAnalysis(host){
       let ack=state.ack,after=current;
       const issue=async duplicateOnly=>{
         check(equal(data(options),approval),'authorization');
-        check(s.hasMealRelease(revised),'unsupported');
+        check(capable(),'unsupported');
         try{ack=await s.call(RESOLVE,params,true)}
         catch(e){if(problem(e)!=='failed')throw e}
         if(ack)verify(ack.date===date&&ack.version===before.day.version+1&&typeof ack.duplicate==='boolean'&&
@@ -1095,7 +1105,7 @@ export function createAnalysis(host){
         verifiedRelease(state,after);
       }
       verify(await s.connect()===state.today);
-      check(s.hasMealRelease(revised),'unsupported');
+      check(capable(),'unsupported');
       s.allow(RESOLVE,true);
       return freeze(result(!ack||ack.duplicate||map===unverified?'recovered':'saved',{
         date,version:after.day.version,revised,devices,authorizedForSync:true,

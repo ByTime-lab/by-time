@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createAnalysis,previewAnalysis,weighPhotoMeal,preparePhotoPortions} from '../integrations/chatgpt/diary-analysis.mjs';
-import {createDiary,writing} from '../integrations/chatgpt/diary-client.mjs';
+import {createDiary,diarySession,writing} from '../integrations/chatgpt/diary-client.mjs';
 
 const today='2025-02-13',prior='2025-02-12',future='2025-02-14';
 const yes={confirm:true};
@@ -278,6 +278,147 @@ test('接收授权、设备范围或对应原餐有变化时不允许继续确�
   f.day().meals[0].items.reverse();f.day().version++;
   assert.equal((await f.agent.prepareRelease((await f.list())[0])).status,'conflict');
   assert.equal(f.writes().length,2);
+});
+
+test('单餐授权在跨次请求间失去原账号标识后失效，换发授权需重新预览',async()=>{
+  const f=await forRelease(),a=f.agent,schemas=f.access().inputSchemas;
+  f.change();
+  Object.assign(f.access(),{inputSchemas:schemas,account:'synthetic-first'});
+  const preview=await a.prepareRelease((await f.list())[0]);
+  assert.equal(preview.status,'preview');
+  delete f.access().account;
+  const previous=f.calls.length;
+  const out=await a.release(preview,{confirm:true,devices:2});
+  assert.equal(out.status,'authorization');
+  assert.equal(f.calls.length,previous);
+  assert.equal(f.writes().length,2);
+  f.change();
+  Object.assign(f.access(),{inputSchemas:schemas,account:'synthetic-second'});
+  const fresh=await a.prepareRelease((await f.list())[0]);
+  assert.equal(fresh.status,'preview');
+  assert.equal((await a.release(preview,{confirm:true,devices:2})).status,'clarify');
+});
+
+test('单餐授权已有回执仍需比对食材和当前营养合计，不能只检查授权台数',async()=>{
+  for(const edit of [m=>m.items.reverse(),m=>{m.items[0].grams+=10},m=>{m.totals.kcal+=10}]){
+    const f=await forRelease(),m=f.day().meals[0];
+    m.reviewSync=true;edit(m);f.day().version++;
+    const out=await f.agent.prepareRelease((await f.list())[0]);
+    assert.equal(out.status,'conflict');
+    assert.equal(out.authorizedForSync,undefined);
+    assert.equal(f.writes().length,2);
+  }
+});
+
+test('单餐授权只接收一条复盘对应的一份实吃，不接受双重来源和缺食材编号的更正',async()=>{
+  for(const edit of [
+    d=>d.reviews.push({...structuredClone(d.reviews[0]),id:'b'.repeat(16)}),
+    d=>{d.meals[0].nutrients=d.meals[0].totals},
+    d=>{const m=d.meals[0];m.items[0].grams+=5;delete m.items[0].foodId;m.totals=estimate(m).totals}
+  ]){
+    const f=await forRelease();
+    edit(f.day());f.day().version++;
+    const out=await f.agent.prepareRelease((await f.list())[0]);
+    assert.ok(['conflict','unsupported'].includes(out.status));
+    assert.equal(f.writes().length,2);
+  }
+});
+
+test('单餐授权保留明确计划关联，已失效或改餐的任务不可作为当前实吃',async()=>{
+  for(const mode of ['missing','pending','other','done']){
+    const f=await forRelease(),d=f.day();
+    d.meals[0].taskId='meal-task';
+    if(mode!=='missing')d.tasks.push({id:'meal-task',type:'用餐',status:mode==='pending'?'待办':'完成',
+      meal:{slot:mode==='other'?'午餐':'早餐',items:[rice,egg]}});
+    d.version++;
+    const out=await f.agent.prepareRelease((await f.list())[0]);
+    assert.equal(out.status,mode==='done'?'preview':'conflict',mode);
+    assert.equal(f.writes().length,2);
+  }
+});
+
+test('单餐授权签发后接收人修订未随日记版本更新，不返回成功',async()=>{
+  const f=await forRelease(),a=f.agent;
+  f.revision='a'.repeat(64);
+  const p=await a.prepareRelease((await f.list())[0]);
+  const out=await a.release(p,{confirm:true,devices:2});
+  assert.equal(out.status,'conflict');
+  assert.equal(out.authorizedForSync,undefined);
+  assert.equal(f.writes().length,3);
+});
+
+test('单餐授权拒绝与已声明更正字段类型冲突的服务，旧工具保持只读',async()=>{
+  const f=await forRelease(),m=f.day().meals[0];
+  m.items[0].grams=130;m.totals=estimate(m).totals;f.day().version++;
+  f.access().inputSchemas.bytime_resolve_analysis.properties.verifiedPortions.properties={
+    id:{type:'string'},grams:{type:'string'}
+  };
+  const out=await f.agent.prepareRelease((await f.list())[0]);
+  assert.equal(out.status,'unsupported');
+  assert.equal(f.writes().length,2);
+});
+
+test('单餐授权底层只发送核对过的编号、版本和份量，拒绝混入原文和未获准字段',async()=>{
+  const f=await forRelease(),s=diarySession(f.host);
+  await s.connect();
+  const dish=f.day().meals[0],parts={id:dish.id,grams:dish.items.map(x=>x.grams)};
+  const base={date:today,version:f.day().version,id:f.saved.item.id,action:'同步已记餐食',
+    syncMeal:true,recipientVersion:f.day().version.toString(16).padStart(64,'0')};
+  const extra=Object.assign([120,50],{note:'合成附注'});
+  f.before=key=>key==='resolve_analysis'?{ok:true}:undefined;
+  for(const delta of [
+    {summary:'合成附注'},{syncMeal:1},{id:'draft'},{version:'1'},{version:0},{date:future},{date:'无效日期'},
+    {recipientVersion:[]},{recipientVersion:'not-a-version'},{action:'确认记入'},{action:'仅留分析'},
+    ...[false,null,{...parts,id:'meal'}, {...parts,description:'合成附注'},{...parts,grams:extra},
+      {...parts,grams:[]},{...parts,grams:new Array(2)},{...parts,grams:Array(36).fill(1)},
+      {...parts,grams:[-1]},{...parts,grams:[10001]},{...parts,grams:[1.234]},
+      {...parts,grams:['120']},{...parts,portionGrams:0}].map(verifiedPortions=>({verifiedPortions}))
+  ]){
+    await assert.rejects(s.call('resolve_analysis',{...base,...delta},true),
+      e=>['unsupported','clarify'].includes(e.code));
+  }
+  assert.equal(f.writes().length,2);
+});
+
+test('单餐授权原接收电脑已失效时重新预览，不沿用旧许可',async()=>{
+  const f=await forRelease(),a=f.agent;
+  f.day().meals[0].reviewSync=true;f.day().version++;
+  f.after=(name,r)=>{
+    if(name==='analyses'&&f.day().version===3){
+      const [row]=r.items;
+      row.released=false;row.mealRecipients.approved=0;
+    }
+  };
+  const p=await a.prepareRelease((await f.list())[0]);
+  assert.equal(p.status,'preview');assert.equal(p.devices,2);
+  assert.equal((await a.release(p,{confirm:true,devices:2})).status,'saved');
+  assert.equal(f.writes().length,3);
+});
+
+test('单餐授权写入前若确认台数改变、工具声明变化或撤销权限则停止',async()=>{
+  for(const change of [
+    (_f,opts)=>{opts.devices=1},
+    f=>{f.access().inputSchemas.bytime_resolve_analysis.properties.syncMeal.type='string'},
+    f=>{f.access().write.delete('bytime_resolve_analysis')},
+    f=>{f.access().revoked=true},
+    f=>{f.change()}
+  ]){
+    const f=await forRelease(),a=f.agent,opts={confirm:true,devices:2};
+    const p=await a.prepareRelease(f.saved.item);
+    f.after=key=>{if(key==='estimate_meal')change(f,opts)};
+    const ack=await a.release(p,opts);
+    assert.ok(['unsupported','authorization'].includes(ack.status));
+    assert.equal(f.writes().length,2);
+  }
+});
+
+test('单餐授权同时双击只发一次，核对后仍不宣称电脑已接收',async()=>{
+  const f=await forRelease(),a=f.agent,opts={confirm:true,devices:2};
+  const p=await a.prepareRelease(f.saved.item);
+  const results=await Promise.all([a.release(p,opts),a.release(p,opts)]);
+  assert.equal(results.filter(r=>r.authorizedForSync).length,1);
+  assert.ok(results.every(r=>r.desktop==='unverified'));
+  assert.equal(f.writes().length,3);
 });
 
 test('纯本地拆解不接触工具，手动标注与画面可见次数分开，未知推起起点只报剩余时段',async()=>{
