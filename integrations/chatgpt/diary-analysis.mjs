@@ -3,6 +3,7 @@
 import {createDiary, diarySession, issueCode, result, validDate, writing, hasPendingMeal, hasPendingTraining} from './diary-client.mjs';
 import {checkMove, trainingIssue, foodName, verifyTotals} from './diary-training.mjs';
 import foods from '../../data/foods.json' with {type:'json'};
+import {reference} from './diary-food.mjs';
 import exercises from '../../data/exercises.json' with {type:'json'};
 
 const VIDEO='动作视频', PHOTO='餐食照片', TEXT='训练内容';
@@ -22,7 +23,6 @@ const bases=['称重','用户称重','实际称重','用户提供','营养标签
   '食堂价格换算','熟重','生重','按出锅重分餐','目测','照片估算','按份估算','配方参考','用油未知','未称重','份量待核对',
   '食物库换算','用户确认无额外用油','按盛出量折算','已是实吃量','成品分量'];
 const portionLabels={weighed:'实称',user:'用户估计',image:'图像估算'};
-const density=new Map(foods.map(([id,,kcal,protein])=>[id,{kcal,protein}]));
 const rounded=n=>Math.round(n*100)/100;
 const number=(n,lo,hi)=>Number.isFinite(n)&&n>=lo&&n<=hi&&rounded(n)===n;
 const integer=(n,lo,hi)=>Number.isSafeInteger(n)&&n>=lo&&n<=hi;
@@ -233,7 +233,6 @@ function portionOrigins(a){
   }
   check(origins.every(Boolean)&&(!('netGrams' in a)||origins.every((v,i)=>
     (v==='实称')===Boolean(a.weighedItems?.includes(i+1)))));
-  check(items.every((it,i)=>it.foodId!==8&&it.name!=='食用油'||origins[i]!=='图像估算'));
   return origins;
 }
 function photo(a){
@@ -256,6 +255,12 @@ function photo(a){
   if('items' in d){
     check(array(d.items,1,35));
     dish.items=d.items.map(food);
+    for(const [i,item] of dish.items.entries()){
+      const ref=reference(item.foodId);
+      if(net&&!pot||origins?.[i]==='图像估算')check(!['生重','干重'].includes(ref.weight));
+      if(ref.oil)check(origins?.[i]!=='图像估算'&&!basis.some(label=>
+        ['用油未知','用户确认无额外用油'].includes(label)));
+    }
     if(pot||'portionGrams' in d){
       // Whole-pot weights are raw ingredients. estimate_meal applies this
       // factor once, so do not scale them to the plated weight as well.
@@ -352,10 +357,10 @@ function portionQuestion(items,origins,hasTotal){
   const free=items.map((item,i)=>({...item,i})).filter(it=>origins[it.i]!=='实称');
   if(!free.length||hasTotal&&free.length===1)return;
   const score=(item,nutrient)=>{
-    const own=density.get(item.foodId)[nutrient];
+    const own=reference(item.foodId).nutrition[nutrient];
     if(!hasTotal)return own*item.grams;
     const others=free.filter(m=>m.i!==item.i);
-    const mean=others.reduce((n,m)=>n+m.grams*density.get(m.foodId)[nutrient],0)/
+    const mean=others.reduce((n,m)=>n+m.grams*reference(m.foodId).nutrition[nutrient],0)/
       others.reduce((n,m)=>n+m.grams,0);
     return Math.abs(own-mean)*item.grams;
   };
@@ -383,8 +388,11 @@ export function preparePhotoPortions(input){
       check(fields(raw,['name','foodId','grams','portionBasis','eatenPercent'])&&
         typeof raw.portionBasis==='string'&&Object.hasOwn(groups,raw.portionBasis));
       const food=identify(raw),basis=raw.portionBasis;
-      hasOil||=food.foodId===8;
-      if(food.foodId===8&&basis==='image')return clarify('照片看不出用油克数。请移除该项并标注用油未知，或填写自己核对的用量。');
+      const ref=reference(food.foodId);
+      if(['生重','干重'].includes(ref.weight)&&('netGrams' in q||basis==='image'))
+        return clarify('请核对生熟重量。原料生重或干重不能直接按成品分配。');
+      hasOil||=ref.oil;
+      if(ref.oil&&basis==='image')return clarify('照片看不出用油克数。请移除该项并标注用油未知，或填写自己核对的用量。');
       check(number(raw.grams,.1,10000));
       if(basis==='image'&&!Number.isInteger(raw.grams))return clarify('目测请填写大致克数。确实称过的分量可单独固定。');
       let amount=centigrams(raw.grams);

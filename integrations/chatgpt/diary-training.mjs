@@ -4,20 +4,11 @@ import {diarySession, hasPendingMeal, hasPendingTraining, issueCode, result, sam
   validDate, writing} from './diary-client.mjs';
 import {strengthChecks} from './diary-strength.mjs';
 import exercises from '../../data/exercises.json' with {type:'json'};
-import foods from '../../data/foods.json' with {type:'json'};
-import dishes from '../../data/chinese_dishes_reference.json' with {type:'json'};
-import research from '../../data/research_dishes_reference.json' with {type:'json'};
+import {foodName, recognized, values as mealValues} from './diary-food.mjs';
 
 const names = new Set(exercises.map(r=>r[1]));
 const aliases = new Map(Object.entries({深蹲:'杠铃深蹲',卧推:'平板卧推',杠铃卧推:'平板卧推',
   硬拉:'传统硬拉',引体:'引体向上',前蹲:'杠铃前蹲',坐姿绳索划船:'坐姿划船',窄握卧推:'窄距卧推'}));
-const knownFood = new Map(foods.map(([id,name])=>[id,name]));
-const densities=new Map(foods.map(([id,,kcal,protein,carbs,fat])=>[id,{kcal,protein,carbs,fat}]));
-for (const [catalogue,base] of [[dishes,2_000_000_000],[research,2_050_000_000]])
-  for (const item of catalogue.dishes){
-    knownFood.set(base+item.id,item.name);
-    densities.set(base+item.id,item);
-  }
 const slots = ['早餐','午餐','晚餐','加餐','其他'];
 const phases = ['正式','热身','活动度'];
 // The log tool has no expected-version field. Serialize local writes sharing
@@ -496,8 +487,7 @@ async function trainingHistory(s,q,today){
 
 const focusAreas=new Set('全身 上肢 下肢 胸部 背部 肩部 腿部 臀腿 核心 手臂 大腿前侧 大腿后侧 臀部 小腿 肱二头肌 肱三头肌'.split(' '));
 const allergyGroups=new Set('麸质谷物 甲壳类 鱼类 蛋类 花生 大豆 乳及乳制品 坚果 芝麻 软体动物'.split(' '));
-export const foodName = id => knownFood.get(id);
-const foodNames=new Set(knownFood.values());
+export {foodName};
 function timeFields(obj){
   if(obj.start!==undefined)require(clock(obj.start));
   if(obj.end!==undefined)require(clock(obj.start)&&clock(obj.end)&&obj.start<obj.end);
@@ -522,9 +512,9 @@ function planQuery(kind,q,date){
   const list=(values,check,max=20)=>require(Array.isArray(values)&&integer(values.length,1,max)&&
     new Set(values).size===values.length&&values.every(check));
   if('slots' in q)list(q.slots,x=>slots.includes(x),5);
-  if('avoid' in q)list(q.avoid,x=>foodNames.has(x));
+  if('avoid' in q)list(q.avoid,recognized);
   if('allergens' in q)list(q.allergens,x=>allergyGroups.has(x),allergyGroups.size);
-  if('exclude' in q)list(q.exclude,x=>knownFood.has(x));
+  if('exclude' in q)list(q.exclude,x=>!!foodName(x));
   if('targets' in q){
     const t=q.targets;
     require(exact(t,['kcal','protein','carbs','fat'])&&within(t.kcal,1200,8000)&&within(t.protein,10,400)
@@ -535,7 +525,7 @@ function planQuery(kind,q,date){
     require(exact(k,['budget','equipment','maxMinutes','pantry']));
     if('budget' in k)require(within(k.budget,0,10000));
     if('maxMinutes' in k)require(integer(k.maxMinutes,5,240));
-    if('pantry' in k)list(k.pantry,x=>foodNames.has(x));
+    if('pantry' in k)list(k.pantry,recognized);
     if('equipment' in k)list(k.equipment,x=>['stove','steamer','rice-cooker'].includes(x),3);
   }
   // "slot" alone only changes alternative dishes on the host. Constrain
@@ -609,12 +599,9 @@ const mapChecked=(row,signed=false)=>{
 const difference=(left,right)=>byNutrient(k=>left[k]==null||right[k]==null?null:rounded(left[k]-right[k]));
 const aggregate=rows=>byNutrient(k=>rows.every(row=>row[k]!=null)?rounded(rows.reduce((n,row)=>n+row[k],0)):null);
 const validPortions=items=>Array.isArray(items)&&integer(items.length,1,30)&&
-  items.every(i=>exact(i,['foodId','name','grams'])&&knownFood.has(i.foodId)&&knownFood.get(i.foodId)===i.name&&
+  items.every(i=>exact(i,['foodId','name','grams'])&&typeof i.name==='string'&&foodName(i.foodId)===i.name&&
     within(i.grams,.01,10000)&&rounded(i.grams)===i.grams);
 const menuTitle=(slot,items)=>slot+' · '+items.map(i=>i.name).join('、');
-// Use hundredths of a gram and of the per-100g value, rounding only the full dish.
-const mealValues=items=>byNutrient(k=>Math.floor((items.reduce((sum,i)=>
-  sum+Math.round(i.grams*100)*Math.round(densities.get(i.foodId)[k]*100),0)+5000)/10000)/100);
 const sameDate=(row,date)=>object(row)&&(!Object.hasOwn(row,'date')||row.date===date);
 function reservation(row,date){
   const index=slots.indexOf(row?.name);
@@ -958,7 +945,7 @@ function prepareAdoption(d,q,plan){
 }
 
 // Reconcile the independent history projection with its meal rows before it can authorize a menu change.
-function dayLedger(d){
+export function dayLedger(d){
   const entries=d.tasks.filter(t=>t.status==='待办'&&t.meal);
   if(!d.nutrition){
     require(!entries.length&&!d.meals.length,'conflict');
