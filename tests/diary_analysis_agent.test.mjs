@@ -68,6 +68,12 @@ function fixture(){
       v.collision=d.meals.some(m=>m.slot===a.dish.slot);
       if(v.state!=='仅分析')v.mealRecipients={eligible:1,approved:0,revision:'r'+v.version};
       if(v.state==='已记入')v.released=false;
+      if(f.devices&&v.mealRecipients){
+        const allowed=d.meals.find(m=>m.id===v.recordIds?.[0])?.reviewSync===true;
+        v.mealRecipients={eligible:f.devices,approved:allowed?f.devices:0,
+          revision:f.revision??v.version.toString(16).padStart(64,'0')};
+        if(v.state==='已记入')v.released=allowed;
+      }
     }else if(a.status==='已训练'){
       v.volumeKg=round(add(a.moves,volume));
       v.collision=d.workouts.some(w=>a.moves.some(m=>w.name===m.name));
@@ -98,7 +104,8 @@ function fixture(){
   }
   function read(name,q){
     if(name==='connect')return {diaryConnected:true,timezone:'Asia/Shanghai',today:f.today,
-      ...(f.taskResolution?{desktopSync:{reviewMealTask:f.taskResolution}}:{})};
+      ...(f.taskResolution||f.devices?{desktopSync:{reviewMealTask:f.taskResolution,revisedPhotoMeal:f.devices?'reviewed/1':undefined,
+        reviewMealRelease:f.devices?'per-meal-device':undefined}}:{})};
     if(name==='estimate_meal')return estimate(q);
     if(name==='nutrition'){
       const d=day(q.date);
@@ -141,6 +148,11 @@ function fixture(){
       ids=[q.id];
       if(q.action==='删除分析')d.reviews.splice(d.reviews.indexOf(row),1);
       else if(q.action==='仅留分析')row.state='仅分析';
+      else if(q.action==='同步已记餐食'){
+        const meal=d.meals.find(m=>m.id===row.recordIds?.[0]);
+        if(!f.devices||!meal||q.recipientVersion!==review(d,row).mealRecipients.revision)return {isError:true};
+        meal.reviewSync=true;ids=[meal.id];
+      }
       else{
         const a=row.analysis;
         if(row.state!=='待确认'||review(d,row).collision)return {isError:true};
@@ -151,7 +163,7 @@ function fixture(){
             task.status='完成';
           }
           ids=[id()];d.completed=false;
-          d.meals.push({...a.dish,id:ids[0],source:'照片估算',totals:pictureTotals(a.dish)});
+          d.meals.push({...structuredClone(a.dish),id:ids[0],source:'照片估算',totals:pictureTotals(a.dish)});
         }else{
           ids=a.moves.map(()=>id());
           a.moves.forEach((m,i)=>d.workouts.push({...m,id:ids[i],volumeKg:volume(m)}));
@@ -177,6 +189,96 @@ function fixture(){
   f.list=async q=>(await f.agent.list(q)).items;
   return f;
 }
+
+async function forRelease(){
+  const f=fixture();
+  f.devices=2;
+  f.access().inputSchemas={bytime_resolve_analysis:{properties:{action:{enum:['确认记入','同步已记餐食']},
+    recipientVersion:{type:'string'},syncMeal:{type:'boolean'},verifiedPortions:{type:'object',required:['id','grams']}}}};
+  const {item}=await f.save(photo);
+  const saved=await f.agent.resolve(item,book);
+  assert.equal(saved.status,'saved');
+  f.saved=saved;
+  return f;
+}
+test('逐餐核对只在独立确认后授权本餐，保留原分析，称重更正后重新确认',async()=>{
+  const f=await forRelease(),a=f.agent;
+  const p=await a.prepareRelease(f.saved.item);
+  assert.equal(p.status,'preview');assert.equal(p.devices,2);assert.equal(p.revised,false);
+  assert.deepEqual(p.items,[rice,egg]);assert.equal(f.writes().length,2);
+  assert.equal((await a.release(p,{confirm:true,devices:1})).status,'clarify');
+  assert.equal((await a.release(structuredClone(p),{confirm:true,devices:2})).status,'clarify');
+  assert.equal(f.writes().length,2);
+  const ack=await a.release(p,{confirm:true,devices:2});
+  assert.equal(ack.status,'saved');assert.equal(ack.desktop,'unverified');
+  assert.equal(ack.devices,2);
+  assert.equal(f.day().meals.length,1);
+  assert.equal(f.writes().at(-1).args.syncMeal,true);
+  assert.equal(f.writes().at(-1).args.verifiedPortions,undefined);
+  assert.equal((await a.release(p,{confirm:true,devices:2})).status,'clarify');
+  const original=f.day().meals[0];
+  delete original.reviewSync;
+  original.items[0].grams=150;original.totals=pictureTotals(original);f.day().version++;
+  const [view]=await f.list();
+  const fresh=await a.prepareRelease(view);
+  assert.equal(fresh.status,'preview');assert.equal(fresh.revised,true);
+  assert.equal(fresh.items[0].grams,150);assert.equal(fresh.totals.kcal,245.5);
+  assert.ok(!JSON.stringify(fresh).includes('revision'));
+  f.after=(name)=>{if(name==='resolve_analysis'){f.after=null;throw Error('lost')}};
+  const result=await a.release(fresh,{confirm:true,devices:2});
+  assert.equal(result.status,'recovered');assert.equal(result.desktop,'unverified');
+  const q=f.writes().at(-1).args;
+  assert.deepEqual(q.verifiedPortions,{id:original.id,grams:[150,50]});
+  assert.equal((await f.list())[0].analysis.dish.items[0].grams,120);
+  assert.equal(f.day().meals.length,1);
+  assert.equal((await a.prepareRelease((await f.list())[0])).status,'same');
+});
+test('授权回执不明且接收电脑等量替换时，不能仅凭授权数宣布自己的操作成功',async()=>{
+  const f=await forRelease(),a=f.agent;
+  const p=await a.prepareRelease(f.saved.item),opts={confirm:true,devices:2};
+  f.before=(key,q)=>{
+    if(key!=='resolve_analysis')return;
+    if(f.revision)return {isError:true};
+    f.revision='c'.repeat(64);
+    f.day().version++;
+    f.day().meals[0].reviewSync=true;
+    throw Error('lost');
+  };
+  const out=await a.release(p,opts);
+  assert.ok(['pending','conflict','rejected'].includes(out.status));
+  assert.ok(!out.authorizedForSync);
+});
+test('授权写入和重读都中断时，重试只核对同一笔授权，不重复发放',async()=>{
+  const f=await forRelease(),a=f.agent;
+  const p=await a.prepareRelease(f.saved.item),opts={confirm:true,devices:2};
+  let delay=false;
+  f.after=(key)=>{if(delay||key==='resolve_analysis'){delay=true;throw Error('lost')}};
+  const out=await a.release(p,opts);
+  assert.equal(out.status,'pending');
+  f.after=null;
+  const retry=await a.release(out,opts);
+  assert.equal(retry.status,'recovered');
+  assert.equal(retry.desktop,'unverified');
+  assert.equal(f.day().version,3);
+  assert.equal((await a.release(p,opts)).status,'clarify');
+  const args=f.writes().filter(w=>w.args.action==='同步已记餐食');
+  assert.equal(args.length,2);assert.deepEqual(args[0].args,args[1].args);
+});
+test('接收授权、设备范围或对应原餐有变化时不允许继续确认，不透传分析备注',async()=>{
+  for(const change of [f=>f.devices++,f=>f.day().version++,f=>f.revision='b'.repeat(64),
+    f=>f.day().meals[0].items[0].grams=200,f=>f.change(),f=>delete f.access().inputSchemas]){
+    const f=await forRelease(),a=f.agent;
+    const p=await a.prepareRelease(f.saved.item);
+    change(f);
+    const out=await a.release(p,{confirm:true,devices:2});
+    assert.ok(['unsupported','conflict','authorization'].includes(out.status));
+    assert.equal(f.writes().length,2);
+  }
+  const f=await forRelease();
+  f.day().meals[0].items.reverse();f.day().version++;
+  assert.equal((await f.agent.prepareRelease((await f.list())[0])).status,'conflict');
+  assert.equal(f.writes().length,2);
+});
 
 test('纯本地拆解不接触工具，手动标注与画面可见次数分开，未知推起起点只报剩余时段',async()=>{
   const source=readFileSync(new URL('../integrations/chatgpt/diary-analysis.mjs',import.meta.url),'utf8');

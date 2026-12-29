@@ -178,6 +178,9 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     if(write&&beforeWrite)requireValid(beforeWrite()===true,'authorization');
     if((name==='next_plan'||name==='schedule')&&Object.hasOwn(input,'adjustDay'))
       requireValid(hasDayAdjustment(),'unsupported');
+    if(name==='resolve_analysis'&&input.action==='同步已记餐食')
+      requireValid(hasMealRelease(!!input.verifiedPortions)&&input.syncMeal===true&&
+        typeof input.recipientVersion==='string'&&/^[0-9a-f]{64}$/.test(input.recipientVersion),'unsupported');
     if(write&&name==='log_day'){
       if(input.occurrence)requireValid(declared(name,'occurrence'),'unsupported');
       if(input.taskId)requireValid(declared(name,'taskId'),'unsupported');
@@ -241,6 +244,17 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   const hasLogVersion=()=>Object.hasOwn(access,'inputSchemas')&&declared('log_day','version')&&
     access.inputSchemas.bytime_log_day.properties.version.type==='integer';
   let mealTaskResolution=false,attemptDetails=false,failedSetRetry=false,dayAdjustment=false;
+  let mealRelease=false,revisedMeal=false;
+  function hasMealRelease(changed=false){
+    if(!mealRelease||!Object.hasOwn(access,'inputSchemas')||
+      !['action','syncMeal','recipientVersion'].every(k=>declared('resolve_analysis',k)))return false;
+    const fields=access.inputSchemas.bytime_resolve_analysis.properties;
+    const revised=fields.verifiedPortions;
+    return fields.syncMeal.type==='boolean'&&fields.recipientVersion.type==='string'&&
+      Array.isArray(fields.action.enum)&&fields.action.enum.includes('同步已记餐食')&&
+      (!changed||revisedMeal&&revised?.type==='object'&&Array.isArray(revised.required)&&
+        ['id','grams'].every(k=>revised.required.includes(k)));
+  }
   function hasDayAdjustment(){
     if(!dayAdjustment||!Object.hasOwn(access,'inputSchemas')||!declared('next_plan','adjustDay')||
        !declared('schedule','adjustDay')||!declared('schedule','version'))return false;
@@ -286,6 +300,8 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     attemptDetails=c.desktopSync?.attemptDetails==='explicit/1';
     failedSetRetry=c.desktopSync?.failedSetRetry==='explicit/1';
     dayAdjustment=c.desktopSync?.dayAdjustment==='explicit/1';
+    mealRelease=c.desktopSync?.reviewMealRelease==='per-meal-device';
+    revisedMeal=c.desktopSync?.revisedPhotoMeal==='reviewed/1';
     connectedDay=c.today;
     return c.today;
   }
@@ -354,7 +370,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     return copy;
   }
   return {allow,call,connect,day,access,generation,assertScope,hasAttemptDetails,hasFailedSetAction,hasDayAdjustment,
-    hasLogVersion,hasOccurrence:()=>declared('log_day','occurrence'),
+    hasLogVersion,hasMealRelease,hasOccurrence:()=>declared('log_day','occurrence'),
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
 }

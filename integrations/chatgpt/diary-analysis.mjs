@@ -801,6 +801,7 @@ function bookable(p,row,day,taskId){
 
 export function createAnalysis(host){
   const drafts=new WeakMap(),items=new WeakMap(),pending=new WeakMap();
+  const releases=new WeakMap(),unverified=new WeakMap();
   const corrections=new WeakMap();
   function bind(map,view,s,state){
     freeze(view);
@@ -997,6 +998,110 @@ export function createAnalysis(host){
       return write(s,{action,params,before,p,estimate:numeric,today,mealTaskId,legacyLog});
     });
   });
+  // Device consent is a separate, one-meal decision. Keep the recipient
+  // revision in this grant's opaque state and never project it into chat.
+  const prepareRelease=view=>safe(async()=>{
+    const state=items.get(view),s=session(state),{row,today}=state;
+    check(!state.busy&&state.writable&&view.kind===PHOTO&&row.state==='已记入'&&!view.restricted);
+    verify(await s.connect()===today);
+    s.allow(RESOLVE,true);
+    check(s.hasMealRelease(),'unsupported');
+    const before=await snapshot(s,row.date,true);
+    verify(before.day.version===row.version&&equal(row,before.rows.find(r=>r.id===row.id)));
+    const {eligible,approved,revision}=row.mealRecipients??{};
+    check(integer(eligible,1,100000)&&integer(approved,0,eligible)&&
+      typeof revision==='string'&&/^[a-f0-9]{64}$/.test(revision),'unsupported');
+    const ref=returned(row)?.analysis?.dish;
+    const m=before.day.meals.find(m=>m.id===row.recordIds[0]);
+    verify(ref&&m&&m.slot===ref.slot&&m.source==='照片估算'&&!m.dishes&&m.cookedGrams===ref.cookedGrams&&
+      m.description===ref.description&&before.day.meals.filter(t=>t.slot===m.slot).length===1);
+    if(approved===eligible&&row.released&&m.reviewSync===true)
+      return freeze(result('same',{date:row.date,devices:eligible,authorizedForSync:true}));
+    check(!approved&&!row.released,'conflict');
+    check(array(m.items,1,35)&&array(ref.items,m.items.length,m.items.length),'unsupported');
+    const itemsNow=m.items.map(food);
+    verify(itemsNow.every((v,i)=>v.foodId===ref.items[i].foodId&&v.name===ref.items[i].name&&v.grams>=.1));
+    if(m.cookedGrams!=null)verify(number(m.cookedGrams,.1,10000)&&number(m.portionGrams,.1,m.cookedGrams));
+    else verify(m.portionGrams==null);
+    const portions=pick(m,['cookedGrams','portionGrams']);
+    const revised=itemsNow.some((v,i)=>v.grams!==ref.items[i].grams)||ref.portionGrams!==m.portionGrams;
+    check(s.hasMealRelease(revised),'unsupported');
+    const entry={items:itemsNow,...portions};
+    const totals=values(m.totals);
+    verify(equal(totals,(await estimate(s,entry)).totals));
+    const params={action:'同步已记餐食',date:row.date,version:row.version,id:row.id,syncMeal:true,recipientVersion:revision};
+    if(revised)params.verifiedPortions={id:m.id,grams:itemsNow.map(m=>m.grams),...pick(m,['portionGrams'])};
+    const prompt=result('preview',{date:row.date,slot:m.slot,items:itemsNow,...portions,totals,revised,devices:eligible,
+      notice:'仅将这一餐的食材、分量和营养值交给已授权接收餐食与分析的电脑。没有原图，后续更正需要另行核对。'});
+    return bind(releases,prompt,s,{today,before,entry,row,params,totals,revised,devices:eligible,mealId:m.id,writable:true});
+  });
+  function verifiedRelease(state,after){
+    const {before,devices,row,mealId}=state;
+    const expected=structuredClone(before.day);
+    expected.meals.find(m=>m.id===mealId).reviewSync=true;
+    const current=after.rows.find(r=>r.id===row.id);
+    verify(after.day.version===before.day.version+1&&equal(comparableDay(expected),comparableDay(after.day))&&
+      current?.released===true&&current.mealRecipients?.eligible===devices&&current.mealRecipients.approved===devices&&
+      typeof current.mealRecipients.revision==='string'&&/^[a-f0-9]{64}$/.test(current.mealRecipients.revision));
+    const project=rows=>rows.map(r=>r.id===row.id?without(r,['version','released','mealRecipients']):comparableReview(r));
+    verify(equal(project(after.rows),project(before.rows)));
+  }
+  const release=(view,options)=>safe(async()=>{
+    const approval=data(options);
+    check(fields(approval,['confirm','devices'])&&approval.confirm===true&&integer(approval.devices,1,100000));
+    const map=unverified.has(view)?unverified:releases;
+    return transaction(map,view,async(s,state)=>{
+      const {before,params,devices,revised,mealId,entry,totals}=state;
+      check(approval.devices===devices);
+      check(s.hasMealRelease(revised),'unsupported');
+      s.allow(RESOLVE,true);
+      const date=before.day.date;
+      const current=await snapshot(s,date,true);
+      const prior=current.day.version!==before.day.version;
+      if(prior){
+        verify(map===unverified);
+        verifiedRelease(state,current);
+      }else{
+        verify(!state.ack&&equal(current,before));
+        verify(equal(totals,(await estimate(s,entry)).totals));
+      }
+      map.delete(view);
+      const wait=ack=>bind(unverified,result('pending',{date,devices}),s,{...state,ack,busy:false});
+      let ack=state.ack,after=current;
+      const issue=async duplicateOnly=>{
+        check(equal(data(options),approval),'authorization');
+        check(s.hasMealRelease(revised),'unsupported');
+        try{ack=await s.call(RESOLVE,params,true)}
+        catch(e){if(problem(e)!=='failed')throw e}
+        if(ack)verify(ack.date===date&&ack.version===before.day.version+1&&typeof ack.duplicate==='boolean'&&
+          (!duplicateOnly||ack.duplicate)&&equal(ack.ids,[mealId])&&
+          (ack.currentVersion===undefined||ack.currentVersion===ack.version));
+      };
+      if(!ack)await issue(prior);
+      try{after=await snapshot(s,date,true)}
+      catch(e){if(problem(e)==='failed')return wait(ack);throw e}
+      if(!ack&&after.day.version===before.day.version){verify(equal(after,before));return wait(null)}
+      verifiedRelease(state,after);
+      // Equal counts do not prove equal recipients. An ambiguous write must
+      // have a duplicate receipt for this exact old version and recipient
+      // revision. The service rechecks the recipient set before deduplication.
+      if(!ack){
+        if(prior)return wait(null);
+        verify(await s.connect()===state.today);
+        await issue(true);
+        if(!ack)return wait(null);
+        try{after=await snapshot(s,date,true)}
+        catch(e){if(problem(e)==='failed')return wait(ack);throw e}
+        verifiedRelease(state,after);
+      }
+      verify(await s.connect()===state.today);
+      check(s.hasMealRelease(revised),'unsupported');
+      s.allow(RESOLVE,true);
+      return freeze(result(!ack||ack.duplicate||map===unverified?'recovered':'saved',{
+        date,version:after.day.version,revised,devices,authorizedForSync:true,
+        notice:'仅核对了日记中的单餐授权，电脑是否收到仍待本机回读。'}));
+    });
+  });
   // Correct the selected existing entry only. Never request a second posting,
   // mark the draft as linked, or repeat an earlier approval to send to a PC.
   function retainCorrection(diary,view){
@@ -1035,6 +1140,6 @@ export function createAnalysis(host){
     corrections.delete(receipt);
     return retainCorrection(diary,await diary[action](receipt));
   });
-  return Object.freeze({list,prepare,resolve,correctPortion,confirm:(draft,options)=>submit(drafts,draft,options),
+  return Object.freeze({list,prepare,resolve,correctPortion,prepareRelease,release,confirm:(draft,options)=>submit(drafts,draft,options),
     retry:(receipt,options)=>follow(receipt,options,'retry'),undoCorrection:(receipt,options)=>follow(receipt,options,'undo')});
 }
