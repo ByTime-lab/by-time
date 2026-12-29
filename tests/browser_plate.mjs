@@ -330,6 +330,8 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url,shot}) => {
   const seed={date:initial.today,key:'dinner',action:'add',confirm:true,items:[{foodId:1,grams:150}]};
   assert.ok(await js(`fetch('/api/meal-plans?mode=personal',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(${JSON.stringify(seed)})}).then(r=>r.ok)`));
+  assert.ok(await js(`fetch('/api/meal-plans?mode=personal',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(${JSON.stringify({...seed,key:'snack',items:[{foodId:15,grams:80}]})})}).then(r=>r.ok)`));
   await click('[data-action=photo-review]');
   await fill('.dish-form [name=name]','晚餐');
   await choose();
@@ -357,12 +359,25 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url,shot}) => {
   await click('[data-plate-row]:last-child [data-plate-expand]');
   assert.ok(await js('document.querySelector("[data-plate-row]:last-child [data-plate-density]").readOnly'));
   assert.match(await js('document.querySelector(".dish-form button[type=submit]").textContent'),/按实吃完成晚餐/);
+  assert.match(await summary(),/预计剩余 .*释放晚餐预留 174 千卡.*加餐预留 100 千卡/);
+  const projected=await summary();
   await see('[data-plate-note]');
   await fits();
+  await view(390,900);
+  await click('[data-plate-budget] summary');
+  assert.match(await summary(),/蛋白质.*预留 17\.6 克/);
+  await js("document.querySelector('[data-plate-budget]').scrollIntoView({block:'center'})");
+  await fits();
+  await shot('nutrition-photo-preview-390');
+  await view(1280,860);
   await click('.dish-form button[type=submit]');
   await wait(async()=>!await visible('dialog[open]'),'纯资料库餐食未能记入');
   const dinner = (await state()).meals.find(row=>row.name==='晚餐');
   assert.ok(!(await state()).plannedMeals.some(r=>r.key==='dinner'));
+  const postedBudget=(await state()).energyDay.budget;
+  assert.equal(postedBudget.reserved.kcal,100);
+  if(postedBudget.available.kcal!==null)assert.ok(projected.includes(
+      (postedBudget.available.kcal<0?'超出 ':'可安排 ')+Math.abs(postedBudget.available.kcal).toLocaleString('zh-CN')+' 千卡'));
   assert.ok(dinner);
   assert.deepEqual(dinner.dishes.map(x=>x.portionGrams),[120,180]);
   assert.ok(dinner.totals.kcal>0 && dinner.totalsKnown);

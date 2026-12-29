@@ -270,12 +270,29 @@
       field("餐次","slot",entry.name,{choices:[...new Set(["早餐","午餐","晚餐","加餐","其他",entry.name])]})+
       field("菜品","name",dish.name,{required:true})+field("来源","source",entry.labelSource,{choices:["标签","估算","实测","照片估算"]})+
       fields.map(([title,k,max])=>reqNum(title,k,entry.labelValues[k]??"",0,max,.01,k==="kcal")).join("")+
-      '</div><p class="fx-note">'+(entry.photoParts?.length?'这里编辑整餐合计。修改菜名或营养后将清除原来的分项估算。':'填写实际吃下这一份的数值。未知项留空。')+'</p>'+saveButton("保存餐食")+'</form>');
+      '</div><p class="fx-note">'+(entry.photoParts?.length?'这里编辑整餐合计。修改菜名或营养后将清除原来的分项估算。':'填写实际吃下这一份的数值。未知项留空。')+'</p>'+
+      '<details class="meal-day-preview" data-label-preview></details>'+saveButton("保存餐食")+'</form>');
     if(entry.labelSource==="照片估算")qs(m.body,"[name=source]").disabled=true;
-    submit(m,ctx,qs(m.body,"form"),async v=>{
+    const form=qs(m.body,'form');
+    function draft(v){
       const labelValues=Object.fromEntries(fields.filter(([,k])=>v[k]!=="").map(([,k])=>[k,Number(v[k])]));
-      const saved=await send("meals/"+entry.id,"PUT",{revision:entry.revision,date:v.date,name:v.slot,labelValues,labelSource:entry.labelSource==="照片估算"?entry.labelSource:v.source,
-        dishes:[{name:v.name,items:[],...(dish.portionGrams==null?{}:{portionGrams:dish.portionGrams})}]});
+      return {revision:entry.revision,date:v.date,name:v.slot,labelValues,labelSource:entry.labelSource==="照片估算"?entry.labelSource:v.source,
+        dishes:[{name:v.name,items:[],...(dish.portionGrams==null?{}:{portionGrams:dish.portionGrams})}]};
+    }
+    const refresh=window.ByTimeMealEditor.nutritionPreview(form,ctx,()=>({...draft(formVals(form)),editId:entry.id}));
+    form.addEventListener('input',refresh);
+    refresh();
+    submit(m,ctx,form,async v=>{
+      const body=draft(v);
+      const replay=await send.recover();
+      if(replay)return {saved:replay,date:v.date,message:"已核对上次保存结果。"};
+      const checked=await api(ctx,"meals/preview","POST",{...body,editId:entry.id});
+      if(!m.dialog.isConnected)return;
+      if(JSON.stringify(body)!==JSON.stringify(draft(formVals(form))))throw Error("内容已变更，请重新确认。");
+      if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
+      refresh.verify(checked);
+      const saved=await send("meals/"+entry.id,"PUT",{...body,dayRevision:checked.dayPreview.revision,
+        budgetRevision:checked.dayPreview.budgetRevision});
       return {saved,date:v.date,message:v.slot+"已更新"};
     });
   }
@@ -411,10 +428,11 @@
       });
     }
     const refreshPreview=window.ByTimeMealEditor.nutritionPreview(form,ctx,()=>({
-      date:form.elements.date.value,...(existing?{editId:existing.id,revision:existing.revision}:{}),
+      date:form.elements.date.value,name:form.elements.name.value,...(existing?{editId:existing.id,revision:existing.revision}:{}),
       dishes:dishes.map(dish=>inputFor(dish,true))
     }),previewReady);
     form.elements.date.addEventListener("change",refreshPreview);
+    form.elements.name.addEventListener("change",refreshPreview);
     function totalRatio(dish){
       return Math.round(dish.ingredients.reduce((sum,i)=>sum+Number(i.ratio||0),0)*100)/100;
     }
@@ -938,8 +956,10 @@
         throw Error("分量已变更，请重新确认。");
       }
       if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
+      refreshPreview.verify(checked);
       const saved=await send(existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",{
-        ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision
+        ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision,
+        budgetRevision:checked.dayPreview.budgetRevision
       });
       const result={saved,date:v.date,message:v.name+(existing?"已更新":"已记入")};
       if(attachment&&!saved.replayed){

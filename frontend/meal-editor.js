@@ -183,62 +183,89 @@
     timer=setTimeout(close,undo?300000:8500);
   }
 
+  function previewLine(node,prefix,day,key){
+    const {after,released,reopened,planNames=[]}=day, energy=key==='kcal',unit=energy?' 千卡':' 克';
+    const left=after.remaining[key],free=after.available?.[key],automatic=day.targetMode==='自动';
+    const estimate=automatic||after.estimated;
+    const gap=!after.mealCount?'未记餐':!after.completeByNutrient[key]?'待补':left==null?(automatic?'暂无估算':'无目标'):
+      (left<0?(estimate?'预计超出 ':'超出 '):(estimate?'预计剩余 ':'余 '))+fmt(Math.abs(left))+unit;
+    const parts=[prefix,gap];
+    if(energy&&released)parts.push('释放'+released.name+'预留 '+fmt(released.totals.kcal)+unit);
+    if(energy&&reopened)parts.push(reopened+'恢复待吃');
+    if(planNames.length&&(energy||after.reserved[key]!==0)){
+      const label=planNames.length===1?planNames[0]:'计划';
+      parts.push(label+'预留 '+fmt(after.reserved[key])+unit);
+      if(free!=null&&free!==left)parts.push((free<0?'计入计划后超出 ':'可安排 ')+fmt(Math.abs(free))+unit);
+    }
+    parts.forEach((part,index)=>{
+      if(index)node.append(' · ');
+      node.append(el('span',part,'meal-budget-amount'));
+    });
+  }
+
   function dayBalance(result,container){
     container.replaceChildren();
     const day=result.dayPreview;
     if(!day)return;
-    const {before,after}=day;
     const amount=v=>v==null?'—':fmt(v,2);
-    function remaining(key){
-      const v=after.remaining[key];
-      if(!after.completeByNutrient[key])return '待补';
-      if(v==null)return '无目标';
-      return (v<0?'超出 ':'余 ')+amount(Math.abs(v));
-    }
+    const change=(before,after)=>before===after?amount(after):amount(before)+' → '+amount(after);
+    const entries=day.previous?[day.previous,day]:[day];
     const row=el('summary');
-    row.textContent=(after.unknownMeals?'已知小计 ':'全天 ')+amount(before.known.kcal)+' → '+
-      amount(after.known.kcal)+' 千卡 · '+remaining('kcal')+(after.remaining.kcal!=null&&after.completeByNutrient.kcal?' 千卡':'');
-    container.append(row);
-    for(const [key,title] of [['protein','蛋白质'],['carbs','碳水'],['fat','脂肪']]){
-      const v=remaining(key);
-      container.append(el('div',title+' '+amount(before.known[key])+' → '+amount(after.known[key])+
-        ' 克 · '+v+(/[0-9]/.test(v)?' 克':'')));
+    for(const entry of entries){
+      const {before,after}=entry;
+      if(row.childNodes.length)row.append(el('br'));
+      if(day.previous)row.append(entry.date+' · ');
+      previewLine(row,(after.mealCount&&!after.completeByNutrient.kcal?'已知小计 ':'全天 ')+
+        change(before.known.kcal,after.known.kcal)+' 千卡',entry,'kcal');
     }
-    if(day.targetMode==='自动')container.append(el('div','余量按估算目标计算'));
+    container.append(row);
+    for(const entry of entries){
+      const {before,after}=entry;
+      if(day.previous)container.append(el('b',entry.date));
+      for(const [key,title] of [['protein','蛋白质'],['carbs','碳水'],['fat','脂肪']]){
+        const macro=el('div');
+        previewLine(macro,title+' '+change(before.known[key],after.known[key])+' 克',entry,key);
+        container.append(macro);
+      }
+    }
   }
 
   function nutritionPreview(form, ctx, current, reflect){
     const summary=form.querySelector('[data-summary]'), macros=form.querySelector('[data-meal-macros]');
-    const balance=el('details',null,'meal-day-preview');
-    macros.after(balance);
-    let timer,controller,version=0;
+    const balance=form.querySelector('[data-label-preview]')||el('details',null,'meal-day-preview');
+    macros?.after(balance);
+    let timer,controller,version=0,shown;
     function cancel(){
       clearTimeout(timer); version++;
       controller?.abort();
     }
     form.closest('dialog').addEventListener('close',cancel,{once:true});
     function show(result){
+      dayBalance(result,balance);
+      shown=result.dayPreview;
+      if(!summary)return;
       macros.replaceChildren();
       summary.textContent=result.totals?
-        (result.complete?'全餐约 ':'已匹配食材约 ')+fmt(result.totals.kcal)+' 千卡':'热量待估算';
+        (result.complete?'全餐约 ':'已匹配食材约 ')+fmt(result.totals.kcal,2)+' 千卡':'热量待估算';
       if(result.totals){
         for(const [key,label] of [['protein','蛋白质'],['carbs','碳水'],['fat','脂肪']]){
           const node=el('span',label+' ');
-          node.append(el('b',fmt(result.totals[key],1)+' 克'));
+          node.append(el('b',fmt(result.totals[key],2)+' 克'));
           macros.append(node);
         }
       }
-      dayBalance(result,balance);
       reflect(result);
     }
-    return ()=>{
+    const refresh=()=>{
       cancel();
       const revision=version, data=current();
       balance.replaceChildren();
-      macros.replaceChildren();
-      summary.textContent='热量待估算';
-      if(!data.dishes.some(d=>d.items?.length||d.ingredients?.length||d.referenceDishId||d.yieldGrams!=null))return;
-      summary.textContent='正在计算…';
+      macros?.replaceChildren();
+      if(summary){
+        summary.textContent='热量待估算';
+        if(!data.dishes.some(d=>d.items?.length||d.ingredients?.length||d.referenceDishId||d.yieldGrams!=null))return;
+        summary.textContent='正在计算…';
+      }else if(data.labelValues?.kcal==null||!data.dishes[0].name.trim())return;
       timer=setTimeout(async()=>{
         if(revision!==version||!form.isConnected)return;
         controller=new AbortController();
@@ -246,10 +273,24 @@
           const result=await ctx.api('meals/preview',{method:'POST',body:JSON.stringify(data),signal:controller.signal});
           if(revision===version&&form.isConnected)show(result);
         }catch(error){
-          if(revision===version&&form.isConnected)summary.textContent=error.message;
+          if(revision===version&&form.isConnected){
+            if(summary)summary.textContent=error.message;
+            else balance.append(el('summary',error.message));
+          }
         }
       },100);
     };
+    refresh.verify=result=>{
+      const next=result.dayPreview;
+      const skipped=!shown||shown.date!==next.date;
+      if(skipped&&!next.previous)return;
+      if(skipped||shown.revision!==next.revision||shown.budgetRevision!==next.budgetRevision){
+        cancel();
+        show(result);
+        throw Error(skipped?'请核对两天的变化后再保存。':'记录或目标已变化，请核对最新余量后再保存。');
+      }
+    };
+    return refresh;
   }
 
   function canteenEntry(root,ctx,add,send=null){
@@ -353,5 +394,5 @@
     };
   }
 
-  window.ByTimeMealEditor=Object.freeze({textEntry,nutritionPreview,canteenEntry,mealRequest,receipt,dismissReceipt});
+  window.ByTimeMealEditor=Object.freeze({textEntry,nutritionPreview,previewLine,canteenEntry,mealRequest,receipt,dismissReceipt});
 })();

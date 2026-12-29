@@ -103,7 +103,9 @@
 .meal-day-preview{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;line-height:1.7}
 .meal-day-preview:empty{display:none}
 .meal-day-preview summary{cursor:pointer;color:var(--text)}
-.meal-day-preview[open]{overflow:auto;max-height:8em}
+.meal-budget-amount{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.meal-commit .meal-day-preview[open]{overflow:auto;max-height:min(30dvh,14em)}
+.meal-day-preview>div+div,.plate-assist [data-plate-budget] p+p{margin-top:4px}
 .meal-receipt{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;z-index:90;border-radius:14px;background:var(--inset);color:var(--text);box-shadow:0 10px 42px #0004;border:1px solid var(--line);max-width:min(640px,calc(100vw - 20px));width:max-content;padding:6px 8px 6px 15px;font-size:13px}
 .meal-receipt span{line-height:1.5;overflow-wrap:anywhere}
 .meal-receipt button{border:none;min-height:40px;border-radius:9px;background:transparent;white-space:nowrap;color:var(--lime);font-weight:600;cursor:pointer;padding:0 9px}
@@ -111,7 +113,7 @@
 .meal-receipt [data-receipt=undo]{background:var(--lime);color:var(--lime-ink)}
 .meal-receipt [data-receipt=close]{font-size:20px;color:var(--muted)}
 @media(max-width:780px){
-  .meal-day-preview{order:4;width:100%;font-size:11px}
+  .meal-commit .meal-day-preview{order:4;width:100%;font-size:11px}
   .meal-receipt{bottom:calc(82px + env(safe-area-inset-bottom));padding:5px 6px 5px 12px;gap:4px;font-size:12px}
   .meal-receipt button{padding:0 7px;min-height:42px}
 }

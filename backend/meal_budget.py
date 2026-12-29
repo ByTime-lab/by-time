@@ -8,9 +8,15 @@ from . import diary_targets, meal_plans, nutrition_totals
 from .formulas import meal_totals
 
 
+def _reservation(key, data):
+    from .store import FOOD_MAP
+    totals = meal_totals(data["items"], FOOD_MAP)
+    return dict(key=key, name=meal_plans.SLOTS[key], start=data.get("start"), end=data.get("end"),
+                totals={k: totals[k] for k in nutrition_totals.KEYS})
+
+
 def _plans(db, uid, first, last):
     """Read once per chart window. Only explicitly accepted, unfulfilled slots reserve."""
-    from .store import FOOD_MAP
     plans = defaultdict(list)
     rows = db.execute("""
         SELECT date,slot,data FROM planned_meals LEFT JOIN meal_plan_links USING(user_id,date,slot)
@@ -18,11 +24,7 @@ def _plans(db, uid, first, last):
         AND json_extract(data,'$.status')='planned' ORDER BY date,slot
     """, (uid, first, last))
     for day, key, raw in rows:
-        entry = json.loads(raw)
-        totals = meal_totals(entry["items"], FOOD_MAP)
-        plans[day].append(dict(key=key, name=meal_plans.SLOTS[key],
-                               start=entry.get("start"), end=entry.get("end"),
-                               totals={k: totals[k] for k in nutrition_totals.KEYS}))
+        plans[day].append(_reservation(key, json.loads(raw)))
     rank = {k: i for i, k in enumerate(meal_plans.SLOTS)}
     for rows in plans.values():
         rows.sort(key=lambda p: rank[p["key"]])
@@ -85,6 +87,41 @@ def for_day(db, uid, selected, meals, *, replace=None, intake=None, planning=Non
     completed = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid, selected)).fetchone()
     plans = _plans(db, uid, selected, selected)
     return _project(selected, intake, targets, mode, bool(completed), plans[selected], replace)
+
+
+def preview_revision(db, uid, selected, planning=None, *, previous=None):
+    """Guard effective targets and, when moving, records on the original date."""
+    from .next_meal import planning_targets
+    from .diary_sync import digest
+    targets, mode, _ = planning or planning_targets(db, uid, selected)
+    evidence = ["meal-budget", uid, selected, targets, mode]
+    if previous and previous != selected:
+        from .meal_changes import day_revision
+        evidence += [previous, day_revision(db, uid, previous), planning_targets(db, uid, previous)[:2]]
+    return digest(evidence)
+
+
+def preview(db, uid, selected, before, after, *, completing=None, reopening=None, previous=None):
+    """Hypothetical write: a confirmed meal clears 'finished' and may change one plan."""
+    from .next_meal import planning_targets
+    planning = planning_targets(db, uid, selected)
+    targets, mode, _ = planning
+    plans = _plans(db, uid, selected, selected)[selected]
+
+    def view(meals, reservations, release=None):
+        values = nutrition_totals.summarize(meals)
+        budget = _project(selected, values, targets, mode, False, reservations, release)
+        return {**values, **{k: budget[k] for k in ("remaining", "available", "reserved")}}, budget
+
+    initial, _ = view(before, plans)
+    if reopening:
+        key, data = reopening
+        plans = [*plans, _reservation(key, data)]
+    changed, budget = view(after, plans, completing)
+    return dict(date=selected, targets=targets, targetMode=mode, before=initial, after=changed,
+                budgetRevision=preview_revision(db, uid, selected, planning, previous=previous),
+                planNames=[p["name"] for p in budget["plans"]], released=budget["released"],
+                reopened=meal_plans.SLOTS[reopening[0]] if reopening else None)
 
 
 def version(db, uid, selected, key, *, replace=False, targets=None, preferences=None):

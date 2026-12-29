@@ -215,6 +215,7 @@
         box.querySelectorAll('b').forEach(item => {item.textContent = '—'});
         const day = box.querySelector('p');
         if (day) day.textContent = '全天小计待核算';
+        box.querySelector('[data-plate-budget]')?.remove();
       }
     }
     function reset(keepNet=false,message='',error=false) {
@@ -539,11 +540,20 @@
       const after = data.dayPreview?.after;
       if (Number.isFinite(after?.known?.kcal)) {
         const note = document.createElement('p');
-        note.textContent = '记入后'+(after.unknownMeals?'已知小计 ':'全天 ')+amount(after.known.kcal)+' 千卡';
-        const left = after.remaining?.kcal;
-        if (after.completeByNutrient?.kcal && Number.isFinite(left))
-          note.textContent += (left < 0 ? ' · 超出 ' : ' · 余 ')+amount(Math.abs(left))+' 千卡';
+        const headline = '记入后'+(after.completeByNutrient.kcal?'全天 ':'已知小计 ')+amount(after.known.kcal)+' 千卡';
+        window.ByTimeMealEditor.previewLine(note,headline,data.dayPreview,'kcal');
         box.append(note);
+        const detail = document.createElement('details'), heading = document.createElement('summary');
+        detail.dataset.plateBudget = '';
+        heading.textContent = '查看记入后三大营养素';
+        detail.append(heading);
+        for (const key of ['protein','carbs','fat']) {
+          const line = document.createElement('p');
+          const value = after.known[key] == null ? '待补' : amount(after.known[key])+' 克';
+          window.ByTimeMealEditor.previewLine(line,nutrients[key]+' '+value,data.dayPreview,key);
+          detail.append(line);
+        }
+        box.append(detail);
       }
       box.hidden = false;
       q('mode').textContent = data.mode === 'combined' ? '含估算项，按整餐合计记入' : '按菜品记入';

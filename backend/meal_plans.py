@@ -214,6 +214,28 @@ def _matching(meals, key, plan):
     return matches,blocked
 
 
+def _keeps_link(key, plan, receipt, meal):
+    if (receipt or "").startswith("photo:"):
+        # Correcting an explicitly linked photo serving does not depend on its ingredients.
+        return True
+    matches, blocked = _matching([meal], key, plan)
+    return bool(matches) and not blocked
+
+
+def preview_reopen(db, uid, day, edited):
+    """Mirror the name/date triggers and the ingredient check, without a trial write."""
+    previous = db.execute("""SELECT m.name,l.slot,p.data,l.receipt
+        FROM meal_plan_links l JOIN planned_meals p USING(user_id,date,slot)
+        JOIN meals m ON m.id=l.meal_id AND m.user_id=l.user_id AND m.date=l.date
+        WHERE l.user_id=? AND l.date=? AND l.meal_id=? AND json_extract(p.data,'$.status')='done'""",
+        (uid, day, edited["id"])).fetchone()
+    if previous:
+        original, key, raw, receipt = previous
+        plan = json.loads(raw)
+        if edited["date"] != day or edited["name"] != original or not _keeps_link(key, plan, receipt, edited):
+            return key, plan
+
+
 def recheck_link(db,uid,meal_id):
     """Keep portion corrections linked, detach substitutions and private results."""
     from .store import Store
@@ -222,13 +244,8 @@ def recheck_link(db,uid,meal_id):
     if not row:
         return
     day,key,raw,receipt=row
-    if (receipt or "").startswith("photo:"):
-        # A correction of the serving is still the same actual meal. The
-        # date/slot triggers above already release moves and deletions.
-        return
-    matches,blocked=_matching((m for m in Store.records(db,uid,"meals",day,day) if m["id"]==meal_id),
-                              key,json.loads(raw))
-    if matches and not blocked:
+    meal = next((m for m in Store.records(db,uid,"meals",day,day) if m["id"]==meal_id), None)
+    if meal and _keeps_link(key, json.loads(raw), receipt, meal):
         return
     db.execute("""UPDATE planned_meals SET data=json_set(data,'$.status','planned')
                   WHERE user_id=? AND date=? AND slot=?""", (uid,day,key))

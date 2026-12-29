@@ -369,6 +369,7 @@ def change(store, db, uid, method, rec, data, *, photo=False):
         if photo:
             from . import meal_photo_review
             body, parts, plan = meal_photo_review.verified(store, db, uid, body)
+        first = None
         if rec is not None:
             current = _meal(db, uid, rec)
             if not current or body.pop("revision", None) != current["revision"]:
@@ -378,6 +379,12 @@ def change(store, db, uid, method, rec, data, *, photo=False):
             if len(days) > 1:
                 check_move(db, uid, rec, first, next(iter(days - {first})))
             undo = _before(store, db, uid, rec, first, days, request_hash, method == "DELETE")
+        if "budgetRevision" in body:
+            from . import meal_budget
+            target = day(body.get("date"))
+            if (method not in ("POST", "PUT") or "dayRevision" not in body or
+                    body.pop("budgetRevision") != meal_budget.preview_revision(db, uid, target, previous=first)):
+                raise StaleMeal("饮食记录或目标已变化，请重新核对余量。")
         if "dayRevision" in body and method != "DELETE":
             target = day(body.get("date"))
             if body.pop("dayRevision") != day_revision(db, uid, target):

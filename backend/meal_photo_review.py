@@ -23,13 +23,14 @@ def _review(store, db, uid, data):
     if "labelValues" in body:
         diary_records.checked_meal(dict(slot="其他", dishes=body["dishes"],
                                        nutrients=body["labelValues"], source=body["labelSource"]), chosen)
-    calculated = dict(complete=True, totals=estimate["totals"])
-    balance = meal_preview.with_balance(store, db, uid, body, calculated)["dayPreview"]
     existing = [dict(id=mid, name=name) for mid,name in db.execute(
         "SELECT id,name FROM meals WHERE user_id=? AND date=? ORDER BY id", (uid, chosen))
         if meal_plans.canonical_slot(name,None) in (None, body["name"])]
     collision = bool(existing)
     plan = None if collision else meal_plans.photo_candidate(db,uid,chosen,body["name"])
+    calculated = dict(complete=True, totals=estimate["totals"])
+    balance = meal_preview.with_balance(store, db, uid, body, calculated,
+                                        completing=plan["key"] if plan else None)["dayPreview"]
     eligible = not collision and body["name"] in diary_records.MEALS
     reason = diary_photo_dispatch.unavailable_reason(db, uid, chosen) if eligible else None
     if plan and not reason:

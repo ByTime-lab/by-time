@@ -1,0 +1,229 @@
+"""Use disposable personal diaries and constructed foods, never a model or a photo."""
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+from backend import diary_guard, diary_records, journal, meal_changes, meal_photo_review, meal_plans, meal_preview
+from backend.store import Store
+
+
+TODAY = date.today().isoformat()
+YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
+
+
+class MealBalancePreview(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.store = Store(root / "preview.sqlite3")
+        self.db = self.enterContext(closing(self.store.connect()))
+        with self.db:
+            diary_records.apply_targets(self.store, self.db, 2, YESTERDAY,
+                                        dict(kcal=2200, protein=140, carbs=270, fat=70))
+        self.plan("dinner", 15, 560)
+
+    def plan(self, key, food, grams):
+        with self.db:
+            meal_plans.set_plan(self.db, 2, TODAY, key,
+                                dict(status="planned", items=[dict(foodId=food, grams=grams)]))
+
+    def rice(self, grams, slot="午餐"):
+        return dict(date=TODAY, name=slot, dishes=[
+            dict(name="米饭", portionGrams=grams, amountSource="weighed", items=[dict(foodId=1, grams=grams)])])
+
+    def photo(self, slot="晚餐"):
+        return dict(date=TODAY, name=slot, photoEstimate=dict(netGrams=330, dishes=[
+            dict(name="米饭", grams=150, per100=dict(kcal=132, protein=8, carbs=16, fat=4)),
+            dict(name="临时合成菜", grams=180, per100=dict(kcal=130, protein=10, carbs=13, fat=5))]))
+
+    def submit(self, body, row=None, photo=False):
+        with self.db:
+            return meal_changes.change(self.store, self.db, 2, "PUT" if row else "POST", row, body, photo=photo)
+
+    def preview(self, data, existing=None):
+        if existing:
+            data = dict(data, editId=existing["id"], revision=existing["revision"])
+        changes = self.db.total_changes
+        view = meal_preview.for_day(self.store, self.db, 2, data)["dayPreview"]
+        self.assertEqual(changes, self.db.total_changes)
+        self.compare(view["before"], self.budget(view["date"]))
+        return view
+
+    def payload(self, body, view, existing=None):
+        fields = {"revision":existing["revision"]} if existing else {}
+        return dict(body, **fields, requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db, 2),
+                    dayRevision=view["revision"], budgetRevision=view["budgetRevision"])
+
+    def save(self, body, existing=None):
+        view = self.preview(body, existing)
+        saved = self.submit(self.payload(body, view, existing), existing and existing["id"])
+        self.compare(view["after"], self.budget(view["date"]))
+        return saved
+
+    def budget(self, day=TODAY):
+        meals = self.store.records(self.db, 2, "meals")
+        return journal.energy_days(self.db, 2, meals, day, 1)[0]["budget"]
+
+    def compare(self, preview, actual):
+        self.assertEqual(preview["known"], actual["actual"])
+        for field in ("remaining", "available", "reserved", "completeByNutrient", "estimated", "mealCount"):
+            self.assertEqual(preview[field], actual[field], field)
+
+    def test_manual_add_edit_and_substitution_of_a_linked_meal(self):
+        self.plan("lunch", 1, 200)
+        saved = self.save(self.rice(200))
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+        plan = next(p for p in meal_plans.display(self.db,2) if p["key"] == "lunch")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            meal_plans.change(self.store, self.db, 2, dict(action="link", key="lunch", token=plan["token"],
+                              date=TODAY, confirm=True, mealId=saved["id"]))
+        saved = self.save(self.rice(150), saved)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 700)
+        self.assertEqual(self.budget()["available"]["kcal"], 1326)
+        # Replacing the only dish detaches the old plan. A preview cannot spend its returned reserve.
+        food = dict(date=TODAY, name="午餐", dishes=[dict(name="新菜", items=[dict(foodId=2, grams=80)])])
+        self.save(food, saved)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+
+    def test_missing_meal_never_converts_a_lower_bound_to_exact_allowance(self):
+        partial = self.rice(150)
+        partial["dishes"].append(dict(name="还没补全的菜",items=[]))
+        self.save(partial)
+        view = self.preview(self.rice(100))
+        self.assertEqual(view["after"]["known"]["kcal"], 290)
+        self.assertIsNone(view["after"]["remaining"]["kcal"])
+        self.assertIsNone(view["after"]["available"]["protein"])
+        self.assertEqual(view["after"]["reserved"]["kcal"], 700)
+
+    def test_budget_precondition_is_local_to_its_day_and_supports_replay(self):
+        body = self.rice(125)
+        first = self.preview(body)
+        stale = self.payload(body, first)
+        with self.db:
+            diary_records.apply_targets(self.store, self.db, 2, TODAY, dict(kcal=2300))
+        self.assertEqual(self.preview(body)["revision"], first["revision"])
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(stale)
+        view = self.preview(body)
+        packet = self.payload(body, view)
+        with self.db:
+            self.store.write(self.db, 2, "profile", "PUT", None, dict(trainingDays=2))
+            self.store.write(self.db, 2, "meals", "POST", None, dict(self.rice(160), date=YESTERDAY))
+        saved = self.submit(packet)
+        self.compare(view["after"], self.budget())
+        self.plan("dinner", 1, 300)
+        replay = self.submit(packet)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["id"], saved["id"])
+        self.assertEqual(self.budget()["mealCount"], 1)
+
+    def test_photo_completion_releases_only_its_plan_and_confirm_rechecks(self):
+        self.plan("snack", 1, 200)
+        self.save(self.rice(80, "早餐"))
+        data = self.photo()
+        with self.db:
+            self.db.execute("INSERT INTO meal_days VALUES(2,?)", (TODAY,))
+        old = self.db.total_changes
+        quoted = meal_photo_review.preview(self.store, self.db, 2, data)
+        self.assertEqual(self.db.total_changes, old)
+        self.assertEqual(quoted["dayPreview"]["before"]["reserved"]["kcal"], 932)
+        self.assertEqual(quoted["dayPreview"]["after"]["reserved"]["kcal"], 232)
+        self.assertEqual(quoted["dayPreview"]["released"]["name"], "晚餐")
+        packet = dict(data, requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db,2),
+                      previewId=quoted["previewId"], planToken=quoted["plan"]["token"], syncPhotoMeal=False)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(dict(packet, planToken="invalid"), photo=True)
+        self.submit(packet, photo=True)
+        self.compare(quoted["dayPreview"]["after"], self.budget())
+        self.assertTrue(self.submit(packet, photo=True)["replayed"])
+        self.assertEqual(self.budget()["mealCount"], 2)
+        self.assertFalse(self.budget()["completed"])
+
+    def test_extra_same_slot_photo_cannot_release_unrelated_plan(self):
+        self.save(self.rice(200, "晚餐"))
+        data = self.photo()
+        quote = meal_photo_review.preview(self.store, self.db, 2, data)
+        self.assertTrue(quote["collision"])
+        self.assertNotIn("plan", quote)
+        self.assertEqual(quote["dayPreview"]["after"]["reserved"]["kcal"], 700)
+        packet = dict(data, requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db,2),
+                      previewId=quote["previewId"], syncPhotoMeal=False)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet, photo=True)
+        self.submit(dict(packet, extraMeal=True), photo=True)
+        self.compare(quote["dayPreview"]["after"], self.budget())
+
+    def test_move_previews_both_days_and_binds_previous_day_until_confirmation(self):
+        self.plan("lunch", 1, 160)
+        original = self.save(self.rice(120))
+        plan = next(p for p in meal_plans.display(self.db, 2) if p["key"] == "lunch")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            meal_plans.change(self.store, self.db, 2, dict(action="link", key="lunch", token=plan["token"],
+                              date=TODAY, confirm=True, mealId=original["id"]))
+            meal_plans.set_plan(self.db, 2, YESTERDAY, "lunch",
+                                dict(status="planned",items=[dict(foodId=1, grams=100)]))
+        moved = dict(self.rice(150), date=YESTERDAY)
+        estimate = self.preview(moved, original)
+        self.assertEqual(estimate["previous"]["date"], TODAY)
+        self.compare(estimate["previous"]["before"], self.budget())
+        self.assertEqual(estimate["previous"]["reopened"], "午餐")
+        self.assertIsNone(estimate["previous"]["after"]["known"]["kcal"])
+        self.assertEqual(estimate["previous"]["after"]["reserved"]["kcal"], 885.6)
+        self.assertEqual(estimate["after"]["reserved"]["kcal"], 116)
+        self.assertEqual(estimate["after"]["available"]["kcal"], 1910)
+        packet = self.payload(moved, estimate, original)
+        self.plan("snack", 1, 200)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet, original["id"])
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.assertEqual(self.budget(YESTERDAY)["mealCount"], 0)
+        refreshed = self.preview(moved, original)
+        self.assertEqual(refreshed["revision"], estimate["revision"])
+        self.assertNotEqual(refreshed["budgetRevision"], estimate["budgetRevision"])
+        changed = self.submit(self.payload(moved, refreshed, original), original["id"])
+        self.compare(refreshed["previous"]["after"], self.budget())
+        self.compare(refreshed["after"], self.budget(YESTERDAY))
+        with self.db:
+            meal_changes.change(self.store, self.db, 2, "UNDO", None, dict(
+                requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db, 2),
+                confirm=True, undo=changed["undo"]))
+        self.compare(refreshed["previous"]["before"], self.budget())
+        self.compare(refreshed["before"], self.budget(YESTERDAY))
+
+    def test_preview_wont_offer_a_move_or_source_change_that_cannot_be_saved(self):
+        fields = dict(date=TODAY, name="午餐", dishes=[dict(name="合成估算", items=[])],
+                      labelValues=dict(kcal=260, protein=12), labelSource="照片估算")
+        original = self.save(fields)
+        with self.db:
+            self.db.execute("INSERT INTO diary_identity VALUES(2,'meal',?,?)", (str(original["id"]), uuid4().hex))
+        changes = self.db.total_changes
+        with self.assertRaisesRegex(meal_changes.StaleMeal, "跨日"):
+            self.preview(dict(fields, date=YESTERDAY), original)
+        with self.assertRaisesRegex(ValueError, "保留照片估算来源"):
+            self.preview(dict(fields, labelSource="实测"), original)
+        with self.assertRaisesRegex(ValueError, "保留照片估算来源"):
+            self.preview(self.rice(120), original)
+        corrected = self.preview(dict(fields, labelValues=dict(kcal=255)), original)
+        self.assertEqual(corrected["after"]["known"]["kcal"], 255)
+        self.assertTrue(corrected["after"]["estimated"])
+        self.assertEqual(self.db.total_changes, changes)
+
+    def test_nutrition_label_zero_has_budget_and_missing_macros_do_not(self):
+        fields = dict(date=TODAY, name="午餐", dishes=[dict(name="样例饮料",items=[])],
+                      labelValues=dict(kcal=0, fat=0), labelSource="实测")
+        first = self.save(fields)
+        self.assertEqual(self.budget()["available"]["kcal"], 1500)
+        self.assertIsNone(self.budget()["available"]["protein"])
+        changed = dict(fields, labelValues=dict(kcal=83.5, protein=5.4))
+        self.save(changed, first)
+        self.assertEqual(self.budget()["available"]["kcal"], 1416.5)
+        self.assertEqual(self.budget()["available"]["protein"], 11.4)
+        self.assertIsNone(self.budget()["available"]["fat"])
+        for invalid in (dict(labelValues=dict(kcal=True)), dict(labelSource="未知"),
+                        dict(dishes=self.rice(50)["dishes"]),dict(labelValues=dict(kcal=30, fat=-1))):
+            with self.assertRaises(ValueError):
+                self.preview(dict(fields, **invalid))
