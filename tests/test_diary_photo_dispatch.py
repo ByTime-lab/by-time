@@ -631,7 +631,7 @@ class PhotoDispatch(TestCase):
         binding = ("1" * 64, "2" * 64)
         with self.db:
             auto.bind_browser(self.db, self.cfg, binding)
-        tab = BrowserTab(SimpleNamespace(store=self.store, grant=self.cfg, browser_binding=binding),
+        tab = BrowserTab(SimpleNamespace(store=self.store, grant=self.cfg, browser_binding=binding, editing=False),
                          ORIGIN, invite=False)
         tab.ready = True
         self.addCleanup(tab.close)

@@ -795,10 +795,7 @@ class DesktopDiary:
                     with closing(self.store.connect()) as db:
                         db.execute("PRAGMA busy_timeout=75")
                         auto.require_current(db,config)
-                        args=payload.get("args")
-                        if isinstance(args,dict) and args.get("operation")=="confirmedPhotoMeal":
-                            from backend import diary_photo_dispatch
-                            diary_photo_dispatch.before_send(db,args)
+                        sync.before_handoff(self.store,db,config,payload)
                     link.post("request",payload,pending)
                 except Exception as e:
                     if not pending.done():

@@ -258,7 +258,7 @@ def with_day(store, db, day, preview):
     return preview
 
 
-def prepare(store, db, action, payload):
+def prepare(store, db, action, payload, *, recheck=False):
     from .store import day as valid_day
     fields(payload, ("date","id","decision","edits","token","confirm","completeMenu"), ("date","id","decision"))
     day=valid_day(payload["date"])
@@ -314,12 +314,31 @@ def prepare(store, db, action, payload):
     args={**args,"localToken":token}
     prior=db.execute("SELECT payload,state FROM diary_decision WHERE user_id=?",(UID,)).fetchone()
     if prior and prior["state"]=="queued":
-        require(json.loads(prior["payload"])==args, "上一条分析还在等待同步，请稍后再确认。")
+        require(sync.encode(json.loads(prior["payload"]))==sync.encode(args), "上一条分析还在等待同步，请稍后再确认。")
         return {"queued":True}
+    require(not recheck,STALE)
     db.execute("INSERT OR REPLACE INTO diary_decision VALUES(?,?,?,?,?)",
                (UID,day,rid,sync.encode(args),"queued"))
     db.execute("UPDATE diary_auto SET revision=revision+1 WHERE user_id=?",(UID,))
     return {"queued":True}
+
+
+def approved_decision(store,db,cfg,pending):
+    """Reconstruct only the consented fields, including the current local totals."""
+    day=pending["day"]
+    args=json.loads(pending["payload"])
+    require(day==args["date"] and day>=cfg["first"] and args["scope"] in cfg["scopes"])
+    saved=args.pop("localToken",None)
+    data={"id":pending["review_id"],"date":day,"decision":args["action"]}
+    if "edits" in args:
+        data["edits"]=args["edits"]
+    result=prepare(store,db,"review-preview",data)
+    require(args["version"]==snapshot(db,day,data["id"])[1] and result["token"]==saved)
+    menu={"completeMenu":True} if "plan" in result else {}
+    # The queued row must exist. Rechecking its confirmation cannot queue
+    # a second decision or silently authorize a different analysis.
+    prepare(store,db,"review-confirm",{**data,**menu,"confirm":True,"token":saved},recheck=True)
+    return args
 
 
 def deliver(cycle):
@@ -329,19 +348,9 @@ def deliver(cycle):
         if not pending:
             return
         day=pending["day"]
-        args=json.loads(pending["payload"])
         try:
-            require(day==args["date"] and day>=cycle.cfg["first"] and args["scope"] in cycle.cfg["scopes"])
+            args=approved_decision(cycle.store,db,cycle.cfg,pending)
             require(cycle.latest.get(day)==args.get("version"), STALE)
-            saved=args.pop("localToken",None)
-            # Re-run the complete allowlist and preview locally, even after restart.
-            data={"id":pending["review_id"],"date":day,"decision":args["action"]}
-            if "edits" in args:
-                data["edits"]=args["edits"]
-            result=prepare(cycle.store,db,"review-preview",data)
-            require(args["version"]==snapshot(db,day,data["id"])[1] and result["token"]==saved)
-            menu={"completeMenu":True} if "plan" in result else {}
-            prepare(cycle.store,db,"review-confirm",{**data,**menu,"confirm":True,"token":saved})
         except (ValueError,KeyError,TypeError):
             db.execute("UPDATE diary_decision SET state='stale', payload='{}' WHERE user_id=?",(UID,))
             db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?",(UID,))

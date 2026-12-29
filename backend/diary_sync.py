@@ -795,6 +795,47 @@ def outgoing(store,db,uid,batch,confirmed,*,check_fresh=True):
     return packet
 
 
+def before_handoff(store,db,config,request):
+    """Last local check before a queued upload, including a repeated browser poll."""
+    if request.get("action")!="upload":
+        return
+    from . import diary_auto as auto
+    args=request.get("args",{})
+    require(isinstance(args,dict))
+    if args.get("operation")=="confirmedPhotoMeal":
+        # A withdrawn photo confirmation expects the existing per-meal
+        # failure path. Never turn it into a generic retry.
+        from . import diary_photo_dispatch
+        diary_photo_dispatch.before_send(db,args)
+        return
+    try:
+        require(config and request.get("device")==config["device"] and request.get("account")==config["account"])
+        if args.get("operation")=="policy":
+            pending=auto.pending_policy(db)
+            require(pending and args==dict(operation="policy",confirm=True,previous=auto.scope_of(config),**pending))
+            return
+        require(not auto.pending_policy(db))
+        if args.get("operation")=="review":
+            from . import diary_assistant
+            pending=db.execute("SELECT * FROM diary_decision WHERE user_id=? AND state='queued'",(auto.UID,)).fetchone()
+            require(pending and encode(diary_assistant.approved_decision(store,db,config,pending))==encode(args))
+            return
+        batch=args.get("batch")
+        require(isinstance(batch,str) and "operation" not in args)
+        rows=db.execute("SELECT day,state FROM diary_outbox WHERE user_id=? AND batch=?",
+                        (auto.UID,batch)).fetchall()
+        require(len(rows)==1)
+        day,raw=rows[0]
+        state=json.loads(raw)
+        require(day>=config["first"] and state.get("auto")==config["device"]
+                and state.get("config")==auto.one(config,day))
+        require(encode(outgoing(store,db,auto.UID,batch,True))==encode(args))
+    except (KeyError,TypeError,ValueError,OverflowError) as exc:
+        # Keep the exact outbox for the next version comparison. An older
+        # in-flight packet may even have been accepted before its reply was lost.
+        raise auto.LinkError("editing") from exc
+
+
 def needs_workout_readback(state):
     # Only plan mutations can materialize extra actuals or new remainder IDs.
     # Editing the load of a completed workout leaves the representation alone.

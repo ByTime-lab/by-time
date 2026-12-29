@@ -175,20 +175,21 @@ class BrowserTab:
             request = self.packet["request"]
             if request["action"] != "forget":
                 with closing(self.owner.store.connect()) as db:
+                    db.execute("PRAGMA busy_timeout=75")
                     auto.require_current(db, self.owner.grant)
                     args = request.get("args", {})
                     if auto.pending_policy(db) and request["action"] != "index" and args.get("operation") != "policy":
                         return self._withdraw(auto.LinkError("editing"))
+                    if self.owner.editing and request["action"]=="upload" and not args.get("operation")=="policy":
+                        return self._withdraw(auto.LinkError("editing"))
                     if auto.browser_binding(db, self.owner.grant) != self.binding:
                         raise auto.LinkError("browser")
-                    if args.get("operation") == "confirmedPhotoMeal":
-                        # post() only queues a packet. The user may still edit
-                        # the meal before this poll, including a repeat poll.
-                        from backend import diary_photo_dispatch
-                        try:
-                            diary_photo_dispatch.before_send(db, args)
-                        except ValueError as exc:
-                            return self._withdraw(exc)
+                    # post() only queues the packet. The record could have
+                    # changed or been deleted before this poll or a retry.
+                    try:
+                        sync.before_handoff(self.owner.store, db, self.owner.grant, request)
+                    except (ValueError,auto.LinkError) as exc:
+                        return self._withdraw(exc)
             return {"code":"request", "desktop":self.binding[1], **self.packet}
         return {"code":"idle"}
 
