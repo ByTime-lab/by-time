@@ -44,3 +44,35 @@ def balance(targets, known):
     """Signed difference. A negative amount is useful to display even if it cannot be allocated."""
     return {k: None if targets.get(k) is None or known.get(k) is None
             else round(targets[k] - known[k], 2) for k in KEYS}
+
+
+def periods(days, spans):
+    """Equal window lengths use the same rows and rounding on both nutrition and activity.
+
+    Only a confirmed, complete *nutrient* is eligible. Use integer hundredths so changing
+    the length of the surrounding chart never changes a half-cent rounding decision.
+    """
+    results, running = {}, [[0] * (1+2*len(KEYS))]
+    for index, day in enumerate(days, 1):
+        totals = running[-1].copy()
+        if day.get("mealCount"):
+            totals[0] += 1
+            if day["completed"]:
+                actual = day.get("known") or day["actual"]
+                for i, key in enumerate(KEYS, 1):
+                    if day["completeByNutrient"][key] and actual.get(key) is not None:
+                        totals[i] += 1
+                        totals[i+len(KEYS)] += round(actual[key]*100)
+        running.append(totals)
+        stats = results[day["date"]] = {}
+        for size in spans:
+            if size > index:
+                continue
+            before = running[index-size]
+            valid, mean = {}, {}
+            for i, key in enumerate(KEYS, 1):
+                n = valid[key] = totals[i]-before[i]
+                value = totals[i+len(KEYS)] - before[i+len(KEYS)]
+                mean[key] = (value+n//2)//n/100 if n else None
+            stats[str(size)] = dict(recordedDays=totals[0]-before[0], valid=valid, mean=mean)
+    return results

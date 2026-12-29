@@ -94,7 +94,9 @@ await runBrowser(async ({js,send,view,wait,click,fill,language,shot,url}) => {
   await fill('[data-menu=dinner] [data-grams]',520);
   await click('[data-menu=dinner] [data-menu-action=eat]');
   await wait(async()=>(await readout('.nut-details','available'))==='750','计划转实吃后未释放额度');
-  await check('.nut-details',750,0,750);
+  // The day view merges equal remaining and available figures once reservations are gone.
+  assert.equal(await exists('.nut-details .nut-budget-values'),false);
+  assert.match(await text('.nut-details .nut-readout'),/剩余可安排 750 千卡/);
   assert.equal(await exists(marker),false);
   assert.equal((await state()).energyDay.budget.actual.kcal,1450);
   assert.equal(await text('.nut-kcal b'),'1,450');

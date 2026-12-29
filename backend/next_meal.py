@@ -120,30 +120,46 @@ def explicit_macros(db, uid, row):
         (uid,row["date"])).fetchone())
 
 
-def dated_targets(db, uid, selected):
+def dated_targets(db, uid, selected, *, with_evidence=False):
     since=diary_targets.first_exchange(db,uid)
     exchanged=bool(since and since<=selected)
     candidates=db.execute("SELECT date,protein,carbs,fat FROM meal_macro_targets WHERE user_id=? AND date<=? "
                           "ORDER BY date DESC",(uid,selected))
     row=next((r for r in candidates if not exchanged or explicit_macros(db,uid,r)),None)
     energy = db.execute(
-        "SELECT kcal FROM energy_targets WHERE user_id=? AND date<=? "
+        "SELECT kcal,date,source FROM energy_targets WHERE user_id=? AND date<=? "
         "AND (?=0 OR source NOT IN ('初始参考','升级时的目标')) ORDER BY date DESC LIMIT 1",
         (uid, selected,exchanged),
     ).fetchone()
     # A diary may specify just one nutrient. Preserve the unknowns and only carry forward
     # actual previous goals. A new full desktop target supersedes earlier partial changes.
     cutoff=row["date"] if row and explicit_macros(db, uid, row) else ""
-    partial=db.execute("SELECT nutrient,amount FROM diary_macro_changes "
+    partial=db.execute("SELECT nutrient,amount,date FROM diary_macro_changes "
                        "WHERE user_id=? AND date>=? AND date<=? ORDER BY date",
                        (uid,cutoff,selected)).fetchall()
     result={k:row[k] if row and (cutoff or not partial) else None for k in MACROS}
-    result.update({k:v for k,v in partial})
+    result.update({k:v for k,v,_ in partial})
     if partial and not db.execute(
         "SELECT 1 FROM energy_targets WHERE user_id=? AND date<=? AND source NOT IN ('初始参考','升级时的目标')",
         (uid,selected)).fetchone():
         energy=None
-    return {"kcal": energy[0] if energy else None, **result}
+    result = {"kcal":energy[0] if energy else None, **result}
+    if not with_evidence:
+        return result
+    # A stored macro row does not necessarily prove where it was set. Keep
+    # imported free text and login/account details out of every chart.
+    evidence = dict.fromkeys(result)
+    if energy:
+        source = energy[2] if energy[2] in {"演示目标", "初始参考", "升级时的目标", "已采纳建议",
+                                         "手动设置", "私有日记"} else "已保存目标"
+        evidence["kcal"] = dict(date=energy[1], source=source)
+    if row and (cutoff or not partial):
+        for key in MACROS:
+            if row[key] is not None:
+                evidence[key] = dict(date=row["date"], source="已保存目标" if cutoff else "初始参考")
+    for key, value, when in partial:
+        evidence[key] = dict(date=when, source="私有日记") if value is not None else None
+    return result, evidence
 
 
 def planning_targets(db,uid,selected):

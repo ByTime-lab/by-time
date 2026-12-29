@@ -1,0 +1,205 @@
+// Correct a real portion, undo, and trace the same dates on the local activity and nutrition pages.
+import assert from 'node:assert/strict';
+import {runBrowser} from './browser.mjs';
+
+await runBrowser(async({js,send,url,wait,view,shot,language,click,fill,submit})=>{
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:"localStorage.setItem('bytime-mode','personal')"});
+  await view(1360,980);
+  await send('Page.navigate',{url});
+  const call=(path,method='GET',data)=>js('fetch('+JSON.stringify('/api/'+path+(path.includes('?')?'&':'?')+'mode=personal')+','+
+    JSON.stringify({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})+
+    ').then(async r=>{const data=await r.json();if(!r.ok)throw Error(data.error);return data})');
+  const read=(q,p='innerText')=>js('document.querySelector('+JSON.stringify(q)+')?.'+p);
+  const shown=q=>wait(()=>read(q,'getClientRects().length'),'缺少入口 '+q);
+  const scroll=q=>js('document.querySelector('+JSON.stringify(q)+').scrollIntoView({block:"start"})');
+  const selected='[data-n-point][aria-pressed=true]';
+  const state=()=>call('state');
+  await shown('[data-action=meal]');
+  const {today,profileRevision}=await state();
+  const ago=n=>new Date(Date.parse(today+'T00:00:00Z')-n*86400000).toISOString().slice(0,10);
+  const yesterday=ago(1), point=d=>'[data-n-point="'+d+'"]',activity=d=>'[data-at-day="'+d+'"]';
+  const ready=()=>shown('[data-n-confirm]');
+  const checkView=async label=>{
+    await language(label);
+    assert.ok(await js("[...document.querySelectorAll('.nut-page,.nut-details,.nut-budget table,.nut-chart-card,.at-card,.nut-contributions')].filter(x=>x.getClientRects().length).every(x=>x.scrollWidth<=x.clientWidth+1)"),label+' 内容溢出');
+  };
+  const hit=async selector=>{
+    const pos=await js('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');'+
+      'const r=el.getBoundingClientRect(), x=r.left+r.width/2,y=r.top+r.height/2;'+
+      'return {x,y,width:r.width,reaches:el.contains(document.elementFromPoint(x,y))}})()');
+    assert.ok(pos.width>=24,selector+' 触控区域过窄');
+    assert.ok(pos.reaches,selector+' 触控位置被遮挡');
+    return {x:pos.x,y:pos.y};
+  };
+  const press=async selector=>{
+    const position=await hit(selector);
+    for(const type of ['mousePressed','mouseReleased']){
+      await send('Input.dispatchMouseEvent',{type,...position,button:'left',clickCount:1});
+    }
+  };
+  const protein=(date,kcal)=>call('meals','POST',{name:'早餐',date,labelSource:'标签',labelValues:{kcal,protein:15.5,carbs:30,fat:6},
+    dishes:[{name:'样例早餐',items:[]}]});
+  const rice=(date,grams)=>call('meals','POST',{name:'午餐',date,dishes:[
+    {name:'米饭',portionGrams:grams,amountSource:'weighed',items:[{foodId:1,grams}]}]});
+  await call('profile','PUT',{profileRevision,energyTarget:2200,proteinTarget:135,carbsTarget:240,fatTarget:75});
+  await protein(today,568.12);
+  const now=await rice(today,200), past=await rice(yesterday,200);
+  await call('nutrition-day','PUT',{date:yesterday,completed:true});
+  await call('meal-plans','POST',{date:today,key:'dinner',action:'add',confirm:true,items:[{foodId:15,grams:560}]});
+  await send('Page.navigate',{url:url+'/?trace=1#insights'});
+  await shown('.at-card:not([aria-busy]) [data-at-day]');
+  await click('[data-at-span="28"]');
+  await shown('.at-card:not([aria-busy]) [data-at-count="28"]');
+  await click(activity(yesterday));
+  await click('[data-at-op=food]');
+  await ready();
+  assert.equal(await read(selected,'dataset.nPoint'),yesterday);
+  assert.equal(await read('[data-n-span][aria-pressed=true]','dataset.nSpan'),'28');
+  assert.equal(await read('[data-n-point]:last-child','dataset.nPoint'),today);
+  const summary=async(when,value)=>{
+    await wait(()=>read('.nut-kcal b').then(x=>x===String(value)),'实吃值不符 '+value);
+    await ready();
+    assert.equal(await read(selected,'dataset.nPoint'),when);
+    assert.equal(await read('[data-n-day][aria-pressed=true]','dataset.nDay'),when);
+  };
+  const source=record=>'[data-n-source="'+record.id+'"]';
+  const article=record=>'[data-rv-row="'+record.id+'"]';
+  const openSource=async record=>{
+    await click(source(record));
+    await shown(article(record)+' .nut-dish[open]');
+    assert.equal(await js('document.activeElement?.dataset.rvRow'),String(record.id));
+  };
+  const correct=async(record,before,after)=>{
+    await openSource(record);
+    await click(article(record)+' [data-n-portion]');
+    await wait(()=>js('document.activeElement.hasAttribute("data-grams")'),'未定位至原食材');
+    await fill('dialog [data-items] [data-grams]',150);
+    await wait(async()=>(await read('.meal-day-preview summary'))?.includes(before+' → '+after+' 千卡'),'原记录更正预览不符');
+    assert.equal((await state()).meals.find(m=>m.id===record.id).items[0].grams,200);
+    await submit();
+    await shown('[data-receipt=undo]');
+  };
+  await summary(yesterday,232);
+  assert.match(await read('[data-n-evidence]'),/无已存目标/);
+  await click('[data-n-metric=protein]');
+  await correct(past,232,174);
+  await summary(yesterday,174);
+  assert.equal(await read('[data-n-metric][aria-pressed=true]','dataset.nMetric'),'protein');
+  assert.equal(await read('[data-n-span][aria-pressed=true]','dataset.nSpan'),'28');
+  assert.match(await read('.nut-mean'),/有效 0 天/);
+  assert.equal((await state()).meals.find(m=>m.id===now.id).items[0].grams,200);
+  assert.equal(await read(article(past)+' .nut-dish','open'),true);
+  await click('[data-receipt=undo]');
+  await summary(yesterday,232);
+  assert.match(await read('.nut-mean'),/有效 1 天/);
+  assert.equal((await state()).meals.length,3);
+  await click('[data-n-return-activity]');
+  await shown('.at-card:not([aria-busy]) [data-at-count="28"]');
+  assert.equal(await read('[data-at-day][aria-checked=true]','dataset.atDay'),yesterday);
+  assert.match(await read('[data-at-op=food]'),/实吃 232 千卡/);
+  await click(activity(today));
+  assert.match(await read('[data-at-op=food]'),/预留 700 千卡.*可安排 699\.88 千卡/);
+  await click('[data-at-op=food]');
+  await summary(today,800.12);
+  await click('[data-n-metric=kcal]');
+  assert.match(await read('[data-n-evidence]'),/2,200 千卡/);
+  assert.match(await read('[data-n-evidence]'),/手动设置/);
+  assert.match(await read(source(now)),/午餐.*232 千卡/s);
+  await click('[data-n-chart-plan=dinner]');
+  assert.equal(await js('document.activeElement?.dataset.menu'),'dinner');
+  await correct(now,800.12,742.12);
+  await summary(today,742.12);
+  await shown(article(now)+' .nut-dish[open]');
+  const budget=async(remaining,available)=>{
+    const current=await state(),day=current.energyDay.budget;
+    assert.equal(day.remaining.kcal,remaining);
+    assert.equal(day.reserved.kcal,700);
+    assert.equal(day.available.kcal,available);
+    assert.deepEqual((await call('next-meal?date='+today)).budget,day);
+    for(const size of [1,7,28]){
+      const window=await call('energy?trend=1&days='+size+'&date='+today);
+      const activity=await call('activity-trends?days='+size+'&date='+today);
+      assert.deepEqual(window.items.at(-1).budget,day);
+      assert.deepEqual(activity.rows.at(-1).nutrition.available,day.available);
+      assert.equal(activity.summary.averageKcal,window.trends[today][size].mean.kcal);
+      await click('[data-n-span="'+size+'"]');
+      for(const k of ['kcal','protein','carbs','fat']){
+        await click('[data-n-metric='+k+']');
+        assert.equal(await read(selected,'dataset.nPoint'),today);
+        assert.ok((await read('[data-n-readout]')).includes(day.actual[k].toLocaleString('zh-CN')));
+        assert.equal(Number(await read(point(today)+' [data-n-reserved]','dataset.nReserved')),day.reserved[k]);
+      }
+    }
+  };
+  await budget(1457.88,757.88);
+  await click('[data-n-metric=kcal]');
+  await click('[data-n-confirm=true]');
+  await shown('[data-n-confirm=false]');
+  assert.match(await read('.nut-mean'),/有效 2 天.*日均 487.06 千卡/);
+  await click('[data-n-source="'+now.id+'"]');
+  await hit(article(now)+' [data-n-portion]');
+  await click('[data-receipt=close]');
+  const theme=async width=>{
+    await view(width,920);
+    await js('document.documentElement.dataset.theme='+JSON.stringify(width===390?'light':'dark'));
+    await checkView('营养来源 '+width);
+  };
+  for(const width of [1360,390,320]){
+    await theme(width);
+    await scroll('.nut-chart-card');
+    await hit(point(today));
+    await hit('[data-n-chart-plan=dinner]');
+    if(width!==320)await shot('nutrition-trace-'+width);
+    await press(source(now));
+    await hit(article(now)+' [data-n-portion]');
+    if(width!==320)await shot('nutrition-sources-'+width);
+  }
+  await scroll('.nut-chart-card');
+  await js('document.querySelector("[data-n-point][aria-pressed=true]").focus()');
+  for(const [key,date] of [['Home',ago(27)],['End',today],['ArrowLeft',yesterday],['ArrowRight',today]]){
+    for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key});
+    await wait(()=>js('document.activeElement?.dataset.nPoint').then(d=>d===date),'未选中指定日期');
+    await hit(point(date));
+  }
+  // A confirmed change to the target cannot rewrite the estimate from a past date.
+  await js('location.hash="profile"');
+  await shown('[data-fx=profile]');
+  const before=await state();
+  await call('profile','PUT',{profileRevision:before.profileRevision,energyTarget:2300});
+  await js('location.hash="nutrition"');
+  await wait(async()=>(await read('[data-n-evidence]'))?.includes('2,300 千卡'),'目标更正未进入趋势');
+  await summary(today,742.12);
+  await click(point(yesterday));
+  await summary(yesterday,232);
+  assert.match(await read('[data-n-evidence]'),/无已存目标/);
+  assert.equal((await state()).meals.length,before.meals.length);
+  // A point from another month must lead to the recipe even after the async reload.
+  await click('[data-n-today]');
+  await ready();
+  await click('[data-n-span="28"]');
+  const first=today.slice(0,8)+'01';
+  await click('[data-n-day="'+first+'"]');
+  const prev=new Date(Date.parse(first+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+  await click(point(prev));
+  await wait(()=>js('document.activeElement?.classList.contains("nut-details")'),'跨月后丢失操作焦点');
+  assert.equal(await read(selected,'dataset.nPoint'),prev);
+  await click('[data-n-day="'+prev.slice(0,8)+'01"]');
+  await wait(async()=>(await read('.nut-mean'))?.includes('有效 0 天'),'跨月窗口未重算');
+  await checkView('跨月日历');
+  // Shared names, real zero, missing nutrients and incomplete food must remain distinguishable.
+  const zero=await call('meals','POST',{date:today,name:'早餐',labelSource:'标签',
+    labelValues:{kcal:0,fat:0},dishes:[{name:'样例饮料',items:[]}]});
+  const empty=await call('meals','POST',{date:today,name:'加餐',dishes:[{name:'待补食物',items:[]}]});
+  await send('Page.navigate',{url:url+'/?partial=1#nutrition'});
+  await ready();
+  assert.match(await read(source(zero)),/早餐 [12].*0 千卡/s);
+  assert.match(await read(source(empty)),/加餐.*待补/s);
+  assert.match(await read('.nut-details'),/已知营养/);
+  assert.doesNotMatch(await read('.nut-readout'),/超出目标上限/);
+  await click('[data-n-metric=protein]');
+  assert.match(await read(source(zero)),/待补/);
+  await click(source(zero));
+  assert.match(await read(article(zero)) ,/蛋白质 待补/);
+  assert.doesNotMatch(await read(article(zero)) ,/部分约|蛋白质 0 /);
+  await checkView('未知与实测零');
+});

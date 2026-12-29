@@ -521,7 +521,9 @@ class Handler(BaseHTTPRequestHandler):
                         if not 1<=span<=90:raise Problem(400,"趋势范围应为一至九十天。")
                         start=max("1900-01-01",(date.fromisoformat(selected)-timedelta(days=span-1)).isoformat())
                         rows=self.store.records(db,uid,"meals",first=start,last=selected)
-                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span),
+                        items=journal.energy_days(db,uid,rows,selected,span)
+                        self.json_out(200,{"items":items,
+                                           **(journal.nutrition_chart(items,rows) if q.get("trend")=="1" else {}),
                                            "profileRevision":diary_guard.profile_revision(db,uid),
                                            "mealSnapshot":meal_changes.snapshot(db,uid)});return
                     if route in ("meals","workouts","metrics"):

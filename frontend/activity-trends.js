@@ -30,7 +30,10 @@
     const consumed=!d.mealCount?'未记餐':d.actual.kcal==null?'摄入待补':
       (d.completeByNutrient.kcal?'实吃 ':'已知 ')+unit(d.actual.kcal,'千卡')+
       (d.estimated?' · 估算':'')+(d.completed?'':' · 未记完');
-    return consumed+(d.planCount?' · 预留 '+unit(d.reserved.kcal,'千卡'):'');
+    const amount=d.available.kcal;
+    const balance=amount==null?'':(d.targetMode==='自动'?' · 估算':' · ')+
+      (amount<0?'超出 ':d.planCount?'可安排 ':'剩余 ')+unit(Math.abs(amount),'千卡');
+    return consumed+(d.planCount?' · 预留 '+unit(d.reserved.kcal,'千卡'):'')+balance;
   }
   function describe(row) {
     return [dateText(row.date,true), status(row),
@@ -424,7 +427,7 @@
         return ctx.navigate('training');
       }
       if(op==='food'){
-        window.ByTimeNutrition.selectDate(ctx,item.date,'details');
+        window.ByTimeNutrition.selectDate(ctx,item.date,'details',{days:view.days,end:view.end});
         return ctx.navigate('nutrition');
       }
       if (op==='review' && ctx.mode==='personal') {
@@ -467,8 +470,17 @@
         window.ByTimeFeatures.open(training?'edit-workout':'edit-metric',ctx,id);
       }
     });
-    load(view.end,view.days,view.date,view.id);
+    const back=view.backToFood;
+    delete view.backToFood;
+    load(view.end,view.days,view.date,view.id,back?'[data-at-op=food]':null).then(()=>{
+      if(back&&live())find('[data-at-op=food]')?.scrollIntoView({block:'center'});
+    });
+  }
+  function focusNutrition(ctx,date,days,end){
+    const id=selection?.mode===ctx.mode&&selection.date===date?selection.id:null;
+    selection={mode:ctx.mode,today:ctx.state.today,date,id,end,days,backToFood:true};
+    ctx.navigate('insights');
   }
   const findReviewDialog=()=>document.querySelector('dialog.rv-reading[open]');
-  window.ByTimeActivityTrends=Object.freeze({mount});
+  window.ByTimeActivityTrends=Object.freeze({mount,focusNutrition});
 })();

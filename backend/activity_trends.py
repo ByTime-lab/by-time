@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 import json
 
-from . import daily_tasks, diary_reviews, journal
+from . import daily_tasks, diary_reviews, journal, nutrition_totals
 from .store import day
 
 
@@ -146,15 +146,15 @@ def _row(db, uid, when, metric, records, prior, has_task, has_reviews):
 
 def _summary(rows):
     sleeps = [r["sleep"] for r in rows if r["sleep"] is not None]
-    intake = [r["nutrition"] for r in rows if r.get("nutrition", {}).get("mealCount")]
-    kcal = [d["actual"]["kcal"] for d in intake if d["completed"] and d["completeByNutrient"]["kcal"]]
+    intake = [dict(date=r["date"], **r.get("nutrition", {})) for r in rows]
+    period = nutrition_totals.periods(intake, (len(rows),))[rows[-1]["date"]][str(len(rows))]
     work = [r for r in rows if r["moves"]]
     tasks = [r["task"] for r in rows if r["task"]]
     return dict(sleepDays=len(sleeps), averageSleep=sum(sleeps)/len(sleeps) if sleeps else None,
                 weightDays=sum(r["weight"] is not None for r in rows),
                 waistDays=sum(r["waist"] is not None for r in rows),
-                intakeDays=len(intake), validKcalDays=len(kcal),
-                averageKcal=sum(kcal)/len(kcal) if kcal else None,
+                intakeDays=period["recordedDays"], validKcalDays=period["valid"]["kcal"],
+                averageKcal=period["mean"]["kcal"],
                 workDays=sum(r["completedSets"] > 0 for r in work), recordedDays=len(work), taskDays=len(tasks),
                 doneTasks=sum(t["status"] == "done" for t in tasks),
                 totalSets=sum(r["totalSets"] for r in work) if work else None,
@@ -199,7 +199,7 @@ def report(store, db, uid, end, days=7):
             # Date is the navigation key. Keep names, photos, slot identities, meal
             # versions and user-provided text out of this numeric overview.
             rows[-1]["nutrition"] = {key: budget[key] for key in
-                ("targets", "actual", "remaining", "available", "reserved", "mealCount",
+                ("targets", "targetMode", "actual", "remaining", "available", "reserved", "mealCount",
                  "status", "estimated", "completeByNutrient", "completed")}
             rows[-1]["nutrition"]["planCount"] = len(budget["plans"])
     return dict(mode="personal" if uid == 2 else "demo", start=start, end=end, days=count,
