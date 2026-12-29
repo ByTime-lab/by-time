@@ -199,6 +199,8 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     if(write&&beforeWrite)requireValid(beforeWrite()===true,'authorization');
     if((name==='next_plan'||name==='schedule')&&Object.hasOwn(input,'adjustDay'))
       requireValid(hasDayAdjustment(),'unsupported');
+    if(name==='next_plan'&&Object.hasOwn(input,'trimRemaining')||name==='schedule'&&input.adjustDay?.action==='trim')
+      requireValid(hasTrimRemaining(),'unsupported');
     if(name==='resolve_analysis'&&(input.action==='同步已记餐食'||
         ['syncMeal','recipientVersion','verifiedPortions'].some(k=>Object.hasOwn(input,k))))
       checkRelease(input,connectedDay,hasMealRelease);
@@ -264,7 +266,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   };
   const hasLogVersion=()=>Object.hasOwn(access,'inputSchemas')&&declared('log_day','version')&&
     access.inputSchemas.bytime_log_day.properties.version.type==='integer';
-  let mealTaskResolution=false,attemptDetails=false,failedSetRetry=false,dayAdjustment=false;
+  let mealTaskResolution=false,attemptDetails=false,failedSetRetry=false,dayAdjustment=false,trimRemaining=false;
   let mealRelease=false,revisedMeal=false;
   function hasMealRelease(changed=false,portion=false){
     if(!mealRelease||!Object.hasOwn(access,'inputSchemas')||
@@ -294,6 +296,16 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
       Array.isArray(choices)&&['apply','undo'].every(op=>choices.some(c=>c?.properties?.action?.const===op&&
         c.properties.confirm?.const===true&&Array.isArray(c.required)&&['token','requestId','confirm','action',
           ...(op==='apply'?['constraints','choice']:[])].every(k=>c.required.includes(k))));
+  }
+  function hasTrimRemaining(){
+    if(!trimRemaining||!hasDayAdjustment()||!declared('next_plan','trimRemaining'))return false;
+    const valid=field=>field?.type==='object'&&Array.isArray(field.required)&&
+      ['taskId','minutes'].every(k=>field.required.includes(k))&&field.properties?.taskId?.type==='string'&&
+      field.properties.minutes?.type==='integer';
+    const {bytime_next_plan:plan,bytime_schedule:schedule}=access.inputSchemas;
+    return valid(plan.properties.trimRemaining)&&schedule.properties.adjustDay.anyOf.some(c=>
+      c?.properties?.action?.const==='trim'&&c.properties.confirm?.const===true&&valid(c.properties.trimRemaining)&&
+      Array.isArray(c.required)&&['token','requestId','confirm','action','trimRemaining'].every(k=>c.required.includes(k)));
   }
   function hasFailedSetAction(name){
     const field=name==='step'?'retryOf':name==='correct'?'stopAfter':null;
@@ -330,6 +342,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     attemptDetails=c.desktopSync?.attemptDetails==='explicit/1';
     failedSetRetry=c.desktopSync?.failedSetRetry==='explicit/1';
     dayAdjustment=c.desktopSync?.dayAdjustment==='explicit/1';
+    trimRemaining=c.desktopSync?.trimRemaining==='explicit/1';
     mealRelease=c.desktopSync?.reviewMealRelease==='per-meal-device';
     revisedMeal=c.desktopSync?.revisedPhotoMeal==='reviewed/1';
     connectedDay=c.today;
@@ -400,7 +413,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     return copy;
   }
   return {allow,call,connect,day,access,generation,get connectedDay(){return connectedDay},
-    assertScope,hasAttemptDetails,hasFailedSetAction,hasDayAdjustment,
+    assertScope,hasAttemptDetails,hasFailedSetAction,hasDayAdjustment,hasTrimRemaining,
     hasLogVersion,hasMealRelease,hasOccurrence:()=>declared('log_day','occurrence'),
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};

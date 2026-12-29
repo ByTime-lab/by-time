@@ -138,9 +138,34 @@ export async function adjustContract({send,automatic,schemas},adapter,desktop,st
     same('只取计划时间，不捏造组间实休',[resumed.restSeconds,resumed.restBasis,resumed.last.restSeconds],
       [240,'上组计划',undefined]);
     const short={...working,sets:7};
+    const trimFrame={intent:'trim',mode:'preview',taskId,minutes:12};
+    const other=createAgent(host);
+    const previewTrim=expect(await other.prepare(trimFrame),'preview','在对话中核对余组');
+    same('同一组的剩余时间一致',previewTrim.window.timeSeconds,partial.window.timeSeconds);
+    same('同时核对完整休息、正式组与换项',
+      [previewTrim.window.timeSeconds,previewTrim.window.restSeconds,previewTrim.window.keptSets],[620,480,2]);
+    same('只动余组',[previewTrim.before.sets,previewTrim.after.sets,previewTrim.done],[9,7,5]);
+    const previewOnly=expect(await other.prepare({...trimFrame,mode:'simulate'}),'preview','只试算');
+    same('纯试算不授权',previewOnly.writable,false);
+    await check('对话预览未改组次','19:53',{...working,completed:5,volume:855});
+    loseReply('schedule');
+    const uncertain=expect(await other.confirm(previewTrim,yes),'pending','缩短后回执丢失');
+    const shorter=expect(await other.retry(uncertain,yes),'recovered','核对缩短状态');
+    same('没有改动提醒',shorter.reminders,[]);
+    same('已完成组位置不变',shorter.done,5);
+    const readback=await check('对话确认缩短','19:53',{...short,completed:5,volume:855},'restart');
+    const afterTrim=expect(await createAgent(host).resume({taskId}),'read','缩短后切换新对话');
+    same('保留失败尝试与组号',[afterTrim.nextSetNumber,afterTrim.last.failedReps],[3,1]);
+    expect(await other.undo(shorter,yes),'saved','撤销对话缩短');
+    const reverted=await check('恢复原余组','19:53',{...working,completed:5,volume:855});
+    same('实绩完全未改',reverted.workouts,readback.workouts);
+    const stale=expect(await other.prepare(trimFrame),'preview','保留旧预览供实测');
     await check('电脑确认缩短','19:53',{...short,completed:5,volume:855},'shorten',
       {seconds:partial.window.timeSeconds});
     const doneBench=await check('电脑续练卧推','19:58',{...short,completed:6,volume:1330},'complete-bench');
+    const submitted=writes.length;
+    expect(await other.confirm(stale,yes),'conflict','另一端已做完下一组');
+    same('旧选择不产生新提交',writes.length,submitted);
     same('失败尝试仍保留',doneBench.workouts.filter(w=>w.failedReps===1).length,1);
     const completedHere=doneBench.workouts.find(w=>w.stepKey===taskId+'-2-3');
     same('电脑完成未报告实际休息',completedHere?.restSeconds,undefined);

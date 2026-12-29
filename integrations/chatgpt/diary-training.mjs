@@ -476,6 +476,34 @@ const goalTerms=new Set([
 ]);
 const equipmentTerms=new Set(['健身房','家用','徒手','弹力带',...exercises.map(e=>e[3])]);
 // Checked projections shared by the day planner and execution cards.
+// Only an ordered prefix of confirmed attempts allows removal of pending
+// slots. Validate frozen per-set rests against the ordinary diary projection.
+export async function remainingState(s,d,taskId){
+  const t=d.tasks.find(t=>t.id===taskId&&t.type==='训练');
+  if(!t?.movements||t.status!=='待办'||t.stoppedAfter||
+     t.slotStatus&&!['active','planned'].includes(t.slotStatus)||t.syncDetails?.some(x=>x?.timing))return null;
+  const plan=t.movements.map((m,i)=>({...pick(m,movement),name:canonicalName(m.name),movementNumber:i+1}));
+  if(!d.workouts.length||plan.some(m=>!names.has(m.name)||!m.reps&&!m.seconds)||
+      d.workouts.some(w=>!w.stepKey&&!w.priorStepKey&&plan.some(m=>m.name===canonicalName(w.name))))return null;
+  const h=await trainingHistory(s,{end:d.date,days:1,details:true},d.date,d);
+  const rows=h.daily[0].workouts.filter(w=>w.taskId===taskId&&!w.priorAttempt);
+  if(!rows.length||rows.some(w=>w.failed||w.sets!==1||w.completedSets!==1||w.name==='自定义动作'))return null;
+  const taken=new Map(rows.map(w=>[w.movementNumber+'-'+w.setNumber,w]));
+  let last;
+  const done=plan.map(()=>0),upcoming=[];
+  for(const [i,m] of plan.entries()){
+    for(let n=1;n<=m.sets;n++){
+      const w=taken.get(m.movementNumber+'-'+n);
+      if(!w)break;
+      if(upcoming.length)return null;
+      last=w;
+      done[i]++;
+    }
+    if(done[i]<m.sets)upcoming.push({...m,sets:m.sets-done[i],firstSetNumber:done[i]+1});
+  }
+  if(!last||!upcoming.length||done.reduce((a,b)=>a+b,0)!==rows.length)return null;
+  return {movement:plan[last.movementNumber-1],upcoming,last,done};
+}
 export {id as recordId,readDay as readTrainingDay,mealLedger,exercise as knownExercise};
 export const isGoal=v=>goalTerms.has(v);
 export const isEquipment=v=>equipmentTerms.has(v);

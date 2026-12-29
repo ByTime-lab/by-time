@@ -3,6 +3,7 @@
 import {createDiary,diarySession,issueCode,result,validDate,hasPendingMeal} from './diary-client.mjs';
 import {createTraining,dayLedger,trainingIssue,structuredInput} from './diary-training.mjs';
 import {reference,values} from './diary-food.mjs';
+import {fitRemaining} from './diary-remaining.mjs';
 import {createDayActions} from './diary-day.mjs';
 import {faults as dayIssues} from './diary-day-check.mjs';
 
@@ -196,74 +197,6 @@ export function createAgent(source){
     if(view.writable)drafts.set(view,{op,kind:'set',today,taskId,movementNumber,minutes:q.remainingMinutes});
     return view;
   }
-  function fit(current,minutes){
-    const {movement,upcoming,last}=current;
-    // Match the desktop's in-session focus strategy. There is no live
-    // timer here, so the last recorded rest must be counted in full.
-    const rest=m=>m.restSeconds??(m.phase==='活动度'?60:90);
-    const warm=m=>m.phase==='热身'||m.phase==='活动度';
-    const work=upcoming.map(m=>{
-      const sides=m.perSide?2:1;
-      return m.seconds?Math.ceil(m.seconds*sides):m.reps?Math.max(30,5*m.reps)*sides:0;
-    });
-    const main=upcoming.findIndex(m=>!warm(m));
-    const counts=upcoming.map((m,i)=>i<main?m.sets:Number(i===main));
-    function account(blocks){
-      let prior=movement,initial=last?.restSeconds??last?.planRestSeconds??rest(prior),used=0;
-      for(const [i,m] of upcoming.entries()){
-        const sets=counts[i];
-        if(!sets)continue;
-        if(!work[i])return null;
-        const workSeconds=work[i]*sets,restSeconds=initial+(sets-1)*rest(m),changeSeconds=prior.name===m.name?0:60;
-        used+=workSeconds+restSeconds+changeSeconds;
-        blocks?.push({...m,sets,workSeconds,restSeconds,changeSeconds});
-        prior=m;initial=rest(m);
-      }
-      return used;
-    }
-    function expand(i){
-      const m=upcoming[i];
-      if(!work[i]||warm(m)||counts[i]===m.sets)return;
-      const lead=[];
-      let adjacent=true;
-      for(let j=i-1;j>=0;j--){
-        const row=upcoming[j];
-        if(!warm(row))adjacent=false;
-        if((adjacent||row.name===m.name)&&counts[j]<row.sets){
-          if(!warm(row)||!work[j])return;
-          lead.push(j);
-        }
-      }
-      for(const j of lead)counts[j]=upcoming[j].sets;
-      let lo=counts[i],hi=m.sets;
-      while(lo<hi){
-        counts[i]=Math.ceil((lo+hi)/2);
-        const seconds=account();
-        if(seconds!==null&&seconds<=minutes*60)lo=counts[i];
-        else hi=counts[i]-1;
-      }
-      counts[i]=lo;
-      if(!lo)for(const j of lead)counts[j]=0;
-    }
-    const minimumSeconds=main<0?null:account();
-    if(minimumSeconds===null||minimumSeconds>minutes*60)counts.fill(0);
-    else for(const priority of [true,false])upcoming.forEach((m,i)=>{
-      if((m.name===upcoming[main].name)===priority)expand(i);
-    });
-    const blocks=[],removed=[];
-    const timeSeconds=account(blocks);
-    for(const [i,m] of upcoming.entries())if(counts[i]<m.sets)
-      removed.push({...m,firstSetNumber:m.firstSetNumber+counts[i],sets:m.sets-counts[i]});
-    const notice=main<0?'余下只有热身或活动度，先核对后续正式组。':
-      work.includes(0)?'有动作缺少时长，请核对未纳入的组。':
-      removed.length&&blocks.length?'请先核对缩短方案，原计划未改动。':null;
-    const sum=k=>blocks.reduce((n,b)=>n+b[k],0);
-    return {minutes,scope:upcoming.length===1?'当前动作':'本场余组',keptSets:sum('sets'),
-      omittedSets:removed.reduce((n,b)=>n+b.sets,0),workSeconds:sum('workSeconds'),
-      restSeconds:sum('restSeconds'),changeSeconds:sum('changeSeconds'),timeSeconds,
-      estimate:true,applied:false,minimumSeconds,blocks,removed,...(notice?{notice}:{}),
-      choices:blocks.length?[removed.length?'核对缩短方案':'按原休息继续','到此结束']:['到此结束']};
-  }
   async function finishSet(e,out){
     const {date,version}=out;
     const state=await training.resume({date,taskId:e.taskId,movementNumber:e.movementNumber,includeUpcoming:true});
@@ -276,13 +209,13 @@ export function createAgent(source){
       nextSetNumber:next?.firstSetNumber??null,...(next?{nextMovement:next}:{}),
       chart:{date,version,...(!e.undo?{setId:out.ids[0]}:{}),
         ...select(out,['completedSets','knownVolumeKg','totalVolumeKg','unknownLoadSets'])},
-      ...(e.minutes&&!e.undo&&next?{window:fit(state,e.minutes)}:{})});
+      ...(e.minutes&&!e.undo&&next?{window:fitRemaining(state,e.minutes)}:{})});
     if(!e.undo)handles.set(view,{...e,raw:out});
     return view;
   }
   async function prepare(raw,prior){
     const q=structuredInput(raw);
-    if(q.intent==='adjust')return day.prepare(q);
+    if(q.intent==='adjust'||q.intent==='trim')return day.prepare(q);
     check(only(q,[...base,'slot','foodId','grams','basis','mealNumber','items','taskId','setNumber',
       'name','movementNumber','successes','failedReps','kg','rpe','rir','side','remainingMinutes']));
     check(['apply','preview','simulate','read'].includes(q.mode));
@@ -356,7 +289,7 @@ export function createAgent(source){
     resume:(q={})=>safe(async()=>{scope();const r=await training.resume(q);scope();return r}),
     execute:(frame,opts,prior)=>safe(async()=>{
       const q=structuredInput(frame);
-      if(q.intent==='adjust')return prepare(q,prior);
+      if(q.intent==='adjust'||q.intent==='trim')return prepare(q,prior);
       const initial=authorized(opts);
       const p=await prepare(q,prior);
       return p.status==='preview'&&p.writable&&q.mode==='apply'&&initial&&authorized(opts)?commit(p,opts):p;

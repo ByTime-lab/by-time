@@ -257,7 +257,9 @@ export function planned(d,o,c,recordSleep,lock){
     if(t.syncDetails)t.syncDetails=t.syncDetails.filter(keep);
     if(t.originalMoves)t.originalMoves=t.originalMoves.filter(keep);
     t.movements=t.movements.map((m,i)=>({...m,sets:o.counts[i]})).filter(keep);
-    t.start=o.after.clock;t.end=o.after.end;delete t.slotMinutes;
+    if(o.kind!=='trim'){
+      t.start=o.after.clock;t.end=o.after.end;delete t.slotMinutes;
+    }
     if(o.changed.length===2){
       const meal=next.tasks.find(x=>x.id===o.changed[1]);
       if(meal.end)meal.end=plus(o.after.dinner,span(meal.start,meal.end));

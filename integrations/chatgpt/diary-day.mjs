@@ -1,7 +1,8 @@
 // Handles live only for the life of the authorized host. A preview and a
 // receipt are separate capabilities; neither is a user approval.
 import {diarySession,result,issueCode,writing} from './diary-client.mjs';
-import {readTrainingDay,dayLedger,structuredInput,trainingIssue} from './diary-training.mjs';
+import {readTrainingDay,dayLedger,structuredInput,trainingIssue,remainingState} from './diary-training.mjs';
+import {trimInput,checkedTrim} from './diary-remaining.mjs';
 import {check,equal,faults,integer,only,parseAdjust,verified,planned} from './diary-day-check.mjs';
 
 const code=e=>faults.get(e)??trainingIssue(e)??issueCode(e);
@@ -40,6 +41,26 @@ export function createDayActions(host){
     return {date,s};
   }
   async function prepare(q,rechecking=false){
+    if(q.intent==='trim'){
+      const c=trimInput(q);
+      const {s,date}=await session(q.date);
+      check(s.hasTrimRemaining(),'unsupported');
+      const start=Date.now();
+      const p=await s.call('next_plan',{date,trimRemaining:c});
+      const d=await readTrainingDay(s,date);
+      const state=await remainingState(s,d,c.taskId);
+      check(await s.connect()===date&&s.hasTrimRemaining());
+      scope();
+      const data=checkedTrim(p,d,c,state);
+      if(!data.counts)return reply(data.question?'clarify':'preview',data);
+      let writable=q.mode==='preview';
+      try{s.allow('schedule',true)}catch{scope();writable=false}
+      const until=start+p.validSeconds*1000,now=Date.now();
+      check(start<=now&&now<until);
+      const view=reply('preview',{...data,writable,validSeconds:Math.ceil((until-now)/1000)});
+      if(writable)drafts.set(view,{date,d,c,token:p.token,start,until});
+      return view;
+    }
     const c=parseAdjust(q);
     const {s,date}=await session(q.date);
     if(rechecking)s.allow('schedule',true);
@@ -64,7 +85,8 @@ export function createDayActions(host){
   }
 
   const pending=op=>{
-    const r=reply('pending',{date:op.date,version:op.before.version,action:op.action});
+    const r=reply('pending',{date:op.date,version:op.before.version,action:op.action,
+      ...(op.option.kind==='trim'?{kind:'trim'}:{})});
     receipts.set(r,{op});
     return r;
   };
@@ -86,6 +108,8 @@ export function createDayActions(host){
     notice:'未核对到原请求回执。请先查看当日记录，勿重复提交。'});
   async function refresh(op,notice){
     const data={date:op.date,...(notice?{notice}:{})};
+    if(op.action==='trim')return reply('conflict',{...data,kind:'trim',taskId:op.option.taskId,
+      notice:'余组或剩余时间已变化，请重新核对最新一组与可用分钟。'});
     if(op.action!=='apply')return reply('conflict',data);
     try{
       const replan=await prepare({intent:'adjust',mode:'preview',date:op.date,...op.args.adjustDay.constraints,
@@ -98,6 +122,7 @@ export function createDayActions(host){
   }
   async function submit(op,retry){
     const {s,date}=await session(op.date);
+    if(op.option.kind==='trim')check(s.hasTrimRemaining(),'unsupported');
     s.allow('schedule',true);
     const current=await readTrainingDay(s,date);
     const v=op.before.version;
@@ -116,13 +141,14 @@ export function createDayActions(host){
       // here must not be discovered only after the schedule has changed.
       check(await s.connect()===date);
       check(s.hasDayAdjustment(),'unsupported');
+      if(op.option.kind==='trim')check(s.hasTrimRemaining(),'unsupported');
       check(op.approved(),'authorization');
       scope();
       const sent=Date.now();
       if(!valid(op,sent)){
         // Only an unsent first choice can be replanned safely. A retry may
         // already have been accepted, even when no receipt came back.
-        if(!retry&&op.action==='apply'&&sent>=op.until)
+        if(!retry&&op.action!=='undo'&&sent>=op.until)
           return refresh(op,'预览已过期，原选择未提交。请核对最新安排后重新选择。');
         return retry?uncertain(op,current):expired(op);
       }
@@ -158,6 +184,7 @@ export function createDayActions(host){
     const before=undo?item.after:item.before;
     const updated=!op.locked;
     const view={
+      ...(item.kind==='trim'?{kind:'trim',done:item.done,notice:'已完成组、开练时段与晚餐不变。'}:{}),
       date,version:after.version,action:op.action,ids:op.ids,taskId:item.changed[0],
       before:updated?before:item.before,after:updated?(undo?item.before:item.after):item.before,
       trainingChanged:updated,sleepChanged:op.ids.includes('recovery'),sleepHours:after.recovery.sleepHours??null,
@@ -187,6 +214,18 @@ export function createDayActions(host){
   async function confirm(p,opts){
     const e=drafts.get(p);
     check(e,'clarify');
+    if(p.kind==='trim'){
+      const o=approved(opts,'trim');
+      const {date,d,c,token,start,until}=e;
+      const {next,ids}=planned(d,p,c,false,false);
+      return locked(async()=>{
+        check(drafts.get(p)===e,'clarify');
+        drafts.delete(p);
+        const adjustDay={action:'trim',trimRemaining:c,token,requestId:crypto.randomUUID(),confirm:true};
+        return submit({action:'trim',args:{date,version:d.version,adjustDay},ids,date,before:d,after:next,
+          approved:()=>equal(o,approved(opts,'trim')),option:p,locked:false,start,until},false);
+      });
+    }
     const o=approved(opts,'apply');
     const option=p.options.find(r=>r.choice===o.choice);
     check(option,'clarify');
