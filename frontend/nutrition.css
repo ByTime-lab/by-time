@@ -195,6 +195,20 @@ html[data-theme=light] .nut-chart-goal strong[data-over=true]{color:#9a480d}
 .nut-bars button:has([data-n-reserved]):is([data-n-state=zero],[data-n-state=missing])::after{left:32%}
 .nut-day-no .nut-hatch{width:8px;height:8px;flex:none}
 .nut-meal[data-menu]:focus{outline:2px solid var(--lime);outline-offset:3px}
+.nut-meal[data-menu]>details>summary{padding-block:9px;font-size:13px;color:var(--text);cursor:pointer}
+.nut-meal[data-menu]:has(details[open])>ul{display:none}
+.nut-plan-rows{display:grid;gap:7px}
+.nut-plan-rows>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(5em,30%) max-content;align-items:center;gap:8px;font-size:13px}
+.nut-plan-rows label{line-height:1.4;overflow-wrap:anywhere}
+.nut-plan-rows small{display:block}
+.nut-plan-rows input{font-size:16px;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:7px;text-align:center;color:var(--text)}
+.nut-plan-rows :is(button,input){min-height:40px;padding:4px 7px}
+.nut-meal [data-menu-preview]:not(:empty){margin-bottom:9px;padding:8px 10px;background:var(--olive);border-radius:7px;font-size:12px;font-variant-numeric:tabular-nums;line-height:1.65;overflow-wrap:anywhere}
+.nut-meal [data-menu-preview] b{font-size:14px;color:var(--lime)}
+.nut-meal [data-menu-preview] div{border-top:1px solid var(--line);margin-top:4px;padding-top:4px}
+.nut-meal [data-menu-action="eat"]{margin-left:auto;min-height:38px;color:var(--lime);background:var(--olive);border-radius:7px;padding-inline:10px;font-weight:600}
+.nut-meal [data-menu-action="skip"]{color:var(--muted)}
+.nut-meal .nut-plan-alert,.nm-dialog .nut-plan-alert{font-size:13px;line-height:1.6;margin:6px 0;padding:4px 9px;color:var(--text);border-left:2px solid var(--nut-high,#eba560)}
 .nut-budget{min-width:0;font-size:13px;font-variant-numeric:tabular-nums;color:var(--text);container-type:inline-size}
 .nut-details>.nut-budget{margin-top:12px}
 .nut-budget header,.nut-budget summary{display:flex;justify-content:space-between;align-items:center;gap:3px 8px;

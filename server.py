@@ -573,6 +573,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN IMMEDIATE")
                     result = local_agenda.update_task(db,uid,selected,data)
                     db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="meal-plans/preview":
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_plans.preview(self.store,db,uid,data));return
                 if method=="POST" and route=="meal-plans":
                     db.execute("BEGIN IMMEDIATE")
                     result=meal_plans.change(self.store,db,uid,data)
@@ -651,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,result);return
                 if method=="PUT" and route=="next-meal/preferences":
                     db.execute("BEGIN IMMEDIATE")
-                    result=next_meal.save_preferences(db,uid,data)
+                    result=next_meal.edit_preferences(db,uid,data)
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route in ("next-training/apply","training-video/confirm"):
                     db.execute("BEGIN IMMEDIATE")

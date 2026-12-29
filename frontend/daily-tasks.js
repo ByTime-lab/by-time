@@ -68,7 +68,7 @@
     if(!t)return ctx.navigate('insights');
     if(meal(t)){
       if(!manual&&t.mealStatus==='planned'){
-        window.ByTimeNutrition.selectDate(ctx,ctx.state.today);
+        window.ByTimeNutrition.selectDate(ctx,ctx.state.today,t.key);
         return ctx.navigate('nutrition');
       }
       const next={...ctx,mealSlot:t.label};

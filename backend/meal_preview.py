@@ -55,7 +55,7 @@ def _calculate(data, prepared):
             "totals": meal_totals(all_items, FOOD_MAP) if all_items else None}
 
 
-def for_day(store, db, uid, data):
+def for_day(store, db, uid, data, *, completing=None):
     """Preview a replacement using the same read snapshot as the target and day totals."""
     if "dishes" not in data:
         raise ValueError("请先添加菜品。")
@@ -74,7 +74,7 @@ def for_day(store, db, uid, data):
         draft = dict(name=name, dishes=[
             dict(name=title, amountSource=source, items=[dict(foodId=i, grams=g) for i, g in items])
             for title, items, _, _, source, _ in prepared])
-    return with_balance(store, db, uid, data, calculated, draft=draft, prepared=prepared)
+    return with_balance(store, db, uid, data, calculated, draft=draft, prepared=prepared, completing=completing)
 
 
 def with_balance(store, db, uid, data, result, *, draft=None, prepared=None, completing=None):

@@ -309,14 +309,28 @@ def _token(db,uid,day,key,identity):
     return digest([uid,day,key,identity,day_revision(db,uid,day)])
 
 
+def exclusions(plan, excluded):
+    """Flag a saved menu against today's exclusions without changing or syncing the menu."""
+    from .store import FOOD_MAP
+    if not excluded:
+        return []
+    found = set()
+    for item in plan["items"]:
+        labels = FOOD_MAP[item["foodId"]]["allergen_info"]
+        found.update(labels["contains"], labels["possible"])
+    return [label for label in excluded if label in found]
+
+
 def display(db,uid,meals=None):
     from .store import FOOD_MAP,Store
+    from .next_meal import preferences
     plans = db.execute("""SELECT date,slot,data,identity FROM planned_meals
                           JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=?
                           AND meal_id IS NULL AND json_extract(data,'$.status')='planned'
                           ORDER BY date,slot""",(uid,)).fetchall()
     if not plans:
         return []
+    excluded = preferences(db, uid)["allergens"]
     if meals is None:
         meals = Store.records(db,uid,"meals",plans[0][0],plans[-1][0])
     by_day = {}
@@ -326,16 +340,78 @@ def display(db,uid,meals=None):
     for day,key,raw,identity in plans:
         p=json.loads(raw)
         matches,blocked=_matching(by_day.get(day,[]),key,p)
+        conflict = exclusions(p, excluded)
         result.append({"date":day,"key":key,"name":SLOTS[key],"start":p.get("start"),
+                       **({"planExclusions":conflict} if conflict else {}),
                        "token":_token(db,uid,day,key,identity),
                        "matchedMealIds":matches,"blockedMealIds":blocked,
                        "items":[{**v,"name":FOOD_MAP[v["foodId"]]["name"]} for v in p["items"]],
                        "totals":meal_totals(p["items"],FOOD_MAP)})
-    return result
+    return sorted(result, key=lambda p:(p["date"], p["start"] or daily_tasks.SLOTS.get(p["key"], ("", "24:00"))[1],
+                                        list(SLOTS).index(p["key"])))
+
+
+def _portions(key, plan, data):
+    items=data.get("items",plan["items"])
+    validate(key,{**plan,"items":items})
+    if [v["foodId"] for v in items]!=[v["foodId"] for v in plan["items"]]:
+        raise ValueError("菜品发生变化，请重新核对。")
+    return items
+
+
+def _serving(selected,key,items,extra,matches):
+    """Preview and confirmation share the exact dish writer and overlap rules."""
+    from .store import FOOD_MAP,DISH_REFERENCES
+    if type(extra) is not bool:
+        raise ValueError("请确认是否额外吃了一份。")
+    if matches and not extra:
+        raise ValueError("这餐已有相同食物，请关联已记餐食或确认额外吃了一份。")
+    if not matches and extra:
+        raise ValueError(_STALE)
+    dishes=[]
+    for item in items:
+        fid=item["foodId"]
+        dish=dict(name=FOOD_MAP[fid]["name"],portionGrams=item["grams"])
+        if fid in DISH_REFERENCES:
+            dish["referenceDishId"]=fid
+        else:
+            dish["items"]=[item]
+        dishes.append(dish)
+    return dict(date=selected,name=SLOTS[key],dishes=dishes)
+
+
+def _preview_id(db,uid,selected,key,token,meal,extra):
+    from .diary_sync import digest
+    from .meal_budget import version
+    return digest(["plan-portion", token, meal, extra, version(db, uid, selected, key)])
+
+
+def preview(store,db,uid,data):
+    """Only the plan seen by this user can release a reservation in this projection."""
+    from . import meal_preview, next_meal
+    from .store import day
+    if not isinstance(data,dict) or data.keys()-{"date","key","token","items","extra"}:
+        raise ValueError("请只核对计划和实吃份量。")
+    selected,key=day(data.get("date")),data.get("key")
+    if not isinstance(key,str) or key not in SLOTS or selected>date.today().isoformat():
+        raise ValueError("请核对实吃日期和餐次。")
+    row=db.execute("""SELECT data,identity FROM planned_meals JOIN meal_plan_links USING(user_id,date,slot)
+                      WHERE user_id=? AND date=? AND slot=? AND meal_id IS NULL
+                      AND json_extract(data,'$.status')='planned'""",(uid,selected,key)).fetchone()
+    if not row or data.get("token")!=_token(db,uid,selected,key,row[1]):
+        raise ValueError(_STALE)
+    plan=json.loads(row[0])
+    extra=data.get("extra",False)
+    matches,_=_matching(store.records(db,uid,"meals",selected,selected),key,plan)
+    meal=_serving(selected,key,_portions(key,plan,data),extra,matches)
+    totals=meal_preview.for_day(store,db,uid,meal,completing=key)
+    labels=exclusions(plan, next_meal.preferences(db,uid)["allergens"])
+    return dict(totals=totals["totals"],dayPreview=totals["dayPreview"],planExclusions=labels,
+                previewId=_preview_id(db,uid,selected,key,data["token"],meal,extra))
 
 
 def change(store,db,uid,data):
-    from .store import FOOD_MAP,DISH_REFERENCES,day
+    from .store import day
     from .diary_sync import digest
     if not isinstance(data,dict) or data.get("confirm") is not True:
         raise ValueError("请核对日期、餐次和份量后确认。")
@@ -379,6 +455,8 @@ def change(store,db,uid,data):
             if old:
                 if old[0]!=operation_hash or not previous or previous[1]!=old[1]:
                     raise ValueError(_STALE)
+                if plan["status"]!="planned" or previous[2] is not None:
+                    return {"ok":True,"replayed":True,"changed":True}
                 return {"ok":True,"replayed":True}
         if version_field in data:
             if (data[version_field] != meal_budget.version(db,uid,selected,key,replace=replacing)
@@ -391,13 +469,15 @@ def change(store,db,uid,data):
             new.update({k:plan[k] for k in ("start","end") if k in plan})
         elif plan and plan["status"]=="planned":
             raise ValueError("这餐已有计划。可在饮食页核对或取消后再安排。")
+        elif version_field in data and plan and plan["status"]=="done":
+            raise ValueError("这餐计划已完成。若还要安排，请选择其他餐次。")
         set_plan(db,uid,selected,key,new)
         if "requestId" in data:
             db.execute("""INSERT INTO meal_plan_requests SELECT user_id,?,?,identity FROM meal_plan_links
                           WHERE user_id=? AND date=? AND slot=?""", (request_hash,operation_hash,uid,selected,key))
         return {"ok":True}
     token=data.get("token")
-    allowed={"skip":{"items"},"eat":{"items","extra"},"link":{"mealId"}}
+    allowed={"skip":{"items"},"eat":{"items","extra","previewId"},"link":{"mealId"}}
     if (not plan or not isinstance(action,str) or action not in allowed or
             data.keys()-base-{"token"}-allowed[action] or not isinstance(token,str)
             or not re.fullmatch(r"[a-f0-9]{64}",token)):
@@ -406,12 +486,12 @@ def change(store,db,uid,data):
         raise ValueError("请确认是否额外吃了一份。")
     if action=="link" and (type(data.get("mealId")) is not int or data["mealId"]<=0):
         raise ValueError("请选择已记入的餐食。")
-    items=data.get("items",plan["items"]) if action=="eat" else None
-    if action=="eat":
-        validate(key,{**plan,"items":items})
-        if [v["foodId"] for v in items]!=[v["foodId"] for v in plan["items"]]:
-            raise ValueError("菜品发生变化，请重新核对。")
+    items=_portions(key,plan,data) if action=="eat" else None
     receipt_data=[uid,selected,key,action,token,items,data.get("mealId"),data.get("extra",False)]
+    if "previewId" in data:
+        if not isinstance(data["previewId"],str) or not re.fullmatch(r"[a-f0-9]{64}",data["previewId"]):
+            raise ValueError(_STALE)
+        receipt_data.append(data["previewId"])
     # A completed plan no longer has the revision from before confirmation.
     # Replays must also match the authority present at the original write.
     if stamp:
@@ -440,19 +520,11 @@ def change(store,db,uid,data):
             raise ValueError(_STALE)
         _complete(db,uid,selected,key,mid,receipt)
         return {"ok":True,"id":mid,"linked":True}
-    if matches and not data.get("extra"):
-        raise ValueError("这餐已有相同食物，请关联已记餐食或确认额外吃了一份。")
-    if not matches and data.get("extra"):
-        raise ValueError(_STALE)
-    dishes=[]
-    for item in items:
-        fid=item["foodId"]
-        dish=dict(name=FOOD_MAP[fid]["name"],portionGrams=item["grams"])
-        if fid in DISH_REFERENCES:
-            dish["referenceDishId"]=fid
-        else:
-            dish["items"]=[item]
-        dishes.append(dish)
-    result=store.write(db,uid,"meals","POST",None,dict(date=selected,name=SLOTS[key],dishes=dishes))
+    extra=data.get("extra",False)
+    meal=_serving(selected,key,items,extra,matches)
+    if "previewId" in data and data["previewId"]!=_preview_id(db,uid,selected,key,token,meal,extra):
+        from .meal_changes import StaleMeal
+        raise StaleMeal("份量、目标或偏好有变化，请重新核对。")
+    result=store.write(db,uid,"meals","POST",None,meal)
     _complete(db,uid,selected,key,result["id"],receipt)
     return result

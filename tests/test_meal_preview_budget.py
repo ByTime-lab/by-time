@@ -71,6 +71,80 @@ class MealBalancePreview(unittest.TestCase):
         for field in ("remaining", "available", "reserved", "completeByNutrient", "estimated", "mealCount"):
             self.assertEqual(preview[field], actual[field], field)
 
+    def menu(self, key="lunch", grams=100):
+        plan = next(p for p in meal_plans.display(self.db, 2) if p["key"] == key)
+        return dict(date=TODAY, key=key, token=plan["token"], extra=bool(plan["matchedMealIds"]),
+                    items=[dict(foodId=p["foodId"], grams=grams) for p in plan["items"]])
+
+    def consume(self, data, preview):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return meal_plans.change(self.store, self.db, 2, dict(data, action="eat", confirm=True,
+                                                                previewId=preview["previewId"]))
+
+    def test_half_rice_preview_is_read_only_releases_just_lunch_and_replays(self):
+        self.plan("lunch", 1, 200)
+        self.assertEqual([p["key"] for p in meal_plans.display(self.db, 2)], ["lunch", "dinner"])
+        item = self.menu()
+        before = self.db.total_changes
+        preview = meal_plans.preview(self.store, self.db, 2, item)
+        self.assertEqual(preview["totals"]["kcal"], 116)
+        self.assertEqual(preview["dayPreview"]["released"]["totals"]["kcal"], 232)
+        self.assertEqual(preview["dayPreview"]["planNames"], ["晚餐"])
+        self.assertEqual(preview["dayPreview"]["after"]["available"]["kcal"], 1384)
+        self.assertEqual(self.db.total_changes, before)
+        self.compare(preview["dayPreview"]["before"], self.budget())
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.consume(self.menu(grams=150), preview)
+        first = self.consume(item, preview)
+        self.assertEqual(first["id"], self.consume(item, preview)["id"])
+        self.compare(preview["dayPreview"]["after"], self.budget())
+        self.assertEqual(len(self.store.records(self.db, 2, "meals")), 1)
+
+    def test_menu_preview_rechecks_preferences_targets_and_authority(self):
+        self.plan("lunch", 2000000037, 200)
+        item = self.menu()
+        preview = meal_plans.preview(self.store, self.db, 2, item)
+        with self.db:
+            diary_records.apply_profile(self.store, self.db, 2, dict(allergens=["蛋类"]))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.consume(item, preview)
+        changed = meal_plans.preview(self.store, self.db, 2, item)
+        self.assertEqual(changed["planExclusions"], ["蛋类"])
+        with self.db:
+            diary_records.apply_targets(self.store, self.db, 2, TODAY,
+                                        dict(kcal=2100, protein=140, carbs=270, fat=70))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.consume(item, changed)
+        for wrong in (dict(items=[dict(foodId=1, grams=100)]), dict(items=[]),
+                      dict(confirmed=True), dict(extra=True), dict(extra=1), dict(date=YESTERDAY)):
+            with self.assertRaises(ValueError):
+                meal_plans.preview(self.store, self.db, 2, dict(item, **wrong))
+        with self.assertRaises(ValueError):
+            meal_plans.preview(self.store, self.db, 1, item)
+        self.assertEqual(self.budget()["mealCount"], 0)
+        final = meal_plans.preview(self.store, self.db, 2, item)
+        self.consume(item, final)
+        self.compare(final["dayPreview"]["after"], self.budget())
+
+    def test_menu_duplicate_needs_explicit_extra_even_in_preview(self):
+        self.plan("lunch", 1, 200)
+        first = self.menu()
+        preview = meal_plans.preview(self.store, self.db, 2, first)
+        self.save(self.rice(150))
+        with self.assertRaises(ValueError):
+            self.consume(first, preview)
+        with self.assertRaises(ValueError):
+            meal_plans.preview(self.store, self.db, 2, first)
+        extra = self.menu()
+        self.assertTrue(extra["extra"])
+        with self.assertRaisesRegex(ValueError, "关联"):
+            meal_plans.preview(self.store, self.db, 2, dict(extra, extra=False))
+        more = meal_plans.preview(self.store, self.db, 2, extra)
+        self.assertEqual(more["dayPreview"]["after"]["known"]["kcal"], 290)
+        self.consume(extra, more)
+        self.compare(more["dayPreview"]["after"], self.budget())
+
     def test_manual_add_edit_and_substitution_of_a_linked_meal(self):
         self.plan("lunch", 1, 200)
         saved = self.save(self.rice(200))

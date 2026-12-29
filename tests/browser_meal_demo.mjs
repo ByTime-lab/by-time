@@ -1,0 +1,121 @@
+// The demo's lunch path uses its seeded agenda, not the user's profile.
+import assert from 'node:assert/strict';
+import {runBrowser} from './browser.mjs';
+
+await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:'window.confirm=()=>true'});
+  await view(390,844);
+  await send('Page.navigate',{url});
+  const read=(selector,key='innerText')=>js('document.querySelector('+JSON.stringify(selector)+')?.'+key);
+  const shown=q=>wait(()=>read(q,'getClientRects().length'),'找不到 '+q);
+  const api=path=>js('fetch('+JSON.stringify('/api/'+path+(path.includes('?')?'&':'?')+'mode=demo')+').then(r=>r.json())');
+  async function press(q){
+    await shown(q);
+    const coords=await js('(()=>{const el=document.querySelector('+JSON.stringify(q)+');'+
+      'el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();'+
+      'const x=r.x+r.width/2,y=r.y+r.height/2;return !el.disabled&&el.contains(document.elementFromPoint(x,y))?{x,y}:null})()');
+    assert.ok(coords,'按钮被遮挡或不可操作 '+q);
+    for(const type of ['mousePressed','mouseReleased'])
+      await send('Input.dispatchMouseEvent',{type,...coords,button:'left',clickCount:1});
+  }
+  const snap=async name=>{
+    await language(name);
+    assert.ok(await js("[...document.querySelectorAll('dialog,.nut-budget,.nut-page,[data-menu],.meal-day-preview,.nut-contributions')].filter(x=>x.getClientRects().length).every(x=>x.scrollWidth<=x.clientWidth+1)"),name+' 内容溢出');
+    await shot('meal-demo-'+name);
+  };
+  const pick='[data-daily-item="lunch"] [data-task-do=select]';
+  await shown(pick);
+  const before=await api('state');
+  const day=before.today;
+  assert.equal(before.energyDay.budget.actual.kcal,511.4);
+  assert.equal(before.energyDay.budget.reserved.kcal,939);
+  const plan=({token,...value})=>value; // A real edit changes the day revision even for dinner.
+  const dinner=plan(before.plannedMeals.find(m=>m.date===day&&m.key==='dinner'));
+  await press(pick);
+  await press('[data-current-task=lunch] [data-task-do=execute]');
+  const card='[data-menu=lunch]';
+  await shown(card);
+  await shown('[data-n-confirm]');
+  await wait(()=>js('document.activeElement?.dataset.menu==="lunch"'),'从首页没有定位到午餐计划',1800);
+  await press(card+' summary');
+  const rice=card+' [data-grams="0"]', preview=card+' [data-menu-preview]';
+  await press(card+' [data-menu-half="0"]');
+  assert.equal(await read(rice,'value'),'100');
+  await wait(async()=>/本餐约 349 千卡/.test(await read(preview)),'未试算半份米饭');
+  assert.match(await read(preview),/晚餐预留 474 千卡.*可安排 865\.6 千卡/s);
+  await fill(rice,165);
+  await fill(rice,125);
+  await wait(async()=>/本餐约 378 千卡/.test(await read(preview)),'实际克数没有覆盖半份');
+  await press('[data-n-span="28"]');
+  await shown(rice);
+  assert.equal(await read(rice,'value'),'125');
+  await press(card+' [data-menu-half="0"]');
+  assert.equal(await read(rice,'value'),'100');
+  await wait(async()=>/本餐约 349 千卡/.test(await read(preview)),'重复点半份不能继续折半');
+  assert.equal((await api('state')).energyDay.budget.reserved.kcal,939);
+  await js('document.querySelector("[data-menu=lunch]").scrollIntoView({block:"center"})');
+  await snap('lunch-390');
+  await press(card+' [data-menu-action=eat]');
+  const actual=async grams=>{
+    const corrected=grams===150;
+    await wait(async()=>await read('.nut-kcal b')===(corrected?'918.4':'860.4'),'今日能量没有更新');
+    const state=await api('state'), rows=state.meals.filter(m=>m.date===day&&m.name==='午餐');
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].dishes[0].portionGrams,grams);
+    assert.equal(rows[0].dishes[0].items[0].grams,grams);
+    if(corrected)assert.equal(rows[0].dishes[0].amountSource,'weighed');
+    assert.deepEqual(state.plannedMeals.filter(m=>m.date===day).map(plan),[dinner]);
+    assert.equal(state.agenda.items.find(task=>task.key==='lunch').status,'done');
+    const budget=state.energyDay.budget;
+    assert.deepEqual(budget.actual,corrected?{kcal:918.4,protein:73.74,carbs:95.03,fat:26.81}:{kcal:860.4,protein:72.44,carbs:82.08,fat:26.66});
+    assert.deepEqual(budget.remaining,corrected?{kcal:1281.6,protein:66.26,carbs:164.97,fat:40.19}:{kcal:1339.6,protein:67.56,carbs:177.92,fat:40.34});
+    assert.deepEqual(budget.available,corrected?{kcal:807.6,protein:22.98,carbs:104.53,fat:32.71}:{kcal:865.6,protein:24.28,carbs:117.48,fat:32.86});
+    assert.deepEqual((await api('next-meal')).budget,budget);
+    for(const span of [1,7,28])assert.deepEqual((await api('energy?trend=1&date='+day+'&days='+span)).items.at(-1).budget,budget);
+    return rows[0].id;
+  };
+  const id=await actual(100);
+  const correction=async()=>{
+    await press('[data-n-source="'+id+'"]');
+    await press('[data-rv-row="'+id+'"] [data-n-portion="0"]');
+    await shown('dialog [data-items] [data-grams]');
+    await fill('dialog [data-items] [data-grams]',150);
+    await fill('dialog [data-dish-amount-source="0"]','weighed');
+    await wait(async()=>(await read('.meal-day-preview summary'))?.includes('860.4 → 918.4 千卡'),'更正预览没有反映份量调整');
+    assert.match(await read('.meal-day-preview summary'),/晚餐预留 474 千卡.*可安排 807\.6 千卡/s);
+    assert.equal((await api('state')).energyDay.budget.actual.kcal,860.4);
+    await press('dialog button[type=submit]');
+    await shown('[data-receipt=undo]');
+    assert.equal(await actual(150),id);
+  };
+  await view(1360,960);
+  await correction();
+  await snap('corrected-1360');
+  await view(320,820);
+  await press('[data-receipt=undo]');
+  assert.equal(await actual(100),id);
+  await snap('undo-320');
+  await view(390,844);
+  await correction();
+  await send('Page.reload');
+  await shown('[data-n-confirm]');
+  assert.equal(await actual(150),id);
+  await press('.nut-head [data-action=next-meal]');
+  const replace='dialog [data-nm-replace=dinner]';
+  await shown(replace);
+  const available='dialog [data-budget=available] b';
+  assert.equal(await read(available),'807.6');
+  await snap('next-390');
+  await press(replace);
+  await shown('dialog [data-nm-cancel]');
+  assert.equal(await read(available),'1,281.6');
+  await press('dialog [data-nm-cancel]');
+  await shown(replace);
+  await press('dialog [data-nm-slot=lunch]');
+  await shown('dialog [data-nm-use]');
+  assert.match(await read('dialog [data-nm-suggestions]'),/午餐计划已完成/);
+  assert.equal(await read('dialog [data-nm-plan]'),undefined);
+  await press('dialog [data-close]');
+  assert.equal(await actual(150),id);
+  console.log('演示午餐从日程到半份米饭、更正、撤销、刷新、晚餐预留与日周月回读通过。');
+},{agentDemo:true});

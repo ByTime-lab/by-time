@@ -22,7 +22,7 @@
   };
 
   const measure = (key, value) => value == null ? "暂无依据" :
-    format(value) + (key === "kcal" ? " 千卡" : " 克");
+    key === "kcal" ? value.toLocaleString("zh-CN",{maximumFractionDigits:2})+" 千卡" : format(value)+" 克";
   const share = value => format(value) + "%";
   const split = value => value.split(/[，,、；;\n]/).map(label => label.trim()).filter(Boolean);
   const value = (form, name) => form.elements[name].value === "" ? null : Number(form.elements[name].value);
@@ -37,14 +37,15 @@
     }).join('');
     const sourceRows = Object.entries(intake.amountSources).map(([source, totals]) =>
       '<li><b>'+sourceLabels[source]+'</b><span>'+Object.keys(nutrientLabels)
-        .map(key => nutrientLabels[key]+" "+measure(key, totals[key])).join(" · ")+'</span></li>').join("");
+        .map(key => nutrientLabels[key]+" "+(totals[key]==null?'待补':totals[key].toLocaleString("zh-CN",{maximumFractionDigits:2})+
+          (key==="kcal"?' 千卡':' 克'))).join(" · ")+'</span></li>').join("");
     const profileShares = data.targetShares;
     const proportions = profileShares ? '<p class="nm-target-shares">档案目标供能占比 <span>'+macros.map(key =>
       nutrientLabels[key]+' '+share(profileShares[key])).join(' · ')+'</span></p>' : '';
     return `<div class="nm-slots" role="group" aria-label="选择餐次">${slotButtons}</div>
       ${window.ByTimeNutrition.budgetMarkup(budget,mealName)}
       ${data.targetMode==="自动"?'<p class="fx-note">自动估算 · '+esc(data.targetReason)+'</p>':''}
-      ${intake.pending?`<p class="nm-alert">${intake.pending} 项营养数据待补全，未计入缺失部分。</p>`:''}
+      ${intake.pending&&(!data.provisional||budget.plans.some(p=>p.name===mealName))?`<p class="nm-alert">${intake.pending} 项营养数据待补全，未计入缺失部分。</p>`:''}
       <details class="nm-breakdown"><summary>目标与摄入来源</summary>${proportions}<ul>${sourceRows||'<li>暂无已知摄入</li>'}</ul>
       <p class="fx-note">称重和包装标示的是份量，营养按参考值估算。</p></details>`;
   }
@@ -67,7 +68,8 @@
       esc(prefs.maxMinutes)+'" placeholder="不限"></label></div>'+
       '<fieldset class="nm-equipment"><legend>可用厨具</legend>'+tools+'</fieldset>'+
       '<p class="fx-note">多个名称用逗号分隔。预算按登记价格估算，已有食材用于调整推荐顺序。</p>'+
-      '<button type="submit" class="fx-btn fx-secondary" data-nm-save>保存偏好</button></form></details>';
+      '<div class="nm-pref-actions"><button type="reset" class="nm-exclude" hidden>放弃修改</button>'+
+      '<button type="submit" class="fx-btn fx-secondary" data-nm-save>保存偏好</button></div></form></details>';
   }
 
   function macroMarkup(row) {
@@ -101,9 +103,10 @@
       '<p>按建议份量估算已匹配食材的营养贡献。</p><div class="nm-micro-sources">'+details+'</div></details>';
   }
 
-  function suggestionMarkup(row, budget, index, count, replacing) {
+  function suggestionMarkup(row, budget, index, count, replacing, completed) {
     const cooking = row.cookingMinutes ? "备餐约 "+format(row.cookingMinutes[0])+" 至 "+format(row.cookingMinutes[1])+" 分钟" : "";
-    const price = row.price != null ? "约 "+format(row.price)+" 元" : budget != null ? "价格待登记" : "";
+    const price = row.price != null ? "约 "+row.price.toLocaleString('zh-CN',{maximumFractionDigits:2})+" 元" :
+      budget != null ? "未登记价格，需核对预算" : "";
     const facts = [cooking, row.equipment, price,
       row.patternFocus?.length && '符合选菜特点 · '+row.patternFocus.join('、'),
       row.pantryMatches.length && '已有食材 · '+row.pantryMatches.join('、')].filter(Boolean);
@@ -123,7 +126,7 @@
       '<form class="nm-price" data-nm-price="'+row.id+'" novalidate><label class="fx-field"><span>每百克价格（元）</span>'+
       '<input type="number" name="price" min="0" max="1000" step=".01" value="'+esc(row.pricePer100g)+'"></label>'+
       '<button type="submit" class="fx-btn fx-secondary">保存价格</button></form></details>'+
-      (replacing?'':'<button type="button" class="nm-exclude" data-nm-plan="'+row.id+'">放入用餐计划</button>')+
+      (replacing||completed?'':'<button type="button" class="nm-exclude" data-nm-plan="'+row.id+'">放入用餐计划</button>')+
       '<button class="nm-exclude" type="button" data-nm-dislike="'+row.id+'" aria-label="不喜欢'+esc(row.name)+'">不喜欢</button></div></article>';
   }
 
@@ -150,19 +153,21 @@
 
   function suggestionsMarkup(data) {
     const {plans,released}=data.budget, held=plans.find(p=>p.name===data.mealName);
-    if(held&&data.status!=='completed')return `<div class="nm-held">
-      <span>${held.name}已预留 ${measure('kcal',held.totals.kcal)}</span>
+    const exclusions=window.ByTimeNutrition.planAlert(data);
+    if(held&&data.status!=='completed')return exclusions+`<div class="nm-held">
+      <span>${held.start?esc(held.start)+' ':''}${held.name}已安排</span>
       <button type="button" class="fx-btn fx-secondary" data-nm-replace="${held.key}">换一餐</button>
       <button type="button" class="fx-btn fx-primary" data-n-plan-source="${held.key}">核对实吃</button></div>`;
     const replacing=released?`<div class="nm-held" role="status">
       <span>替换预览 · 原${released.name} ${measure('kcal',released.totals.kcal)} 暂不预留</span>
       <button type="button" class="fx-btn fx-secondary" data-nm-cancel>保留原计划</button></div>`:'';
     const filter = data.selected_pattern?.recommendation_mode === 'meal_filter';
-    const warning=data.provisional?'<p class="nm-alert">仅按已知小计选菜，未算入待补全的食物。请先核对份量。</p>':'';
+    const warning=data.provisional?'<p class="nm-alert">'+data.intake.pending+' 项营养数据待补全，仅按已知小计选菜。</p>':'';
     const focus=data.incompleteIds?.length
       ?'<button class="fx-btn fx-secondary" type="button" data-nm-complete>'+(data.incompleteIds.length===1?'补全这餐':'核对当天餐食')+'</button>':'';
-    return replacing+warning+focus+(data.suggestions.length
-      ? data.suggestions.map((row,i)=>suggestionMarkup(row,data.preferences.budget,i,data.suggestions.length,released)).join('')
+    const completed=data.slotCompleted&&data.suggestions.length?'<p class="fx-note">'+esc(data.mealName)+'计划已完成。可补记实吃，另排请选择其他餐次。</p>':'';
+    return exclusions+replacing+completed+warning+focus+(data.suggestions.length
+      ? data.suggestions.map((row,i)=>suggestionMarkup(row,data.preferences.budget,i,data.suggestions.length,released,data.slotCompleted)).join('')
       : '<p class="fx-note" data-nm-empty>'+esc(filter && data.status === 'no_match'
         ? '在当前饮食模式和备餐条件下暂无匹配菜品。可调整条件或手动记录。'
         : statuses[data.status] || '目前没有可推荐的菜品。')+'</p>');
@@ -200,6 +205,38 @@
       layer.body.querySelector('[data-nm-suggestions]').innerHTML = suggestionsMarkup(data);
     }
 
+    // A suggestion and its preference form must come from the same read.
+    // Keep a conflicting draft visible, but never attach a new version to it.
+    function askToReload(message){
+      if(!layer.dialog.isConnected)return;
+      const area=layer.body.querySelector('[data-nm-suggestions]');
+      if(!area){layer.error(message);return}
+      const note=document.createElement('p');
+      note.className='nm-alert';
+      note.dataset.nmConflict='';
+      note.setAttribute('role','alert');
+      note.textContent=message;
+      const reload=document.createElement('button');
+      reload.type='button';
+      reload.className='fx-btn fx-secondary';
+      reload.dataset.nmReload='';
+      reload.textContent='读取最新偏好和余量';
+      reload.onclick=async()=>{
+        if(working)return;
+        working=true;
+        reload.disabled=true;
+        replace=null;
+        layer.error('');
+        try{await render('已读取最新设置，请核对排除项。',true)}
+        finally{working=false;reload.disabled=false}
+      };
+      area.replaceChildren(note,reload);
+      area.hidden=false;
+      layer.error('');
+      reload.focus();
+      area.scrollIntoView({block:'center'});
+    }
+
     async function render(message = "", expanded = false) {
       try {
         const [data,patterns] = await Promise.all([getRecommendations(patternId),catalog]);
@@ -213,7 +250,27 @@
         const select = layer.body.querySelector('[data-nm-pattern]');
         select.value = patterns.some(pattern => pattern.id === patternId) ? patternId : '';
         displaySuggestions(data,patterns);
+        const discard=form.querySelector('[type=reset]');
+        const area=layer.body.querySelector('[data-nm-suggestions]');
+        const hasEdits=()=>!discard.hidden;
+        const reviewEdits=()=>{
+          if(!hasEdits())return false;
+          layer.error('偏好还未保存，请先保存或放弃修改。');
+          form.closest('details').open=true;
+          form.querySelector('[data-nm-save]').focus();
+          return true;
+        };
+        form.oninput=()=>{
+          discard.hidden=false;
+          if(!area.querySelector('[data-nm-reload]'))area.hidden=true;
+        };
+        form.onreset=()=>{
+          discard.hidden=true;
+          layer.error('');
+          area.hidden=false;
+        };
         async function preview(requested,slot=mealSlot,release=replace,refocus=false) {
+          if(working||reviewEdits()){select.value=patternId;return}
           const request = ++version;
           const saveButton = form.querySelector('[data-nm-save]');
           filtering = true;
@@ -224,6 +281,11 @@
           try {
             const results = await getRecommendations(requested,slot,release);
             if (request !== version || !layer.dialog.isConnected) return;
+            if(data.preferenceVersion!==results.preferenceVersion){
+              select.value=patternId;
+              askToReload('饮食偏好已变化，原建议已停用。');
+              return;
+            }
             patternId = requested;
             displaySuggestions(results,patterns);
             if(refocus)layer.body.querySelector('[data-nm-slot][aria-pressed=true]')?.focus({preventScroll:true});
@@ -242,6 +304,7 @@
         select.onchange = () => preview(select.value);
         form.onsubmit = event => {
           event.preventDefault();
+          if(!form.reportValidity())return;
           save({
             dislikes: split(form.elements.dislikes.value), pantry: split(form.elements.pantry.value),
             budget: value(form,"budget"), maxMinutes: value(form,"maxMinutes"),
@@ -253,12 +316,15 @@
           const priceForm = event.target.closest('[data-nm-price]');
           if (!priceForm) return;
           event.preventDefault();
+          if(reviewEdits()||!priceForm.reportValidity())return;
           save({priceUpdate:{id:Number(priceForm.dataset.nmPrice),value:value(priceForm,'price')}},
             priceForm.elements.price.value === '' ? '已清除这道菜的价格。' : '价格已保存。');
         };
         layer.body.onclick = async event => {
           const button = event.target.closest("button");
           if (!button || working) return;
+          if(button.hasAttribute('data-nm-reload')||form.contains(button))return;
+          if(reviewEdits())return;
           if(button.dataset.nmSlot)return preview(patternId,slots[button.dataset.nmSlot],null,true);
           if(button.dataset.nmReplace)return preview(patternId,mealSlot,button.dataset.nmReplace,true);
           if(button.hasAttribute('data-nm-cancel'))return preview(patternId,mealSlot,null,true);
@@ -301,9 +367,24 @@
                 await ctx.refresh();
                 ctx.toast?.(saved.changed?'这份计划已变动，请到饮食页核对。':replace?'已替换'+mealSlot+'计划。':'已放入用餐计划，可在饮食页核对。');
               }catch{ctx.toast?.('计划已保存，请刷新查看。')}
-            }catch(e){layer.error(e.message||'计划未保存，请重试。')}
+            }catch(e){
+              if(e.status===409||e.status===400)askToReload(e.message);
+              else layer.error(e.message||'计划未保存，请重试。');
+            }
             finally{working=false;button.disabled=false}
           } else if (row && button.matches("[data-nm-use],[data-nm-adjust]")) {
+            working=true;
+            button.disabled=true;
+            try{
+              const checked=await getRecommendations(patternId);
+              if(!layer.dialog.isConnected||reviewEdits())return;
+              if(checked.budgetVersion!==activeData.budgetVersion ||
+                 !checked.suggestions.some(item=>item.id===row.id&&item.grams===row.grams)){
+                askToReload('偏好、目标或记录已变化，请重新选菜。');
+                return;
+              }
+            }catch(e){layer.error(e.message);return}
+            finally{working=false;button.disabled=false}
             const current = {...ctx,entryDate:selected,mealSlot};
             window.ByTimeFeatures.open("suggested-meal",current,{...row,mealName:activeData.mealName});
             if(button.dataset.nmAdjust)requestAnimationFrame(()=>document.querySelector('dialog[open] [data-dish-portion]')?.select());
@@ -318,7 +399,7 @@
           }
         };
       } catch (error) {
-        if (layer.dialog.isConnected) layer.error(error.message);
+        if (layer.dialog.isConnected) askToReload(error.message);
       }
     }
 
@@ -326,13 +407,16 @@
       if (working || filtering) return;
       working = true;
       layer.error("");
-      const buttons = [...layer.body.querySelectorAll('button, [data-nm-pattern]:enabled')];
+      const buttons = [...layer.body.querySelectorAll('button:enabled, input:enabled, [data-nm-pattern]:enabled')];
       buttons.forEach(button => button.disabled = true);
       try {
-        await ctx.api("next-meal/preferences",{method:"PUT",body:JSON.stringify(settings)});
+        await ctx.api("next-meal/preferences",{method:"PUT",body:JSON.stringify({...settings,
+          preferenceVersion:activeData.preferenceVersion})});
+        if(settings.allergens)await ctx.refresh().catch(()=>ctx.toast?.('偏好已保存，请刷新查看原计划。'));
         if (layer.dialog.isConnected) await render(message,expanded);
       } catch (error) {
-        if (layer.dialog.isConnected) layer.error(error.message);
+        if (error.status===409)askToReload(error.message);
+        else if (layer.dialog.isConnected) layer.error(error.message);
       } finally {
         buttons.forEach(button => button.disabled = false);
         working = false;
