@@ -364,10 +364,16 @@
               const saved=await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action,...guard,confirm:true,
                 requestId:attempts.get(intent),journalVersion,items:[{foodId:row.id,grams:row.grams}]})});
               layer.finish();
-              try{
-                await ctx.refresh();
-                ctx.toast?.(saved.changed?'这份计划已变动，请到饮食页核对。':replace?'已替换'+mealSlot+'计划。':'已放入用餐计划，可在饮食页核对。');
-              }catch{ctx.toast?.('计划已保存，请刷新查看。')}
+              const next=await ctx.refresh().catch(()=>null);
+              if(!ctx.isCurrent())return;
+              if(!next||!saved.planToken&&!saved.changed){
+                ctx.toast?.('已收到回执，请刷新后核对计划。');
+                return;
+              }
+              const plan=next.plannedMeals.find(p=>p.date===selected&&p.key===key);
+              const verified=!saved.changed&&next.journalVersion===journalVersion&&plan&&
+                plan.token===saved.planToken&&plan.items.length===1&&plan.items[0].foodId===row.id&&plan.items[0].grams===row.grams;
+              ctx.toast?.(!verified?'这份计划已变动，请到饮食页核对。':replace?'已替换'+mealSlot+'计划。':'已放入用餐计划，可在饮食页核对。');
             }catch(e){
               if(e.status===409||e.status===400)askToReload(e.message);
               else layer.error(e.message||'计划未保存，请重试。');

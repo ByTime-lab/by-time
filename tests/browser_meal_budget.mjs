@@ -110,6 +110,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,language,shot,url}) => {
   await check(dialog,750,0,750);
   await click('dialog[open] [data-nm-plan]');
   await wait(async()=>!await exists('dialog[open]'),'替换菜单未成功');
+  await wait(async()=>/已替换午餐计划/.test(await text('#shell-toast')),'未核对午餐新计划和份量');
   const after=await state(), budget=after.energyDay.budget;
   assert.equal(after.meals.filter(m=>m.date===today).length,2);
   assert.equal(budget.actual.kcal,1450);

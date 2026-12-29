@@ -335,6 +335,26 @@ class MealBudgetTests(unittest.TestCase):
         self.assertEqual(self.change("eat", **receipt)["id"], result["id"])
         self.assertEqual(len(self.meals()), 1)
 
+    def test_adoption_receipt_tracks_plan_revision_including_identical_replacement(self):
+        self.write()
+        add = dict(action="add", items=fish(560), requestId=str(uuid4()),
+                   budgetVersion=self.advice(slot="晚餐")["budgetVersion"])
+        receipt = self.change(**add)
+        self.assertEqual(receipt["planToken"], self.plan()["token"])
+        self.assertEqual(self.change(**add)["planToken"], receipt["planToken"])
+        replace = dict(action="replace",items=fish(400),requestId=str(uuid4()),
+                       token=self.advice(slot="晚餐",replace="dinner")["replacementToken"])
+        swapped = self.change(**replace)
+        self.assertNotEqual(swapped["planToken"],receipt["planToken"])
+        self.assertEqual(swapped["planToken"], self.plan()["token"])
+        self.assertEqual(self.change(**replace)["planToken"], swapped["planToken"])
+        self.change("skip",token=swapped["planToken"])
+        self.change("add",items=fish(400))
+        self.assertNotEqual(self.plan()["token"],swapped["planToken"])
+        with self.assertRaises(ValueError):
+            self.change(**replace)
+        self.assertEqual(len(self.meals()), 1)
+
     def test_concurrent_requests_and_newer_additions_do_not_overwrite_a_plan(self):
         draft = self.advice(slot="午餐")
         self.change("add", items=fish(560))

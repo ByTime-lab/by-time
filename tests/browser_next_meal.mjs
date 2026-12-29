@@ -306,6 +306,34 @@ await runBrowser(async ({js,send,url,view,click,wait,language,shot,fill,submit})
   await api('meal-plans','POST',{date:today,key:'lunch',action:'add',items:[{foodId:2000000037,grams:140}],confirm:true});
   await js('location.hash="#nutrition"');
   await fresh();
+  // The server accepted the plan. A concurrent skip and identical-looking
+  // re-add must invalidate this window's success message.
+  await open();
+  await click('dialog [data-nm-slot="snack"]');
+  await wait(()=>shown('dialog [data-nm-plan]'),'未显示加餐的可选菜品');
+  await js(`(()=>{
+    const native=window.fetch;
+    window.fetch=async(...args)=>{
+      const result=await native(...args);
+      if(new URL(args[0],location.href).pathname==='/api/meal-plans'&&args[1]?.method==='POST'&&result.ok){
+        window.fetch=native;
+        const {date,key,items}=JSON.parse(args[1].body);
+        const second=body=>native('/api/meal-plans?mode=personal',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({date,key,confirm:true,...body})});
+        const state=await native('/api/state?mode=personal').then(r=>r.json());
+        const plan=state.plannedMeals.find(p=>p.key===key&&p.date===date);
+        window.menuReadded=(await second({action:'skip',token:plan.token})).ok&&(await second({action:'add',items})).ok;
+      }
+      return result;
+    };
+  })()`);
+  await click('dialog [data-nm-plan]');
+  await wait(()=>js('window.menuReadded'),'没有重现另一窗口重新采纳相同菜单');
+  await wait(async()=>!await shown('dialog[open]'),'采纳计划后没有返回');
+  await wait(async()=>/已变动|已放入/.test(await read('#shell-toast')),'没有计划回执');
+  assert.match(await read('#shell-toast'),/已变动/);
+  assert.equal((await api('meals')).items.length,2);
+  assert.equal((await api('state')).plannedMeals.filter(p=>p.key==='snack'&&p.date===today).length,1);
   const changeGrant=async(action,info={})=>{
     await click(planned+'summary');
     await fill(grams,89);

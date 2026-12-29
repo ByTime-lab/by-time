@@ -543,7 +543,8 @@ def change(store,db,uid,data):
                     raise ValueError(_STALE)
                 if plan["status"]!="planned" or previous[2] is not None:
                     return {"ok":True,"replayed":True,"changed":True}
-                return {"ok":True,"replayed":True}
+                return {"ok":True,"replayed":True,
+                        **({"planToken":_token(db,uid,selected,key,old[1])} if version_field in data else {})}
         if version_field in data:
             if (data[version_field] != meal_budget.version(db,uid,selected,key,replace=replacing)
                     or db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid,selected)).fetchone()):
@@ -561,6 +562,11 @@ def change(store,db,uid,data):
         if "requestId" in data:
             db.execute("""INSERT INTO meal_plan_requests SELECT user_id,?,?,identity FROM meal_plan_links
                           WHERE user_id=? AND date=? AND slot=?""", (request_hash,operation_hash,uid,selected,key))
+        if version_field in data:
+            # Same food and grams may refer to a different plan after a skip
+            # and re-add. Reuse the open card's revision for the UI read-back.
+            row = _open_plan(db, uid, selected, key)
+            return {"ok":True,"planToken":_token(db,uid,selected,key,row[0])}
         return {"ok":True}
     token=data.get("token")
     allowed={"skip":{"items"},"eat":{"items","extra","previewId"},"link":{"mealId"}}

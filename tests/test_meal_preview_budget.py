@@ -161,6 +161,24 @@ class MealBalancePreview(unittest.TestCase):
         self.assertEqual(self.budget()["mealCount"], 1)
         self.assertEqual(self.budget()["reserved"]["kcal"], 932)
 
+    def test_old_single_food_payload_cannot_downgrade_recipe_to_a_weighed_ingredient(self):
+        # A whole recipe cannot be a raw ingredient. Weighing its mass
+        # does not turn its reference composition into a measurement.
+        recipe = dict(name="番茄炒蛋", amountSource="weighed", items=[dict(foodId=2000000037,grams=150)])
+        data = dict(date=TODAY, name="午餐", dishes=[recipe])
+        with self.assertRaises(ValueError):
+            self.preview(data)
+        with self.assertRaises(ValueError):
+            self.submit(data)
+        recipe.pop("items")
+        recipe.update(referenceDishId=2000000037,portionGrams=150)
+        checked = self.preview(data)
+        self.assertTrue(checked["after"]["estimated"])
+        item = self.save(data)
+        self.assertEqual(self.budget()["status"], "estimated")
+        self.save(self.rice(130), item)
+        self.assertEqual(self.budget()["status"], "complete")
+
     def test_manual_choice_is_bound_to_offered_portion_day_profile_and_grant(self):
         packet, _ = self.manual_lunch()
         for change in (dict(completeMealPlan=True), dict(completeMealPlan=None), self.rice(151),
