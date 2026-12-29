@@ -89,6 +89,49 @@ test('核对有效后用户收回本次确认，不能继续提交',async()=>{
   assert.equal(f.writes().length,0);
 });
 
+test('训练适配器直接调用时，最后核对期间撤回确认会阻止提交、重试和撤销',async()=>{
+  for(const action of ['confirm','retry','undo']){
+    const {f,a,p}=await ready('step');
+    let handle=p;
+    if(action==='retry'){
+      f.before=tool=>{if(tool==='step')throw Error('合成断线')};
+      handle=await a.confirm(p,yes);
+      f.before=null;
+      assert.equal(handle.status,'pending');
+    }
+    if(action==='undo'){
+      handle=await a.confirm(p,yes);
+      assert.equal(handle.undoable,true);
+    }
+    const opts={confirm:true},version=f.day().version,writes=f.writes().length;
+    let checks=0;
+    f.after=k=>{if(k==='connect'&&++checks===2)opts.confirm=false};
+    const out=await a[action](handle,opts);
+    assert.equal(checks,2,action);
+    assert.equal(out.status,'authorization',action);
+    assert.equal(f.writes().length,writes,action);
+    assert.equal(f.day().version,version,action);
+    f.after=null;
+    assert.notEqual((await a[action](handle,yes)).status,'saved');
+    assert.equal(f.writes().length,writes,action);
+  }
+});
+
+test('训练确认在最后核对时变成访问器或增加字段，阻止写入且不执行其内容',async()=>{
+  for(const change of ['accessor','extra']){
+    const {f,a,p}=await ready('step'),opts={confirm:true};
+    let checks=0,reads=0;
+    f.after=k=>{
+      if(k!=='connect'||++checks!==2)return;
+      if(change==='extra')opts.other=true;
+      else Object.defineProperty(opts,'confirm',{get(){reads++;return true}});
+    };
+    assert.equal((await a.confirm(p,opts)).status,'authorization');
+    assert.equal(f.writes().length,0);
+    assert.equal(reads,0);
+  }
+});
+
 test('确认边界缺少失败组字段或服务声明，连一次旧格式写入都不发送',async()=>{
   for(const missing of ['schema','capability']){
     const f=attempts(fixture());

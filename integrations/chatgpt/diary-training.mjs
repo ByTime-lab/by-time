@@ -1403,12 +1403,12 @@ export function createTraining(host){
     if(!reversal)return freeze(reply);
     return remember(receipts,reply,s,{before:after,op:reversal,today:state.today,undo:true});
   }
-  async function commit(s,state){
+  async function commit(s,state,confirmed){
     const {op}=state;
     verifyAttemptFields(s,op);
     s.allow(op.tool,true);
     let ack;
-    try{ack=await s.call(op.tool,op.args,true)}
+    try{ack=await s.call(op.tool,op.args,true,confirmed)}
     catch(error){
       const status=problem(error);
       if(['rejected','authorization','unsupported','conflict'].includes(status))return result(status);
@@ -1417,8 +1417,13 @@ export function createTraining(host){
     return finish(s,state,ack,false);
   }
   async function run(map,reply,approval,retry=false){
-    approval=input(approval);
-    require(exact(approval,['confirm'])&&approval.confirm===true);
+    const options=input(approval);
+    require(exact(options,['confirm'])&&options.confirm===true);
+    // A direct caller can withdraw this approval while history or the final
+    // connection check is in flight. Never retain it on a retry receipt.
+    const confirmed=()=>{
+      try{return equal(input(approval),options)}catch{return false}
+    };
     const state=map.get(reply);
     require(state&&!state.busy&&(map===staged||(retry?reply.status==='pending':reply.status==='saved'&&state.undo)));
     const invalidate=()=>{
@@ -1463,7 +1468,7 @@ export function createTraining(host){
       current??=await readDay(s,before.date);
       require(equal(before,current),'conflict');
       invalidate();
-      return await commit(s,state);
+      return await commit(s,state,confirmed);
     }catch(e){
       if(['conflict','authorization','unsupported','rejected'].includes(problem(e)))invalidate();
       throw e;
