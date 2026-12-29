@@ -100,6 +100,79 @@ class MealBalancePreview(unittest.TestCase):
         self.assertEqual(first["id"], self.consume(item, preview)["id"])
         self.compare(preview["dayPreview"]["after"], self.budget())
         self.assertEqual(len(self.store.records(self.db, 2, "meals")), 1)
+        self.assertIsNone(self.store.records(self.db, 2, "meals")[0]["dishes"][0]["amountSource"])
+
+    def test_explicit_estimate_stays_with_the_portion_not_the_plan(self):
+        plan = [dict(foodId=1, grams=200), dict(foodId=2, grams=100)]
+        with self.db:
+            meal_plans.set_plan(self.db, 2, TODAY, "lunch", dict(status="planned", items=plan))
+        old = self.menu()
+        data = dict(old, items=[dict(old["items"][0], amountSource="estimate"), old["items"][1]])
+        changes = self.db.total_changes
+        for bad in ("weighed", "photo", "recipe", "label", False, None, [], {}):
+            with self.subTest(source=bad), self.assertRaises(ValueError):
+                meal_plans.preview(self.store, self.db, 2,
+                    dict(data, items=[dict(data["items"][0], amountSource=bad), data["items"][1]]))
+        with self.assertRaises(ValueError):
+            meal_plans.validate("lunch", dict(status="planned", items=data["items"]))
+        preview = meal_plans.preview(self.store, self.db, 2, data)
+        self.assertTrue(preview["dayPreview"]["after"]["estimated"])
+        self.assertFalse(meal_plans.preview(self.store, self.db, 2, old)["dayPreview"]["after"]["estimated"])
+        self.assertEqual(self.db.total_changes, changes)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.consume(old, preview)
+        with self.assertRaises(ValueError), self.db:
+            meal_plans.change(self.store, self.db, 2, dict(data, confirm=True, action="eat"))
+        result = self.consume(data, preview)
+        self.assertEqual(self.consume(data, preview)["revision"], result["revision"])
+        self.compare(preview["dayPreview"]["after"], self.budget())
+        self.assertEqual(self.budget()["status"], "estimated")
+        with self.db:
+            meals, hidden = diary_records.collect(self.store, self.db, 2, TODAY, TODAY, ["meals"], False)
+        self.assertFalse(hidden)
+        self.assertEqual(meals[TODAY]["menu","lunch"], dict(items=plan, status="done"))
+        meal, = [v for (kind,_),v in meals[TODAY].items() if kind=="meal"]
+        self.assertEqual(meal["dishes"][0]["amountSource"], "estimate")
+        self.assertNotIn("amountSource", meal["dishes"][0]["items"][0])
+        self.assertNotIn("amountSource", meal["dishes"][1])
+        self.assertEqual(diary_records.checked_meal(meal,TODAY)["dishes"],meal["dishes"])
+        with self.assertRaises(ValueError):
+            self.consume(old,preview)
+
+    def test_estimate_does_not_follow_the_same_plan_to_another_day_or_grant(self):
+        self.plan("lunch", 1, 200)
+        with self.db:
+            meal_plans.set_plan(self.db, 2, YESTERDAY, "lunch",
+                                dict(status="planned", items=[dict(foodId=1, grams=200)]))
+
+        def request(day):
+            plan = next(p for p in meal_plans.display(self.db, 2) if p["date"] == day and p["key"] == "lunch")
+            return dict(date=day, key="lunch", token=plan["token"],
+                        items=[dict(foodId=1, grams=100, amountSource="estimate")])
+
+        today = request(TODAY)
+        preview = meal_plans.preview(self.store, self.db, 2, today)
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.consume(request(YESTERDAY), preview)
+        with self.db:
+            self.db.execute("INSERT INTO diary_grant_stamps VALUES(2,?)", (uuid4().hex,))
+        with self.assertRaises(ValueError):
+            meal_plans.preview(self.store, self.db, 2, today)
+        with self.assertRaises(ValueError):
+            self.consume(today, preview)
+        self.assertEqual(self.budget()["mealCount"], 0)
+        fresh = request(TODAY)
+        verified = meal_plans.preview(self.store, self.db, 2, fresh)
+        saved = self.consume(fresh, verified)
+        self.assertEqual(self.consume(fresh, verified)["revision"], saved["revision"])
+        with self.db:
+            self.db.execute("UPDATE diary_grant_stamps SET version=? WHERE user_id=2", (uuid4().hex,))
+        with self.assertRaises(ValueError):
+            self.consume(fresh, verified)
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.assertTrue(self.budget()["estimated"])
+        self.assertEqual(self.budget(YESTERDAY)["mealCount"], 0)
+        self.assertEqual(self.budget(YESTERDAY)["reserved"]["kcal"], 232)
 
     def test_menu_preview_rechecks_preferences_targets_and_authority(self):
         self.plan("lunch", 2000000037, 200)

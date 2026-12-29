@@ -304,7 +304,7 @@
       '<section data-menu-allergens>'+planAlert(p)+'</section><details><summary>核对实际份量</summary><div class="nut-plan-rows">'+
       p.items.map((item,i)=>'<div><label for="nut-'+p.key+'-'+i+'">'+html(item.name)+'<small>计划 '+fmt(item.grams,2)+' 克</small></label>'+
         '<input id="nut-'+p.key+'-'+i+'" type="number" inputmode="decimal" min=".1" max="10000" step=".01" required data-grams="'+i+'" value="'+item.grams+'">'+
-        '<button type="button" class="nut-small" data-menu-half="'+i+'" aria-label="'+html(item.name)+'只吃计划的一半" '+(item.grams<.2?'disabled':'')+'>半份</button></div>').join('')+
+        '<button type="button" class="nut-small" data-menu-half="'+i+'" aria-pressed="false" aria-label="'+html(item.name)+'按计划估算半份" '+(item.grams<.2?'disabled':'')+'>半份</button></div>').join('')+
       '</div><button type="button" data-menu-reset class="nut-text">恢复计划份量</button></details>'+
       '<section data-menu-preview aria-live="polite"></section>'+
       linkOptions(p,ctx)+'<footer>'+
@@ -318,15 +318,18 @@
     const slotRevision=plan.date===ctx.state.today&&ctx.state.agenda?.items.find(t=>t.key===plan.key)?.revision;
     const original=JSON.stringify(plan.items.map(i=>[i.foodId,i.grams]));
     const fields=[...card.querySelectorAll('[data-grams]')],details=card.querySelector('details');
+    const halves=[...card.querySelectorAll('[data-menu-half]')];
+    const estimated=i=>halves[i].getAttribute('aria-pressed')==='true';
     const note=card.querySelector('[data-menu-preview]');
     const invalid=()=>fields.find(el=>!el.validity.valid);
     const intent=()=>({date:plan.date,key:plan.key,token:plan.token,
-      items:plan.items.map((item,i)=>({foodId:item.foodId,grams:fields[i].valueAsNumber})),
+      items:plan.items.map((item,i)=>({foodId:item.foodId,grams:fields[i].valueAsNumber,...(estimated(i)?{amountSource:'estimate'}:{})})),
       extra:!!plan.matchedMealIds?.length});
-    const names=()=>plan.items.map((item,i)=>item.name+' '+(fields[i].value||'—')+' 克').join('、');
+    const names=()=>plan.items.map((item,i)=>item.name+(estimated(i)?' 约 ':' ')+(fields[i].value||'—')+' 克').join('、');
     function remember(){
       if(fields.every((el,i)=>el.valueAsNumber===plan.items[i].grams))p.menus.delete(key);
-      else p.menus.set(key,{token:plan.token,slotRevision,original,open:details.open,values:fields.map(el=>el.value)});
+      else p.menus.set(key,{token:plan.token,slotRevision,original,open:details.open,
+        values:fields.map((el,i)=>({value:el.value,estimate:estimated(i)}))});
     }
     const current=()=>card.isConnected&&ctx.isCurrent()&&p.selected===plan.date;
     let request, timer, saving=false;
@@ -366,7 +369,10 @@
       if(!invalid())timer=setTimeout(preview,180);
     }
     function restore(open){
-      fields.forEach((input,i)=>input.value=draft.values[i]);
+      fields.forEach((input,i)=>{
+        input.value=draft.values[i].value;
+        halves[i].setAttribute('aria-pressed',String(draft.values[i].estimate));
+      });
       details.open=open;
       changed();
     }
@@ -387,14 +393,22 @@
       if(p.menus.get(key)?.token===plan.token)remember();
       if(details.open&&!draft)preview();
     };
-    details.oninput=changed;
+    details.oninput=e=>{
+      if(!e.target.matches('[data-grams]'))return;
+      halves[Number(e.target.dataset.grams)].setAttribute('aria-pressed','false');
+      changed();
+    };
     details.onclick=e=>{
       const b=e.target.closest('button');
       if(!b||saving)return;
-      if(b.hasAttribute('data-menu-reset'))fields.forEach((el,i)=>el.value=plan.items[i].grams);
+      if(b.hasAttribute('data-menu-reset'))fields.forEach((el,i)=>{
+        el.value=plan.items[i].grams;
+        halves[i].setAttribute('aria-pressed','false');
+      });
       else if(b.hasAttribute('data-menu-half')){
         const i=Number(b.dataset.menuHalf);
         fields[i].value=Math.round(Math.round(plan.items[i].grams*100)/2)/100;
+        b.setAttribute('aria-pressed','true');
       }else return;
       changed();
     };

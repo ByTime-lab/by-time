@@ -203,6 +203,7 @@ html[data-theme=light] .nut-chart-goal strong[data-over=true]{color:#9a480d}
 .nut-plan-rows small{display:block}
 .nut-plan-rows input{font-size:16px;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:7px;text-align:center;color:var(--text)}
 .nut-plan-rows :is(button,input){min-height:40px;padding:4px 7px}
+.nut-plan-rows [aria-pressed=true]{color:var(--lime);border-color:var(--lime);background:var(--olive)}
 .nut-meal [data-menu-preview]:not(:empty){margin-bottom:9px;padding:8px 10px;background:var(--olive);border-radius:7px;font-size:12px;font-variant-numeric:tabular-nums;line-height:1.65;overflow-wrap:anywhere}
 .nut-meal [data-menu-preview] b{font-size:14px;color:var(--lime)}
 .nut-meal [data-menu-preview] div{border-top:1px solid var(--line);margin-top:4px;padding-top:4px}

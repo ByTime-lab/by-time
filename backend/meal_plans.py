@@ -358,7 +358,16 @@ def display(db,uid,meals=None):
 
 def _portions(key, plan, data):
     items=data.get("items",plan["items"])
-    validate(key,{**plan,"items":items})
+    # Source is a property of an actual serving. It never belongs to the
+    # accepted menu. Old clients omit it; a gram value alone is not evidence.
+    if not isinstance(items,list) or len(items)!=len(plan["items"]):
+        raise ValueError("请核对每项食物的实吃份量。")
+    portions=[]
+    for item in items:
+        if not isinstance(item,dict) or ("amountSource" in item and item["amountSource"]!="estimate"):
+            raise ValueError("请核对实吃份量的依据。")
+        portions.append({k:v for k,v in item.items() if k!="amountSource"})
+    validate(key,{**plan,"items":portions})
     if [v["foodId"] for v in items]!=[v["foodId"] for v in plan["items"]]:
         raise ValueError("菜品发生变化，请重新核对。")
     return items
@@ -377,10 +386,12 @@ def _serving(selected,key,items,extra,matches):
     for item in items:
         fid=item["foodId"]
         dish=dict(name=FOOD_MAP[fid]["name"],portionGrams=item["grams"])
+        if item.get("amountSource"):
+            dish["amountSource"]=item["amountSource"]
         if fid in DISH_REFERENCES:
             dish["referenceDishId"]=fid
         else:
-            dish["items"]=[item]
+            dish["items"]=[dict(foodId=fid,grams=item["grams"])]
         dishes.append(dish)
     return dict(date=selected,name=SLOTS[key],dishes=dishes)
 
@@ -492,6 +503,8 @@ def change(store,db,uid,data):
     if action=="link" and (type(data.get("mealId")) is not int or data["mealId"]<=0):
         raise ValueError("请选择已记入的餐食。")
     items=_portions(key,plan,data) if action=="eat" else None
+    if items and "previewId" not in data and any("amountSource" in item for item in items):
+        raise ValueError("请先核对估算份量。")
     receipt_data=[uid,selected,key,action,token,items,data.get("mealId"),data.get("extra",False)]
     if "previewId" in data:
         if not isinstance(data["previewId"],str) or not re.fullmatch(r"[a-f0-9]{64}",data["previewId"]):
