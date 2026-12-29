@@ -126,3 +126,34 @@ class Reports(unittest.TestCase):
         self.assertEqual(card["loadChanges"][0]["delta"],1)
         result[-1].update(weight=68, weightUnknown=False)
         self.assertEqual(card_report(self.state,"2026-01-06","2026-01-06")["improvements"][0]["delta"],1)
+
+    def test_card_never_compares_opposite_sides_or_an_unspecified_side(self):
+        rows = self.state["workouts"] = [
+            dict(workout("自定义标题", 4, "2026-01-05", 50, 1), side="left"),
+            dict(workout("自定义标题", 4, "2026-01-06", 55, 1), side="right"),
+            workout("自定义标题", 4, "2026-01-07", 60, 1),
+            dict(workout("自定义标题", 4, "2026-01-07", 65, 1), perSide=True)
+        ]
+        for make in (card_report, build_report):
+            report = make(self.state, "2026-01-05", "2026-01-07", "week")
+            self.assertEqual(report["improvements"], [])
+            self.assertEqual(report["loadChanges"], [])
+        self.assertIsNone(card_report(self.state, "2026-01-05", "2026-01-07")["movements"][0]["peak"])
+        rows.append(dict(workout("自定义标题", 4, "2026-01-08", 52, 1), side="left"))
+        result = card_report(self.state, "2026-01-08", "2026-01-08")
+        for key in ("improvements", "loadChanges"):
+            [change] = result[key]
+            self.assertEqual(change["delta"], 2)
+            self.assertEqual(change["name"], "平板卧推（左侧）")
+        self.assertNotIn("自定义标题", str(result))
+
+    def test_identical_left_and_right_sets_stay_separate_in_the_card(self):
+        self.state["workouts"] = [dict(workout("平板卧推", 4, "2026-01-08", 50, 1), side=side)
+                                  for side in ("left", "right")]
+        result = card_report(self.state, "2026-01-08", "2026-01-08")
+        [move] = result["movements"]
+        self.assertEqual(move["sets"], 2)
+        self.assertEqual(move["volume"], 600)
+        self.assertEqual([r.get("side") for r in move["runs"]], ["left", "right"])
+        self.assertIn("左侧", move["runs"][0]["detail"])
+        self.assertIn("右侧", move["runs"][1]["detail"])
