@@ -27,8 +27,14 @@
         extra=`<div class="task-progress" aria-hidden="true"><i style="width:${a.completed*100/a.total}%"></i></div>`;
       }else{action=a.total?'训练复盘':'选择训练';detail=a.total?`完成 ${a.completed} 组`:'暂无已保存计划'}
     }else if(meal(task)){
-      const intake=energyDay?.kcal;
-      detail=intake==null?'今日摄入待记录':`今日已估算 ${Math.round(intake)} 千卡`;
+      const budget=energyDay?.budget;
+      const intake=budget?.actual?budget.actual.kcal:energyDay?.kcal;
+      const kcal=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 千卡';
+      const partial=budget?.completeByNutrient?.kcal===false;
+      detail=budget?.status==='empty'?'今日摄入待记录':
+        intake==null?(budget?.mealCount?'已记餐食，热量待补':'今日摄入待记录'):
+        (partial?'已知摄入 ':budget?.estimated?'估算摄入 ':'已摄入 ')+kcal(intake)+(partial?'，其余待补':'');
+      if(budget?.reserved?.kcal>0)detail+=' · 已预留 '+kcal(budget.reserved.kcal);
       action=task.mealStatus==='planned'?'核对用餐计划':'选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
     }else if(task.key==='bed'){
       detail=`待处理 ${a.items.filter(x=>x!==task&&x.status==='planned').length} 项`;

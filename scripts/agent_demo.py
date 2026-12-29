@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE))
@@ -62,16 +62,30 @@ def populate(store):
 
 
 class LocalExample(Handler):
+    def bytes_out(self,status,body,kind,extra=None):
+        # Only this disposable server marks its HTML. Do not persist preferences
+        # or skip the first-run tour for a regular desktop installation.
+        if status==200 and kind.startswith("text/html"):
+            body=body.replace(b'<html lang="zh-CN">',b'<html lang="zh-CN" data-disposable>',1)
+            body=body.replace(b'<main id="content"',(
+                '<div class="day-sandbox" data-disposable-label><b>临时演示 · 上午 9:10</b>'
+                '<span>使用样例数据，退出演示服务即清空</span></div><main id="content"').encode(),1)
+        super().bytes_out(status,body,kind,extra)
+
     def demo(self):
-        path=urlsplit(self.path).path
+        url=urlsplit(self.path)
+        path=unquote(url.path).rstrip("/")
+        profiles=parse_qs(url.query).get("mode",[])
+        if (any(x!="demo" for x in profiles) or path.endswith("/diary.html") or
+                path.startswith(("/api/diary","/api/model","/api/ai/","/api/training-planner/model",
+                                 "/api/food-vision","/api/photo/recognize","/api/review/generate"))):
+            self.close_connection=True
+            self.json_out(403,{"error":"临时演示只使用样例档案，不连接外部服务。"})
+            return
         # Guard the example even if a browser profile already has app permissions.
         if path=="/api/reminders/claim":
             self.close_connection=True
             self.json_out(200,dict(event=None))
-            return
-        if path.startswith(("/api/diary/","/api/model","/api/ai/","/api/training-planner/model","/api/photo/recognize")):
-            self.close_connection=True
-            self.json_out(403,{"error":"演示仅用于本机临时数据，不支持连接外部服务。"})
             return
         super().run()
     do_GET=do_POST=do_PUT=do_DELETE=do_HEAD=demo

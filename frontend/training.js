@@ -456,6 +456,7 @@
     const summary=stats([['今日实做动作',new Set(completedToday.map(w=>w.exerciseId)).size,'项'],['实际完成组数',totalSets(completedToday),'组'],volumeTile(s.trainingCalendar?.days[s.today],'实际训练量')]);
     const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+
       (window.ByTimeWeekAgent?'<button type="button" data-action="week-agent">未来七天</button>':'')+
+      (window.ByTimeNextTraining?.openHistory?'<button type="button" data-bt-open-history>动作历史</button>':'')+
       (window.ByTimeBodyHeatmap?'<button type="button" data-bt-show-heatmap>全身训练热图</button>':'')+'</div>';
     const head='<header class="fx-head"><div><div class="fx-kicker"><i></i><span class="fx-mode-badge">'+(ctx.mode==='demo'?'演示数据':'个人档案')+'</span></div><h1>训练工作台</h1></div><div class="bt-head-actions">'+(today.some(w=>!w.failed&&!w.done)?button(completedToday.length?'继续训练':'开始训练','focus','primary','play'):'')+button('记录训练','library','secondary','plus')+button('添加计划','plan-library','secondary','calendar')+importButton(isPlan?s.today:pref.selected,isPlan?'plan':'actual')+'<button type="button" class="fx-btn fx-secondary" data-action="next-training">下一练</button><button type="button" class="fx-btn fx-secondary" data-action="training-planner">训练分化与推荐</button></div></header>';
     const plans=sorted.filter(w=>!w.failed&&completed(w)<w.sets),todayPlans=plans.filter(w=>w.date===s.today).sort((a,b)=>a.id-b.id);
@@ -509,6 +510,14 @@
         return;
       }
       if(b.dataset.btTab){trainingTab=b.dataset.btTab;redraw('[data-bt-tab="'+trainingTab+'"]');return}
+      if(b.hasAttribute('data-bt-open-history')){
+        const selected=$(page,'[data-bt-strength-select]')?.value;
+        const performed=ctx.state.workouts.find(w=>w.date===pref.selected&&w.completedSets&&
+          (w.phase||'work')==='work'&&!w.failed&&(w.measure||'reps')==='reps');
+        const exerciseId=selected?Number(selected):performed?.exerciseId;
+        window.ByTimeNextTraining.openHistory(ctx,{exerciseId});
+        return;
+      }
       if(b.hasAttribute('data-bt-show-heatmap')){
         const card=$(page,'.bh-card');
         card?.focus({preventScroll:true});

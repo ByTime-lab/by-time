@@ -66,7 +66,8 @@ try {
                              'tests/browser_diary_review.mjs', 'tests/browser_plate.mjs',
                              'tests/browser_meal_budget.mjs', 'tests/browser_nutrition_trace.mjs', 'tests/browser_meal_demo.mjs',
                              'tests/browser_strength_history.mjs', 'tests/browser_focus_clock.mjs', 'tests/browser_retry_focus.mjs',
-                             'tests/browser_week_agent.mjs', 'tests/browser_day_agent.mjs', 'tests/browser_shortcuts.mjs')) {
+                             'tests/browser_week_agent.mjs', 'tests/browser_day_agent.mjs', 'tests/browser_agent_route.mjs',
+                             'tests/browser_shortcuts.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

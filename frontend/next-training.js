@@ -48,9 +48,12 @@
       const hit = block.recordIds.some(id=>supporting.has(id));
       const feedback=feedbackText(block);
       const items = !sources ? '' : block.sources.map((source,i)=>{
-        const label = block.sources.length>1?'原记录 '+format(i+1):'原记录';
+        const linked=supporting.has(source.id);
+        const label = block.sources.length>1?(source.setIndex?'第 '+format(source.setIndex)+' 组':'原记录 '+format(i+1)):
+          linked&&actual.comparison?.complete?'查看达标组':'原记录';
         const id = escape(source.id);
-        return '<button class="nt-link" type="button" data-nt-source="'+id+'" aria-label="打开原记录 '+id+'">'+label+'</button>';
+        return '<button class="nt-link" type="button" data-nt-source="'+id+'" aria-label="'+
+          escape(label+' · '+blockText(block))+'">'+label+'</button>';
       }).join('');
       return '<li class="nt-source-row"'+(hit?' data-nt-match':'')+'><div>'+escape(blockText(block))+
         (feedback?'<small>'+escape(feedback)+'</small>':'')+'</div>'+items+'</li>';

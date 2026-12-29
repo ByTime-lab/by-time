@@ -61,8 +61,18 @@ try {
   const targets=await localJSON('http://127.0.0.1:'+devPort+'/json/list');
   ws=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
   await new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=no});
-  let id=0; const pending=new Map(), errors=[], outside=[];
+  let id=0,nextConfirm; const pending=new Map(), errors=[], outside=[];
+  const confirmOnce=pattern=>{
+    assert.ok(agentDemo&&!nextConfirm&&pattern instanceof RegExp,'只允许临时演示按文案确认一次');
+    nextConfirm=pattern;
+  };
   ws.onmessage=({data})=>{const msg=JSON.parse(data);
+    if(msg.method==='Page.javascriptDialogOpening'&&nextConfirm){
+      const accept=msg.params.type==='confirm'&&nextConfirm.test(msg.params.message);
+      nextConfirm=undefined;
+      if(!accept)errors.push('出现意外的确认弹窗，已取消');
+      send('Page.handleJavaScriptDialog',{accept}).catch(()=>errors.push('浏览器未能处理确认'));
+    }
     if(msg.id&&pending.has(msg.id)){const {ok,no,timer}=pending.get(msg.id);pending.delete(msg.id);clearTimeout(timer);
       msg.error?no(Error(msg.error.message)):ok(msg.result);}
     if(msg.method==='Network.requestWillBeSent'){const dest=msg.params.request?.url||'';if(/^https?:/.test(dest)&&new URL(dest).origin!==url)outside.push(new URL(dest).origin)}
@@ -102,7 +112,8 @@ try {
   const shot=async(name)=>{await wait(()=>js('!document.querySelector("#shell-toast")?.textContent'),'等待保存提示收起',4500);await sleep(200);await mkdir(testDir,{recursive:true});const r=await send('Page.captureScreenshot',{format:'png'});await writeFile(join(testDir,name+'.png'),Buffer.from(r.data,'base64'))};
   const fill=async(q,v)=>{const quoted=JSON.stringify(q);await wait(()=>js('!!document.querySelector('+quoted+')'),'缺少字段 '+q);await js('(()=>{const el=document.querySelector('+quoted+');el.value='+JSON.stringify(v)+';el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}))})()')};
   const submit=async()=>{await click('dialog button[type=submit]');await wait(()=>js('!document.querySelector("dialog[open]")'),'保存后弹窗未关闭')};
-  await suite({js,send,view,click,wait,fill,submit,shot,language,url,sleep});
+  await suite({js,send,view,click,wait,fill,submit,shot,language,url,sleep,confirmOnce});
+  assert.equal(nextConfirm,undefined,'缺少预期的确认弹窗');
   assert.deepEqual(outside,[],'浏览器不应访问外部服务');
   assert.deepEqual(errors,[],'浏览器脚本异常');
   console.log('通过 桌面与手机首页、窄屏溢出、可见文案及辅助标签中文检查。截图位于 test-results。');

@@ -5,7 +5,8 @@
   const pages={home:['首页','今日总览','home'],nutrition:['饮食','饮食记录','nutrition'],training:['训练','训练计划','barbell'],insights:['分析','运动能力与身体分析','insights'],profile:['我的','我的档案','profile']};
   const read=(k,f)=>{try{return localStorage.getItem(k)||f}catch{return f}};
   const save=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
-  let mode=read('bytime-mode','demo')==='personal'?'personal':'demo',state=null,period=30,revision=0,noticeTimer;
+  const disposable=document.documentElement.hasAttribute('data-disposable');
+  let mode=!disposable&&read('bytime-mode','demo')==='personal'?'personal':'demo',state=null,period=30,revision=0,noticeTimer;
   const route=()=>{const k=location.hash.slice(1);return Object.hasOwn(pages,k)?k:'home'};
   const navigate=k=>{if(Object.hasOwn(pages,k)){if(route()===k)render();else location.hash=k}};
   const n=(v,d=0)=>Number.isFinite(Number(v))?Number(v).toLocaleString('zh-CN',{maximumFractionDigits:d}):'—';
@@ -57,7 +58,7 @@
   }
   async function setMode(v){
     const target=v==='personal'?'personal':'demo';
-    if(target===mode||changingProfile)return;
+    if(disposable||target===mode||changingProfile)return;
     changingProfile=true;++revision;
     const main=$('#content');
     main.inert=true;
@@ -351,6 +352,6 @@
     }
     if(action)window.ByTimeFeatures.open(action,context());
   });
-  async function start(){nav();try{await refresh();window.ByTimeTutorial?.maybeStart(context())}catch(e){$('#content').innerHTML='<div class="loading"><h1>暂时无法打开工作台</h1><p>'+esc(e.message)+'</p><button type="button" data-action="retry" class="quiet-button">重新读取</button></div>'}}
+  async function start(){nav();try{await refresh();if(!disposable)window.ByTimeTutorial?.maybeStart(context())}catch(e){$('#content').innerHTML='<div class="loading"><h1>暂时无法打开工作台</h1><p>'+esc(e.message)+'</p><button type="button" data-action="retry" class="quiet-button">重新读取</button></div>'}}
   start();
 })();
