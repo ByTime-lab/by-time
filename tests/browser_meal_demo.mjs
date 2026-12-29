@@ -196,6 +196,33 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   assert.equal(await read('dialog [data-nm-plan]'),undefined);
   await press('dialog [data-close]');
   assert.equal(await actual(150),id);
+  // Only today's agenda moves. A scheduled dinner must not carry the original
+  // menu's clock in one view and the new time in another.
+  await press('#mobile-nav [href="#home"]');
+  const dinnerTime='[data-daily-item=dinner] .task-time';
+  await press(dinnerTime);
+  await fill('dialog [name=clock]','21:10');
+  await press('dialog .daily-edit [type=submit]');
+  await wait(async()=>await read(dinnerTime)==='21:10','首页晚餐时间未改变');
+  await press('#mobile-nav [href="#nutrition"]');
+  await shown('[data-n-confirm]');
+  const moved=await api('state');
+  assert.equal(moved.energyDay.budget.plans[0].start,'20:30','原计划时间不应被日程覆盖');
+  assert.deepEqual((await api('energy?days=1&trend=1')).items[0].displayTimes,{dinner:'21:10'});
+  assert.equal((await api('energy?days=1')).items[0].displayTimes,undefined);
+  assert.equal((await api('export')).energyDay.displayTimes,undefined);
+  assert.match(await read(dinnerCard+'h3'),/21:10 晚餐/);
+  await press('.nut-details .nut-budget summary');
+  assert.match(await read('.nut-details [data-n-plan-source=dinner]'),/晚餐 21:10/);
+  await press('.nut-head [data-action=next-meal]');
+  await shown(replace);
+  assert.match(await read('dialog .nm-held span'),/21:10 晚餐已安排/);
+  await press('dialog .nut-budget summary');
+  assert.match(await read('dialog .nut-budget [data-n-plan-source=dinner]'),/晚餐 21:10/);
+  assert.equal(await read(available),'807.6');
+  await snap('rescheduled-390');
+  await press('dialog [data-close]');
+  assert.equal(await actual(150),id);
   // Between a successful response and read-back, a different tab may correct
   // the same record. A receipt is not evidence that its original weight still holds.
   await js(`(()=>{

@@ -332,6 +332,9 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url,shot}) => {
     body:JSON.stringify(${JSON.stringify(seed)})}).then(r=>r.ok)`));
   assert.ok(await js(`fetch('/api/meal-plans?mode=personal',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(${JSON.stringify({...seed,key:'snack',items:[{foodId:15,grams:80}]})})}).then(r=>r.ok)`));
+  const task=(await state()).agenda.items.find(t=>t.key==='dinner');
+  assert.ok(await js(`fetch('/api/daily-task?mode=personal&date=${initial.today}',{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(${JSON.stringify({task:'dinner',clock:'21:10',revision:task.revision})})}).then(r=>r.ok)`));
   await click('[data-action=photo-review]');
   await fill('.dish-form [name=name]','晚餐');
   await choose();
@@ -359,6 +362,7 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url,shot}) => {
   await click('[data-plate-row]:last-child [data-plate-expand]');
   assert.ok(await js('document.querySelector("[data-plate-row]:last-child [data-plate-density]").readOnly'));
   assert.match(await js('document.querySelector(".dish-form button[type=submit]").textContent'),/按实吃完成晚餐/);
+  assert.match(await js('document.querySelector("[data-plate-intent]").innerText'),/21:10 · 晚餐待办/);
   assert.match(await summary(),/预计剩余 .*释放晚餐预留 174 千卡.*加餐预留 100 千卡/);
   const projected=await summary();
   await see('[data-plate-note]');

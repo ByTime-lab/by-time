@@ -524,7 +524,9 @@ def recommend(db, uid, selected, meals, pattern_id=None, slot=None, replace=None
             row["afterPortion"] = nutrition_totals.balance(budget["available"], row["nutrients"])
         if not suggestions:
             status = "no_match"
+    times = meal_plans.display_times(db, uid, selected, selected).get(selected) if budget["plans"] or replace else None
     return dict(date=selected, targets=targets, targetMode=mode, targetReason=reason, intake=intake, remaining=remaining,
+                **({"displayTimes":times} if times else {}),
                 budget=budget, reserved=budget["reserved"], available=budget["available"],
                 budgetVersion=version if replace is None else None,
                 replacementToken=version if replace is not None else None,

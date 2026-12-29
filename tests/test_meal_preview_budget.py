@@ -547,6 +547,28 @@ class MealBalancePreview(unittest.TestCase):
         self.submit(dict(packet, extraMeal=True), photo=True)
         self.compare(quote["dayPreview"]["after"], self.budget())
 
+    def test_moved_slot_invalidates_only_its_uncommitted_photo_and_plan(self):
+        self.plan("lunch", 1, 200)
+        data, lunch, dinner = self.photo(), self.menu(), self.menu("dinner")
+        photo = meal_photo_review.preview(self.store, self.db, 2, data)
+        keep = meal_plans.preview(self.store, self.db, 2, lunch)
+        moved = meal_plans.preview(self.store, self.db, 2, dinner)
+        packet = dict(data, requestId=uuid4().hex, journalVersion=diary_guard.journal_version(self.db,2),
+                      previewId=photo["previewId"], planToken=photo["plan"]["token"], syncPhotoMeal=False)
+        before = self.budget()
+        with self.db:
+            daily_tasks.update(self.db, 2, TODAY, dict(task="dinner", clock="21:10"))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet, photo=True)
+        with self.assertRaises(ValueError):
+            self.consume(dinner, moved)
+        now = meal_photo_review.preview(self.store, self.db, 2, data)
+        self.assertEqual(now["plan"]["start"], "21:10")
+        self.assertEqual(self.budget(), before)
+        self.consume(lunch, keep)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 700)
+        self.assertEqual(self.budget()["mealCount"], 1)
+
     def test_move_previews_both_days_and_binds_previous_day_until_confirmation(self):
         self.plan("lunch", 1, 160)
         original = self.save(self.rice(120))

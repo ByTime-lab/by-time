@@ -133,4 +133,5 @@ def version(db, uid, selected, key, *, replace=False, targets=None, preferences=
     if preferences is None:
         preferences = next_meal.preferences(db, uid)
     return digest([uid, selected, key, replace, meal_changes.day_revision(db, uid, selected),
-                   diary_guard.profile_revision(db, uid, planning=True), targets, preferences])
+                   diary_guard.profile_revision(db, uid, planning=True), targets, preferences,
+                   meal_plans.slot_revision(db, uid, selected, key)])

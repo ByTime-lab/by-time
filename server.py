@@ -522,6 +522,11 @@ class Handler(BaseHTTPRequestHandler):
                         start=max("1900-01-01",(date.fromisoformat(selected)-timedelta(days=span-1)).isoformat())
                         rows=self.store.records(db,uid,"meals",first=start,last=selected)
                         items=journal.energy_days(db,uid,rows,selected,span)
+                        if q.get("trend")=="1" and any(item["budget"]["plans"] for item in items):
+                            times=meal_plans.display_times(db,uid,start,selected)
+                            for item in items:
+                                if item["date"] in times:
+                                    item["displayTimes"]=times[item["date"]]
                         self.json_out(200,{"items":items,
                                            **(journal.nutrition_chart(items,rows) if q.get("trend")=="1" else {}),
                                            "profileRevision":diary_guard.profile_revision(db,uid),

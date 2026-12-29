@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 from uuid import uuid4
 
-from backend import activity_trends, diary_records, diary_targets, journal, meal_changes, meal_plans, next_meal, nutrition_totals
+from backend import activity_trends, daily_tasks, diary_records, diary_targets, journal, meal_changes, meal_plans, next_meal, nutrition_totals
 from backend.store import Store
 
 
@@ -287,6 +287,53 @@ class MealBudgetTests(unittest.TestCase):
         self.assertEqual(self.advice()["status"], "completed")
         with self.assertRaises(ValueError):
             self.advice(slot="晚餐", replace="dinner")
+
+    def test_moved_dinner_requires_fresh_confirmation_without_changing_food_or_export(self):
+        menu = dict(status="planned", items=fish(560), start="18:30", end="19:10")
+        with self.db:
+            meal_plans.set_plan(self.db, 2, DAY, "dinner", menu)
+        budget = self.ledger()
+        plan = self.plan()
+        photo = meal_plans.photo_candidate(self.db, 2, DAY, "晚餐")
+        stale = dict(items=fish(400), requestId=str(uuid4()),
+                     token=self.advice(slot="晚餐", replace="dinner")["replacementToken"])
+        # A different profile, date or meal has no authority over this dinner.
+        with self.db:
+            for uid, day, key in ((1, DAY, "dinner"), (2, PAST, "dinner"), (2, DAY, "lunch")):
+                daily_tasks.update(self.db, uid, day, dict(task=key, clock="19:15"))
+        self.assertEqual(self.plan(), plan)
+        self.assertEqual(self.advice(slot="晚餐", replace="dinner")["replacementToken"], stale["token"])
+        with self.db:
+            daily_tasks.update(self.db, 2, DAY, dict(task="dinner", clock="21:10"))
+        self.assertEqual(self.ledger(), budget)
+        held = self.store.state(self.db, 2, DAY)["energyDay"]
+        self.assertNotIn("displayTimes", held)
+        self.assertEqual(self.advice()["displayTimes"], {"dinner":"21:10"})
+        self.assertNotIn("displayTimes", self.advice(day=PAST))
+        self.assertEqual(meal_plans.photo_candidate(self.db, 2, DAY, "晚餐")["start"], "21:10")
+        self.assertNotEqual(self.plan()["token"], plan["token"])
+        self.assertNotEqual(meal_plans.photo_candidate(self.db, 2, DAY, "晚餐")["token"], photo["token"])
+        exported, _ = diary_records.collect(self.store, self.db, 2, DAY, DAY, ["meals"], False)
+        self.assertEqual(exported[DAY], {("menu", "dinner"): menu})
+        for clock in ("21:10", None):
+            with self.db:
+                daily_tasks.update(self.db, 2, DAY, dict(task="dinner", clock=clock))
+            with self.assertRaises(ValueError):
+                self.change("replace", **stale)
+            with self.assertRaises(ValueError):
+                self.change("eat", token=plan["token"])
+        self.assertFalse(self.meals())
+        self.assertNotIn("displayTimes", self.advice())
+        self.assertEqual(meal_plans.photo_candidate(self.db, 2, DAY, "晚餐")["start"], "18:30")
+        again = self.advice(slot="晚餐", replace="dinner")
+        self.change("replace", **{**stale, "token": again["replacementToken"]})
+        current = self.plan()
+        receipt = dict(token=current["token"], items=fish(400))
+        result = self.change("eat", **receipt)
+        with self.db:
+            daily_tasks.update(self.db, 2, DAY, dict(task="dinner", clock="21:30"))
+        self.assertEqual(self.change("eat", **receipt)["id"], result["id"])
+        self.assertEqual(len(self.meals()), 1)
 
     def test_concurrent_requests_and_newer_additions_do_not_overwrite_a_plan(self):
         draft = self.advice(slot="午餐")

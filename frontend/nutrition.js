@@ -77,7 +77,7 @@
   }
   // Day history and next-meal previews render the same server projection.
   // The formulas, including partial labels and releases, live in meal_budget.py.
-  function budgetMarkup(budget,mealName=''){
+  function budgetMarkup(budget,mealName='',displayTimes){
     if(!budget)return '';
     const {status,plans,released,remaining,reserved,available}=budget;
     const inPreview=!!mealName,empty=status==='empty',unknown=status==='unknown';
@@ -109,8 +109,11 @@
       return '<tr data-budget-row="'+field+'"><th scope="row">'+
         ({remaining:'剩余',reserved:'预留',available:'可安排'}[field]||labels[field])+'</th>'+cells+'</tr>';
     }).join('');
-    const sources=plans.map(p=>'<button type="button" data-n-plan-source="'+html(p.key)+'">'+
-      html(p.name)+(p.start?' '+html(p.start):'')+' · '+fmt(p.totals.kcal,2)+' 千卡</button>').join('');
+    const sources=plans.map(p=>{
+      const time=displayTimes?.[p.key]||p.start;
+      return '<button type="button" data-n-plan-source="'+html(p.key)+'">'+
+        html(p.name)+(time?' '+html(time):'')+' · '+fmt(p.totals.kcal,2)+' 千卡</button>';
+    }).join('');
     const note=released?'已扣除其他计划，'+released.name+'原预留 '+fmt(released.totals.kcal,2)+' 千卡已在预览中释放。':
       plans.length?'预留仅包含未完成的计划，确认吃过后按实吃计算。':'';
     const measured=budget.actual.kcal!=null?(!budget.completeByNutrient.kcal?'已知 ':'实吃 ')+fmt(budget.actual.kcal,2)+' 千卡':'';
@@ -296,8 +299,9 @@
     return plan.planExclusions?.length?'<p class="nut-plan-alert">原计划可能含有已排除的'+
       html(plan.planExclusions.join('、'))+'，请核对配料。</p>':'';
   }
-  function planned(date,ctx,allowSwap) {
-    const clock=m=>(date===ctx.state.today&&ctx.state.agenda?.items.find(t=>t.key===m.key)?.time)||m.start;
+  function planned(date,ctx,allowSwap,displayTimes) {
+    const clock=m=>displayTimes?.[m.key]||m.start||
+      (date===ctx.state.today&&ctx.state.agenda?.items.find(t=>t.key===m.key&&!t.customTime)?.time);
     const plans=(ctx.state.plannedMeals||[]).filter(m=>m.date===date)
       .sort((a,b)=>(clock(a)||'24:00').localeCompare(clock(b)||'24:00'));
     if(!plans.length)return '';
@@ -562,9 +566,9 @@
           +(percentage!==null?'<div class="nut-macro-track"><span style="width:'+percentage+'%"></span></div>':'')
           +'<small>'+(target!=null?(estimate?'估算 ':'目标 ')+fmt(target,2)+' 克<br>':'')+help+'</small></button>';
       }).join('')+'</div></div>'
-      +(hasPlans?budgetMarkup(d.budget):'')
+      +(hasPlans?budgetMarkup(d.budget,'',d.displayTimes):'')
       +'<div class="nut-tools"><button type="button" class="fx-btn fx-secondary" data-fx="meal">添加这天的餐食</button><button type="button" class="fx-btn fx-secondary" data-fx="photo">拍照识别</button>'+(list.length&&!failed?'<button type="button" class="nut-small" data-n-confirm="'+(!d.completed)+'">'+(d.completed?'撤销记完':'本日记完')+'</button>':'')+'</div>'
-      +(!d.pending?planned(d.date,ctx,d.date===ctx.state.today&&!d.completed&&!failed):'')
+      +(!d.pending?planned(d.date,ctx,d.date===ctx.state.today&&!d.completed&&!failed,d.displayTimes):'')
       +(records?'<div class="nut-records">'+records+'</div>':'<p class="nut-empty">这一天还没有餐食记录。</p>')+links(d,ctx)+'</section>';
   }
   function render(container,ctx){

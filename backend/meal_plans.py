@@ -158,6 +158,23 @@ def _complete(db,uid,day,key,meal_id,receipt):
     return revision
 
 
+def display_times(db, uid, first, last):
+    """Only explicit schedule changes, scoped to outstanding meals on that date.
+
+    The menu and slot can have separate sync permissions. Never copy a changed
+    schedule into menu data, a completed serving, or its shared budget.
+    """
+    by_day = {}
+    for day,key,clock in db.execute("""SELECT p.date,p.slot,d.clock FROM planned_meals p
+            JOIN meal_plan_links USING(user_id,date,slot)
+            JOIN daily_tasks d ON d.user_id=p.user_id AND d.date=p.date AND d.task=p.slot
+            WHERE p.user_id=? AND p.date BETWEEN ? AND ? AND d.clock IS NOT NULL
+            AND meal_id IS NULL AND json_extract(p.data,'$.status')='planned'""",(uid,first,last)):
+        if key in daily_tasks.MEALS:
+            by_day.setdefault(day,{})[key] = clock
+    return by_day
+
+
 def photo_candidate(db, uid, day, name):
     """A slot is unique locally. The token binds the exact plan and day."""
     key = _ALIASES.get(name)
@@ -165,7 +182,8 @@ def photo_candidate(db, uid, day, name):
         JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=? AND date=? AND slot=?
         AND meal_id IS NULL AND json_extract(data,'$.status')='planned'""", (uid,day,key)).fetchone()
     if row:
-        return dict(key=key, name=SLOTS[key], start=json.loads(row[1]).get("start"),
+        start = display_times(db,uid,day,day).get(day,{}).get(key) or json.loads(row[1]).get("start")
+        return dict(key=key, name=SLOTS[key], start=start,
                     token=_token(db,uid,day,key,row[0]))
 
 
@@ -313,10 +331,20 @@ def flag_overlaps(day, fresh):
                 p["group"]=key
 
 
-def _token(db,uid,day,key,identity,*,revision=None):
+def slot_revision(db,uid,day,key):
+    """A moved task, even moved back again, needs a new confirmation."""
+    row = db.execute("SELECT revision FROM daily_task_revisions WHERE user_id=? AND date=? AND task=?",
+                     (uid,day,key)).fetchone()
+    return row[0] if row else None
+
+
+def _token(db,uid,day,key,identity,*,revision=None,slot_mark=None):
     from .diary_sync import digest
     from .meal_changes import day_revision
-    return digest([uid,day,key,identity,revision or day_revision(db,uid,day)])
+    if revision is None:
+        revision = day_revision(db,uid,day)
+        slot_mark = slot_revision(db,uid,day,key)
+    return digest([uid,day,key,identity,revision,slot_mark])
 
 
 def exclusions(plan, excluded):
@@ -335,10 +363,12 @@ def display(db,uid,meals=None):
     from .store import FOOD_MAP,Store
     from .meal_changes import day_revisions
     from .next_meal import preferences
-    plans = db.execute("""SELECT date,slot,data,identity FROM planned_meals
-                          JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=?
+    plans = db.execute("""SELECT p.date,p.slot,data,identity,t.revision FROM planned_meals p
+                          JOIN meal_plan_links USING(user_id,date,slot)
+                          LEFT JOIN daily_task_revisions t ON t.user_id=p.user_id AND t.date=p.date AND t.task=p.slot
+                          WHERE p.user_id=?
                           AND meal_id IS NULL AND json_extract(data,'$.status')='planned'
-                          ORDER BY date,slot""",(uid,)).fetchall()
+                          ORDER BY p.date,p.slot""",(uid,)).fetchall()
     if not plans:
         return []
     revisions=day_revisions(db,uid,{row[0] for row in plans})
@@ -349,13 +379,13 @@ def display(db,uid,meals=None):
     for meal in meals:
         by_day.setdefault(meal["date"],[]).append(meal)
     result=[]
-    for day,key,raw,identity in plans:
+    for day,key,raw,identity,slot_mark in plans:
         p=json.loads(raw)
         matches,blocked=_matching(by_day.get(day,[]),key,p)
         conflict = exclusions(p, excluded)
         result.append({"date":day,"key":key,"name":SLOTS[key],"start":p.get("start"),
                        **({"planExclusions":conflict} if conflict else {}),
-                       "token":_token(db,uid,day,key,identity,revision=revisions[day]),
+                       "token":_token(db,uid,day,key,identity,revision=revisions[day],slot_mark=slot_mark),
                        "matchedMealIds":matches,"blockedMealIds":blocked,
                        "items":[{**v,"name":FOOD_MAP[v["foodId"]]["name"]} for v in p["items"]],
                        "totals":meal_totals(p["items"],FOOD_MAP)})

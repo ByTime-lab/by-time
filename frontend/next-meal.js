@@ -43,7 +43,7 @@
     const proportions = profileShares ? '<p class="nm-target-shares">档案目标供能占比 <span>'+macros.map(key =>
       nutrientLabels[key]+' '+share(profileShares[key])).join(' · ')+'</span></p>' : '';
     return `<div class="nm-slots" role="group" aria-label="选择餐次">${slotButtons}</div>
-      ${window.ByTimeNutrition.budgetMarkup(budget,mealName)}
+      ${window.ByTimeNutrition.budgetMarkup(budget,mealName,data.displayTimes)}
       ${data.targetMode==="自动"?'<p class="fx-note">自动估算 · '+esc(data.targetReason)+'</p>':''}
       ${intake.pending&&(!data.provisional||budget.plans.some(p=>p.name===mealName))?`<p class="nm-alert">${intake.pending} 项营养数据待补全，未计入缺失部分。</p>`:''}
       <details class="nm-breakdown"><summary>目标与摄入来源</summary>${proportions}<ul>${sourceRows||'<li>暂无已知摄入</li>'}</ul>
@@ -153,9 +153,10 @@
 
   function suggestionsMarkup(data) {
     const {plans,released}=data.budget, held=plans.find(p=>p.name===data.mealName);
+    const clock=held&&(data.displayTimes?.[held.key]||held.start);
     const exclusions=window.ByTimeNutrition.planAlert(data);
     if(held&&data.status!=='completed')return exclusions+`<div class="nm-held">
-      <span>${held.start?esc(held.start)+' ':''}${held.name}已安排</span>
+      <span>${clock?esc(clock)+' ':''}${held.name}已安排</span>
       <button type="button" class="fx-btn fx-secondary" data-nm-replace="${held.key}">换一餐</button>
       <button type="button" class="fx-btn fx-primary" data-n-plan-source="${held.key}">核对实吃</button></div>`;
     const replacing=released?`<div class="nm-held" role="status">
