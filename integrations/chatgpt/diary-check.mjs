@@ -336,17 +336,22 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
       const start=shanghai(now());
       const state=dayState(s,start.date);
       let latest=start.ms,expected;
-      function guard(){
+      function authorized(){
         require(!job.cancelled&&active===job,'disabled');
         s.allow('connect');
         s.allow('history');
+        // A one-off read is independent of the session-wide check grant.
+        // Withdrawing just this prompt must also discard a late count.
+        require(probe?consent(options):grant===policy,'disabled');
         require(!writing.has(s.access),'busy');
+      }
+      function guard(){
+        authorized();
         const point=shanghai(now());
         require(point.date===start.date&&point.ms>=latest,'stale');
         require(point.ms-start.ms<timeoutMs,'timeout');
         latest=point.ms;
         if(!probe){
-          require(grant===policy,'disabled');
           require(within(point.time,policy.window),'outside');
           require(!policy.quiet||!within(point.time,policy.quiet),'muted');
           expected=watermark(host,s,point,state,expected);
@@ -411,9 +416,13 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
         state.seen.add(next.kind+next.start);
         return answer('candidate',{action:actions.get(next.kind)});
       }
-      return await Promise.race([expiry,read()]);
+      const result=await Promise.race([expiry,read()]);
+      authorized();
+      return result;
     }catch(error){
       const r=failure(error);
+      if(probe&&policy&&grant===policy&&r.status==='disabled')
+        return Object.freeze({...r,message:'本次读取已停止，会话核对设置未变。'});
       if(grant===policy&&permitted&&['authorization','unsupported'].includes(r.status))
         grant=null;
       return r;

@@ -116,6 +116,70 @@ test('两分钟边界与撤销核对时的迟到读取',async()=>{
   f.onRead=()=>f.checker.disable();
   assert.equal((await f.checker.audit(yes)).status,'disabled');
 });
+test('收回本次只读确认即停止后续每次读取和数字回显，不取消另行授权的检查',async()=>{
+  for(const [method,boundary,historyCalls] of [
+    ['probe','connect',0],['probe','history',1],
+    ['audit','connect',0],['audit','history',1],['audit','second',2],['audit','watermark',2]
+  ]){
+    const f=fixture(),once={confirm:true};
+    f.bind();
+    const invoke=f.host.invoke,mark=f.host.getWatermark;
+    f.host.invoke=async(tool,input)=>{
+      const value=await invoke(tool,input);
+      if(boundary==='connect'&&tool===tools[0]||boundary==='history'&&tool===tools[1]||
+          boundary==='second'&&f.calls.length===3)once.confirm=false;
+      return value;
+    };
+    f.host.getWatermark=(...args)=>{
+      if(boundary==='watermark')once.confirm=false;
+      return mark(...args);
+    };
+    const out=await f.checker[method](once);
+    privateResult(out);
+    assert.equal(out.status,'disabled',method+'/'+boundary);
+    assert.match(out.message,/会话核对设置未变/);
+    assert.equal(f.calls.filter(c=>c.tool===tools[1]).length,historyCalls);
+    assert.equal(out.completed,undefined);
+    assert.equal(out.scheduled,undefined);
+    assert.equal(out.evidence,undefined);
+    assert.equal((await f.checker.check()).status,'candidate');
+  }
+});
+test('只读核对开始后退出账号，不显示旧档案的数量或继承会话检查权限',async()=>{
+  for(const method of ['probe','audit']){
+    const f=fixture();
+    f.bind();
+    f.onRead=()=>{f.access.generation++};
+    const out=await f.checker[method](yes);
+    privateResult(out);
+    assert.equal(out.status,'authorization');
+    assert.equal(out.scheduled,undefined);
+    assert.equal(out.completed,undefined);
+    assert.equal(out.evidence,undefined);
+    assert.equal(f.calls.length,2);
+    assert.equal((await f.checker.check()).status,'disabled');
+    assert.equal(f.calls.length,2);
+  }
+});
+test('最后一次读取结束到返回统计之间撤回、停用或切换会话时，丢弃已生成结果',async()=>{
+  for(const action of ['cancel','disable','logout']){
+    const f=fixture(),once={confirm:true};
+    f.host.getWatermark=()=>{
+      queueMicrotask(()=>{
+        if(action==='disable')f.checker.disable();
+        else if(action==='logout')f.access.generation++;
+        else once.confirm=false;
+      });
+      return f.mark;
+    };
+    const out=await f.checker.audit(once);
+    assert.equal(out.status,action==='logout'?'authorization':'disabled',action);
+    privateResult(out);
+    assert.equal(out.completed,undefined);
+    assert.equal(out.scheduled,undefined);
+    assert.equal(f.calls.length,3);
+  }
+});
 test('午夜后首分钟不能把昨天的回执当作今天的核对',async()=>{
   for(const probe of ['audit','check']){
     const f=fixture();f.bind();
