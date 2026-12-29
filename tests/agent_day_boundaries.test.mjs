@@ -336,6 +336,74 @@ test('训练、固定待办与就寝时间都参与碰撞核对，跳过的任�
   }
 });
 
+test('任务待办但时段另有完成、跳过或在练证据时不允许重排',async t=>{
+  for(const slotStatus of ['planned','done','skipped','active']){
+    const f=setup(t);
+    f.d.tasks[0].slotStatus=slotStatus;
+    const p=await f.a.prepare(q);
+    assert.equal(!!p.writable,slotStatus==='planned',slotStatus);
+    assert.equal(f.writes.length,0);
+  }
+});
+
+test('已开始或封账的晚餐不移动，旧服务未标开始但没有其他实吃证据仍可改期',async t=>{
+  for(const state of ['started','closed','slot','legacy','lunch','actual','linked']){
+    const f=setup(t,{dinner:true});
+    if(state==='slot')f.d.tasks[1].slotStatus='active';
+    if(['lunch','actual','linked','closed'].includes(state)){
+      const actual={kcal:700,protein:40,carbs:90,fat:20};
+      const none={kcal:null,protein:null,carbs:null,fat:null},completed=state==='closed';
+      const budget={date,mealCount:1,estimated:false,completed,targetMode:null,status:'complete',actual,
+        completeByNutrient:{kcal:true,protein:true,carbs:true,fat:true},plans:[],released:null,
+        targets:none,remaining:none,available:none,knownRemaining:none,knownAvailable:none,
+        reserved:{kcal:0,protein:0,carbs:0,fat:0}};
+      f.d.meals=[{id:'actual-meal',slot:state==='actual'?'晚餐':'午餐',
+        ...(state==='linked'?{taskId:'dinner'}:{}),totals:actual}];
+      f.d.nutrition={meals:1,totals:actual,completed,budget};
+    }
+    f.edit=p=>{
+      if(f.d.nutrition)p.context.nutrition=structuredClone(f.d.nutrition.budget);
+      if(state==='started')p.context.tasks[1].started=true;
+      if(state==='legacy')delete p.context.tasks[1].started;
+    };
+    assert.equal(!!(await f.a.prepare(q)).writable,['legacy','lunch'].includes(state),state);
+    assert.equal(f.writes.length,0);
+  }
+});
+
+test('晚餐提前不早于当前时间与原定的较早晚餐界限，允许恰好在界限上开始',async t=>{
+  for(const [original,readAt,proposed,allowed] of [
+    ['19:45','09:30','16:59',false],['19:45','09:30','17:00',true],
+    ['19:45','17:40','17:30',false],['19:45','17:40','17:40',true],
+    ['16:00','09:30','15:59',false],['16:00','09:30','16:15',true]
+  ]){
+    const f=setup(t,{dinner:true});
+    Object.assign(f.d.tasks[1],{start:original,end:original==='16:00'?'16:30':'20:15'});
+    f.edit=(p,o)=>{
+      p.readAt=readAt;
+      o.before.dinner=o.reminders[1].from=original;
+      o.after.dinner=o.reminders[1].to=proposed;
+    };
+    assert.equal(!!(await f.a.prepare(q)).writable,allowed,original+' → '+proposed);
+    assert.equal(f.writes.length,0);
+  }
+});
+
+test('同前缀训练任务只锁有实绩的那一场',async t=>{
+  for(const owner of ['lift','lift-other']){
+    const other={id:'lift-other',type:'训练',status:'待办',start:'09:00',end:'10:00',
+      movements:[{name:'平板卧推',sets:2,reps:5,kg:60}]};
+    const f=setup(t,{other});
+    f.d.workouts=[{id:'set-row',stepKey:owner+'-1-1',name:'平板卧推',sets:1,reps:5,kg:60,
+      completedSets:1,volumeKg:300}];
+    f.d.training={completedSets:1,workSets:1,volumeKg:300,durationMinutes:0,distanceM:0};
+    f.edit=p=>{p.context.completedSets=1;p.context.tasks[1].started=owner===other.id};
+    const p=await f.a.prepare({...q,taskId:'lift'});
+    assert.equal(!!p.writable,owner===other.id,owner);
+    assert.equal(f.writes.length,0);
+  }
+});
+
 test('已受理的首张回执恰逢后续更改，按原版本和最新版本一起核对',async t=>{
   const f=setup(t),p=await f.a.prepare(q);
   f.after=(key,receipt)=>{

@@ -192,8 +192,9 @@ function option(o,c,d,task,meal,main,context){
   const changed=[task.id];
   if(after.dinner!==old.dinner){
     check(!c.lockDinner&&meal&&clock(old.dinner)&&clock(after.dinner)&&meal.status==='待办'&&
-      isDinner(meal)&&!['active','done','skipped'].includes(meal.slotStatus)&&
-      !d.meals.some(m=>m.slot==='晚餐')&&!d.nutrition?.completed);
+      isDinner(meal)&&(meal.slotStatus===undefined||meal.slotStatus==='planned')&&
+      after.dinner>=(old.dinner<'17:00'?old.dinner:'17:00')&&
+      !d.meals.some(m=>m.slot==='晚餐'||m.taskId===meal.id)&&!d.nutrition?.completed);
     changed.push(meal.id);
   }
   checkWindows(c,d,task,meal,context,o.departure,after);
@@ -221,12 +222,19 @@ export function verified(p,d,c){
   const {common,task,meal}=context(p,d,c);
   if(!p.options.length)return {...common,...blocked(p,c)};
   check(p.validSeconds===900&&typeof p.token==='string'&&/^\d{10}_[a-f0-9]{64}$/.test(p.token));
-  check(task?.status==='待办'&&task.movements?.length&&!task.stoppedAfter&&task.slotStatus!=='active'&&
+  check(task?.status==='待办'&&task.movements?.length&&!task.stoppedAfter&&
+    (task.slotStatus===undefined||task.slotStatus==='planned')&&
     p.context.tasks.find(t=>t.id===task.id)?.started===false&&
-    !d.workouts.some(w=>(w.stepKey??w.priorStepKey)?.startsWith(task.id+'-')));
+    // History has validated each set key. Remove only its last two numbers:
+    // separate tasks may have IDs such as 'lift' and 'lift-other'.
+    !d.workouts.some(w=>(w.stepKey??w.priorStepKey)?.replace(/-\d+-\d+$/,'')===task.id));
   const main=knownExercise(p.context.main);
   check(!c.keep||main===c.keep);
   const options=p.options.map(o=>option(o,c,d,task,meal,main,common));
+  if(meal&&options.some(o=>o.after.dinner!==o.before.dinner)){
+    const dinner=p.context.tasks.find(t=>t.id===meal.id);
+    check(dinner.started===undefined||dinner.started===false);
+  }
   check(new Set(options.map(o=>o.choice)).size===options.length&&new Set(options.map(o=>o.counts.join())).size===options.length);
   return {...common,main,options,notificationScope:'只列任务改期，未核实设备通知。'};
 }
