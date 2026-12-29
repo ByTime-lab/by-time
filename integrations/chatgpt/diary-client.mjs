@@ -226,6 +226,8 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     }
     if((name==='next_plan'||name==='schedule')&&Object.hasOwn(input,'adjustDay'))
       requireValid(hasDayAdjustment(),'unsupported');
+    if(name==='update_meals'&&Object.hasOwn(input,'retarget'))
+      requireValid(write&&hasMealRetarget()&&Array.isArray(input.updates)&&!input.updates.length,'unsupported');
     if(name==='next_plan'&&Object.hasOwn(input,'trimRemaining')||name==='schedule'&&input.adjustDay?.action==='trim')
       requireValid(hasTrimRemaining(),'unsupported');
     if(name==='resolve_analysis'&&(input.action==='同步已记餐食'||
@@ -295,7 +297,19 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   const hasLogVersion=()=>Object.hasOwn(access,'inputSchemas')&&declared('log_day','version')&&
     access.inputSchemas.bytime_log_day.properties.version.type==='integer';
   let mealTaskResolution=false,attemptDetails=false,failedSetRetry=false,dayAdjustment=false,trimRemaining=false;
-  let mealRelease=false,revisedMeal=false;
+  let mealRelease=false,revisedMeal=false,mealRetarget=false;
+  function hasMealRetarget(){
+    if(!mealRetarget||!Object.hasOwn(access,'inputSchemas')||!declared('update_meals','retarget'))return false;
+    const fields=access.inputSchemas.bytime_update_meals.properties;
+    const spec=fields.retarget,props=spec.properties;
+    const types={date:'string',version:'integer',id:'string',targetId:'string',foodId:'integer',
+      restoreGrams:'number',grams:'number',priorGrams:'number',requestId:'string',confirm:'boolean',action:'string'};
+    return fields.date?.type==='string'&&fields.version?.type==='integer'&&fields.updates?.type==='array'&&
+      (fields.updates.minItems??0)===0&&spec.type==='object'&&Array.isArray(spec.required)&&
+      spec.required.length===Object.keys(types).length&&Object.entries(types).every(([k,t])=>
+        spec.required.includes(k)&&props?.[k]?.type===t)&&props.confirm.const===true&&
+      Array.isArray(props.action.enum)&&['apply','undo'].every(a=>props.action.enum.includes(a));
+  }
   function hasMealRelease(changed=false,portion=false){
     if(!mealRelease||!Object.hasOwn(access,'inputSchemas')||
       !['action','syncMeal','recipientVersion'].every(k=>declared('resolve_analysis',k)))return false;
@@ -373,6 +387,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     attemptDetails=c.desktopSync?.attemptDetails==='explicit/1';
     failedSetRetry=c.desktopSync?.failedSetRetry==='explicit/1';
     dayAdjustment=c.desktopSync?.dayAdjustment==='explicit/1';
+    mealRetarget=c.desktopSync?.mealRetarget==='atomic/1';
     trimRemaining=c.desktopSync?.trimRemaining==='explicit/1';
     mealRelease=c.desktopSync?.reviewMealRelease==='per-meal-device';
     revisedMeal=c.desktopSync?.revisedPhotoMeal==='reviewed/1';
@@ -446,7 +461,7 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
   }
   return {allow,call,connect,day,access,generation,get connectedDay(){return connectedDay},
     assertScope,hasAttemptDetails:depend(hasAttemptDetails),hasFailedSetAction:depend(hasFailedSetAction),
-    hasDayAdjustment,hasTrimRemaining,
+    hasDayAdjustment,hasTrimRemaining,hasMealRetarget,
     hasLogVersion,hasMealRelease,hasOccurrence:()=>declared('log_day','occurrence'),
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
@@ -621,15 +636,28 @@ function confirmed(d,after,edit,ack) {
   if(!Object.entries(edit.totals).every(([key,value])=>row.totals?.[key]===value))return null;
   if(op==='change'){
     const original=d.meals.find(m=>m.id===edit.id);
-    if(!original||row.reviewSync===true||!['description','time','taskId','dishes','nutrients','cookedGrams','portionGrams']
+    if(!original||Object.hasOwn(row,'reviewSync')&&row.reviewSync!==false||
+      !['description','time','taskId','dishes','nutrients','cookedGrams','portionGrams']
       .every(k=>equal(row[k],original[k])))return null;
   }
   if(ack&&(!Array.isArray(ack.ids)||!ack.ids.includes(rows[0].id)))return null;
   return rows[0].id;
 }
 
-const sameSnapshot = (left,right) => left.date===right.date&&left.version===right.version&&
+export const sameSnapshot = (left,right) => left.date===right.date&&left.version===right.version&&
   ['meals','recovery','nutrition','training',...otherFields].every(k=>equal(left[k],right[k]));
+
+// A two-day receipt is usable only if both complete views match. Verification
+// includes unedited meals, tasks, training, source and all four balances.
+export function matchesPortion(before,after,id,projection){
+  const {totals,...input}=projection.meal;
+  const edit={op:'change',id,input,totals};
+  return before.date===after.date&&after.version===before.version+1&&
+    confirmed(before,after,edit)===id&&unchangedOthers(before,after,edit,id)&&
+    equal(before.training,after.training)&&after.nutrition?.completed===false&&
+    equal(summary(after),projection.totals)&&macros.every(k=>
+      (after.nutrition?.remaining?.[k]??null)===projection.remaining[k]);
+}
 
 export function createDiary(host,{projectDay}={}) {
   const receipts=new WeakMap(),extras=new WeakMap();
@@ -679,7 +707,8 @@ export function createDiary(host,{projectDay}={}) {
     let after;
     try { after=await s.day(date,{confirmMealAbsence:edit.op==='remove'}); }
     catch (err) { return ['authorization','conflict'].includes(maybe(err))?result(maybe(err)):pending(); }
-    if(ack&&typeof ack.duplicate!=='boolean')return result('conflict',{date});
+    if(ack&&(typeof ack.duplicate!=='boolean'||Object.hasOwn(ack,'current')&&ack.current!==true))
+      return result('conflict',{date});
     if(after.version===version) return pending();
     // A later change may have overwritten the proposed edit. Do not infer
     // success from a previous operation ID, an HTTP response or a stale view.

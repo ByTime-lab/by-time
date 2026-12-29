@@ -73,7 +73,17 @@ export async function v3Contract({send,schemas},adapter,stage){
   assert.equal(corrected.id,d.meals[0].id);assert.equal(corrected.chart.available.kcal,1254.5);
   assert.equal(writes.length,current+1);
   const two=expect(await a.execute({intent:'retarget',date:yesterday,mode:'preview'},yes,corrected),'preview','跨日双预览');
-  assert.equal(two.writable,false);assert.equal(two.days.length,2);assert.equal(writes.length,current+1);
+  assert.equal(two.writable,true);assert.equal(two.days.length,2);assert.equal(writes.length,current+1);
+  assert.deepEqual(two.days.map(d=>[d.before.totals.kcal,d.after.totals.kcal]),[[245.5,303.77],[430,372]]);
+  loseReply('update_meals');
+  const check=expect(await a.confirm(two,yes),'pending','两日更正丢失回执');
+  const both=expect(await a.retry(check,yes),'recovered','核对原请求与两天版本');
+  assert.deepEqual(both.days.map(d=>[d.id,d.chart.actual.kcal]),[[corrected.id,303.77],[first.id,372]]);
+  assert.equal((await s.day(date)).tasks.find(t=>t.id===lunch).status,'完成');
+  assert.equal(both.days[0].chart.reserved.kcal,700);
+  const restored=expect(await a.undo(both,yes),'saved','两日一起撤销');
+  assert.deepEqual(restored.days.map(d=>[d.id,d.chart.actual.kcal]),[[corrected.id,245.5],[first.id,430]]);
+  assert.equal((await a.undo(corrected,yes)).status,'conflict');
   const step={intent:'set',mode:'apply',name:'平板卧推',kg:95,successes:5};
   const one=expect(await a.execute({...step,setNumber:1},yes),'saved','卧推第一组');
   assert.equal(one.chart.totalVolumeKg,475);

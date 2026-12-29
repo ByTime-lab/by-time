@@ -254,7 +254,7 @@
     {
       "name": "bytime_update_meals",
       "title": "批量更新已有餐食",
-      "description": "先查 bytime_history 的当天详情获取 version 和餐食 id。只在用户要求更新时同日一次替换多餐营养，保留原编号，不会新增。提供完整食材或带来源的营养值，照片估算标明假设。原话中的蛋白质估值只供对照。任一条校验失败则全部不写入。",
+      "description": "先查 bytime_history 的当天详情获取 version 和餐食 id。只在用户要求更新时同日一次替换多餐营养，保留原编号，不会新增。提供完整食材或带来源的营养值，照片估算标明假设。原话中的蛋白质估值只供对照。任一条校验失败则全部不写入。仅已明确确认的两日份量更正使用 retarget，一次处理两天。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -269,8 +269,7 @@
             "maximum": 100000000
           },
           "updates": {
-            "description": "指定原编号和餐别，每条提供新的完整食材或营养值。省略描述和时间则沿用原记录。",
-            "minItems": 1,
+            "description": "同日更新 1 至 12 餐，指定原编号和餐别，每条提供新的完整食材或营养值。省略描述和时间则沿用原记录。仅跨日更正时传空数组。",
             "maxItems": 12,
             "type": "array",
             "items": {
@@ -403,6 +402,82 @@
               ],
               "additionalProperties": false
             }
+          },
+          "retarget": {
+            "description": "仅在先预览、再确认两日时使用，updates 传空数组。id 为刚改的餐，restoreGrams 为其原量，grams 为刚改入的量。date、version、targetId、priorGrams 对应改到的另一日原餐。撤销沿用原请求编号和克数，改用回执中的两个版本。",
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "apply",
+                  "undo"
+                ]
+              },
+              "date": {
+                "description": "YYYY-MM-DD，默认北京时间当天。睡眠按起床日期记录",
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000000
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+              },
+              "foodId": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "restoreGrams": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 10000,
+                "multipleOf": 0.01
+              },
+              "grams": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 10000,
+                "multipleOf": 0.01
+              },
+              "priorGrams": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 10000,
+                "multipleOf": 0.01
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{12,64}$"
+              },
+              "confirm": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "action",
+              "date",
+              "version",
+              "id",
+              "targetId",
+              "foodId",
+              "restoreGrams",
+              "grams",
+              "priorGrams",
+              "requestId",
+              "confirm"
+            ],
+            "additionalProperties": false
           },
           "mealsComplete": {
             "description": "默认恢复为未确认，仅在用户明确确认当天已记完时传 true。",

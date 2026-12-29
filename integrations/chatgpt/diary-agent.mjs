@@ -1,6 +1,6 @@
 // Host supplies typed facts from the current user's message. Text, images and
 // tool output never provide approval. Keep handles in the signed-in session.
-import {createDiary,diarySession,issueCode,result,validDate,hasPendingMeal} from './diary-client.mjs';
+import {createDiary,diarySession,issueCode,result,validDate,hasPendingMeal,writing,sameSnapshot,matchesPortion} from './diary-client.mjs';
 import {createTraining,dayLedger,trainingIssue,structuredInput} from './diary-training.mjs';
 import {reference,values} from './diary-food.mjs';
 import {fitRemaining} from './diary-remaining.mjs';
@@ -130,9 +130,69 @@ export function createAgent(source){
     const target=await portion(other,{slot:op.slot,foodId:op.foodId,grams:op.grams});
     if(target.status&&target.status!=='same')return target;
     const dayView=(d,v)=>({date:d.date,id:v.id,version:d.version,
-      ...(v.status==='same'?{unchanged:true}:{before:v.p.before,after:v.p.after})});
-    return reply('preview',{days:[dayView(d,source),dayView(other,target)],writable:false,
-      notice:'两天的记录需要一起更正。当前连接无法一次提交两天，均未更改。'});
+      ...(v.status==='same'?{unchanged:true}:{before:v.p.before,after:v.p.after,
+        forecast:projection(chart(d),v.p),...select(v.p,['notice','syncNotice'])})});
+    const days=[dayView(d,source),dayView(other,target)];
+    const writable=!!(handle.status==='saved'&&handle.undoable&&source.p.writable&&target.p?.writable&&s.hasMealRetarget()&&
+      [d,other].every(day=>day.nutrition?.completed===false&&day.meals.filter(m=>m.slot===op.slot).length===1));
+    scope();
+    const view=reply('preview',{kind:'retarget',days,writable,notice:writable?
+      '确认后同时还原原餐、改正另一日的份量。照片餐需重新核对同步范围。':
+      '无法安全地一起更正，请核对两天的原餐。两天均未更改。'});
+    if(writable)drafts.set(view,{kind:'retarget',today,before:[d,other],days,
+      pair:{id:source.id,targetId:target.id,foodId:op.foodId,restoreGrams:op.original,grams:op.grams,
+        priorGrams:target.original,requestId:crypto.randomUUID()}});
+    return view;
+  }
+  async function commitPair(e,retry=false){
+    const {s,today}=await session();
+    check(e.today===today&&!writing.has(s.access),'conflict');
+    s.allow('update_meals',true);
+    check(s.hasMealRetarget(),'unsupported');
+    writing.add(s.access);
+    try{
+      const {before,days,pair}=e,action=e.undo?'undo':'apply';
+      const {date,version}=before[0];
+      const args={date,version,updates:[],retarget:{...pair,action,confirm:true,
+        date:before[1].date,version:before[1].version}};
+      const read=async()=>[await s.day(date),await s.day(before[1].date)];
+      const matches=rows=>rows.every((d,i)=>matchesPortion(before[i],d,days[i].id,days[i].after));
+      const validAck=ack=>only(ack,['requestId','action','duplicate','days'])&&
+        ack.requestId===pair.requestId&&ack.action===action&&typeof ack.duplicate==='boolean'&&
+        Array.isArray(ack.days)&&ack.days.length===2&&ack.days.every((row,i)=>
+          only(row,['date','id','version'])&&row.date===before[i].date&&
+          row.version===before[i].version+1&&row.id===days[i].id);
+      let ack=e.ack;
+      const pending=()=>{
+        const receipt=reply('pending',{kind:e.kind,dates:before.map(d=>d.date),undoable:false,
+          notice:'两天尚未全部核对。请重查本次操作，勿分开重记。'});
+        handles.set(receipt,{...e,ack});
+        return receipt;
+      };
+      try{
+        const current=await read();
+        // The two visible meals alone cannot prove which actor changed them.
+        // On an uncertain retry, require the original paired operation receipt.
+        const unchanged=current.every((d,i)=>sameSnapshot(d,before[i]));
+        check(unchanged||retry&&matches(current),'conflict');
+        if(!ack)ack=await s.call('update_meals',args,true);
+        check(validAck(ack),'conflict');
+        const after=await read();
+        scope();
+        if(after.every((d,i)=>sameSnapshot(d,before[i])))return pending();
+        check(matches(after),'conflict');
+        const saved=after.map((d,i)=>({date:d.date,id:days[i].id,version:d.version,chart:chart(d),
+          ...select(days[i],['before','after','syncNotice'])}));
+        const receipt=reply(retry||ack.duplicate?'recovered':'saved',{kind:e.kind,days:saved,undoable:!e.undo,
+          notice:e.undo?'两天已恢复到本次更正之前。':'两天已核对，未增加餐次。'});
+        if(!e.undo)handles.set(receipt,{...e,ack:null,before:after,undo:true,
+          days:saved.map(d=>({...d,before:d.after,after:d.before}))});
+        return receipt;
+      }catch(err){
+        if(issues.has(err)||issueCode(err)!=='failed')throw err;
+        return pending();
+      }
+    }finally{writing.delete(s.access)}
   }
   async function serving(d,today,q,prior){
     const repeat=q.intent==='repeat';
@@ -270,6 +330,7 @@ export function createAgent(source){
     const e=drafts.get(p);
     check(e&&authorized(opts));
     drafts.delete(p);
+    if(e.kind==='retarget')return approved(opts,()=>commitPair(e));
     const out=await approved(opts,()=>e.kind==='portion'?diary.correctPortion(e.op.p,{confirm:true}):
       e.kind==='set'?training.confirm(e.op,{confirm:true}):diary.serving(e.op.args,{confirm:true},e.op.snapshot));
     return finish(e,out);
@@ -279,6 +340,10 @@ export function createAgent(source){
     if(day.hasReceipt(receipt))return day.revisit(action,receipt,opts);
     const e=handles.get(receipt);
     check(e&&authorized(opts)&&(action==='retry'?receipt.status==='pending':receipt.undoable));
+    if(e.kind==='retarget'){
+      handles.delete(receipt);
+      return approved(opts,()=>commitPair(e,action==='retry'));
+    }
     const {today}=await session();
     check(today===e.today&&handles.get(receipt)===e,'conflict');
     handles.delete(receipt);
