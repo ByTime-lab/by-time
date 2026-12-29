@@ -52,7 +52,17 @@
 .at-scale {display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;padding:3px 0}
 .at-totalSets,.at-volume {color:var(--lime)}
 .at-sleep {color:var(--at-blue)}
-.at-weight {color:var(--at-gold)}
+.at-weight,.at-waist {color:var(--at-gold)}
+.at-kcal {color:var(--lime)}
+.at-kcal .at-mark:has([data-at-reserved]) .at-real {right:54%}
+.at-kcal .at-mark:has([data-at-reserved]) .at-zero {left:23%}
+.at-kcal .at-mark:has([data-at-reserved]) .at-missing {left:23%}
+.at-kcal .at-mark [data-at-reserved] {left:54%}
+.at-kcal .at-real[data-full=false] {opacity:.5}
+.at-card [data-at-op=food] {width:100%;margin-bottom:7px;padding:8px 10px;display:flex;align-items:center;
+  justify-content:space-between;gap:6px;background:var(--inset);border:1px solid var(--line);border-radius:7px;
+  font-size:12px;text-align:left;line-height:1.5}
+.at-card [data-at-op=food] b {color:var(--lime);font-weight:550;white-space:nowrap}
 .at-scroll {min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--track) transparent}
 .at-track {position:relative;padding-bottom:48px;min-width:calc(var(--at-days) * 24px)}
 .at-track[data-at-count="28"] {min-width:784px}

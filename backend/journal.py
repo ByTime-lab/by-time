@@ -81,6 +81,8 @@ def energy_days(db,uid,meals,end,days):
                            remaining=remaining, knownRemaining=known_gap,
                            status=status, completed=d in complete, revision=revisions[d],
                            nutritionComplete=all(data["completeByNutrient"].values()), **data))
+    from . import meal_budget
+    meal_budget.attach(db, uid, result)
     return result
 
 

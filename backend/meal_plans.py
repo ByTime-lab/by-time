@@ -296,7 +296,8 @@ def display(db,uid,meals=None):
     from .store import FOOD_MAP,Store
     plans = db.execute("""SELECT date,slot,data,identity FROM planned_meals
                           JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=?
-                          AND json_extract(data,'$.status')='planned' ORDER BY date,slot""",(uid,)).fetchall()
+                          AND meal_id IS NULL AND json_extract(data,'$.status')='planned'
+                          ORDER BY date,slot""",(uid,)).fetchall()
     if not plans:
         return []
     if meals is None:
@@ -332,26 +333,46 @@ def change(store,db,uid,data):
     action=data.get("action")
     base = {"date","key","action","confirm"}
     stamp=diary_guard.stamp(db,uid)
-    if action=="add":
-        if data.keys()-base-{"items","requestId","journalVersion"}:
+    if action in ("add","replace"):
+        from . import meal_budget
+        replacing = action == "replace"
+        version_field = "token" if replacing else "budgetVersion"
+        if data.keys()-base-{"items","requestId","journalVersion",version_field}:
             raise ValueError("请核对用餐计划。")
+        if replacing and ("requestId" not in data or version_field not in data):
+            raise ValueError(_STALE)
         if not diary_guard.current(db,uid,data) or stamp and "requestId" not in data:
             raise ValueError(_STALE)
         new={"items":data.get("items"),"status":"planned"}
         validate(key,new)
+        if version_field in data and (not isinstance(data[version_field], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", data[version_field])):
+            raise ValueError(_STALE)
         if "requestId" in data:
             request=data["requestId"]
             if not isinstance(request,str) or not _REQUEST.fullmatch(request):
                 raise ValueError("请重新打开用餐计划。")
             request_hash=digest([uid,request.lower()])
-            operation_hash=digest([selected,key,new,stamp] if stamp else [selected,key,new])
+            signature = [selected,key,new,stamp] if stamp else [selected,key,new]
+            if version_field in data:
+                signature.extend([action, data[version_field]])
+            operation_hash=digest(signature)
             old=db.execute("""SELECT operation_hash,identity FROM meal_plan_requests
                               WHERE user_id=? AND request_hash=?""",(uid,request_hash)).fetchone()
             if old:
                 if old[0]!=operation_hash or not previous or previous[1]!=old[1]:
                     raise ValueError(_STALE)
                 return {"ok":True,"replayed":True}
-        if plan and plan["status"]=="planned":
+        if version_field in data:
+            if (data[version_field] != meal_budget.version(db,uid,selected,key,replace=replacing)
+                    or db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid,selected)).fetchone()):
+                raise ValueError("用餐记录、目标或计划已变化，请刷新后重新核对。")
+        if replacing:
+            if not plan or plan["status"]!="planned" or previous[2] is not None:
+                raise ValueError(_STALE)
+            # A meal swap changes food only. Keep any agreed time window and reminders.
+            new.update({k:plan[k] for k in ("start","end") if k in plan})
+        elif plan and plan["status"]=="planned":
             raise ValueError("这餐已有计划。可在饮食页核对或取消后再安排。")
         set_plan(db,uid,selected,key,new)
         if "requestId" in data:

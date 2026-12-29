@@ -492,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,{"appearance":current["appearance"]});return
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
-                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot")));return
+                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot"),replace=q.get("replace")));return
                     if route=="next-training":
                         self.json_out(200,next_training.preview_for_db(db,uid,self.store,selected));return
                     if route=="training-planner":

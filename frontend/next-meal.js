@@ -6,6 +6,8 @@
   const format = value => Number(value).toLocaleString("zh-CN", {maximumFractionDigits: 1});
   const nutrientLabels = {kcal:"能量", protein:"蛋白质", carbs:"碳水", fat:"脂肪"};
   const macros = ["protein", "carbs", "fat"];
+  const slots = {breakfast:'早餐',lunch:'午餐',dinner:'晚餐',snack:'加餐',other:'其他'};
+  const slotKey = name => Object.keys(slots).find(key => slots[key]===name);
   const sourceLabels = {
     weighed:"称重分量", label:"包装分量", photo:"照片估算", recipe:"整菜配方估算",
     estimate:"份量或比例估算", reference:"分量来源未标明"
@@ -15,6 +17,7 @@
     intake_missing:"先补全缺失的餐食或营养值，再按余量推荐。",
     target_missing:"这天没有完整的目标记录，暂时无法计算下一餐。可在档案中设置当前目标。",
     target_reached:"按已记入的数据，今天的能量或三大营养素已达到参考目标。仍可补记餐食。",
+    reserved:"今日余量已预留给其他餐。可切换餐次查看或替换计划。",
     no_match:"在目前的条件内没有合适的候选菜。可以调整时间、厨具或预算，也可以继续手动记录。"
   };
 
@@ -25,15 +28,12 @@
   const value = (form, name) => form.elements[name].value === "" ? null : Number(form.elements[name].value);
 
   function intakeMarkup(data) {
-    const {targets, intake, remaining} = data;
-    const estimated = ['recipe','photo','estimate','reference'].some(k=>intake.amountSources[k]);
-    const status = data.status==='completed'?'已记完':!intake.recorded&&!intake.pending?'未记录':'未记完';
-    const rows = Object.entries(nutrientLabels).map(([key, label]) => {
-      const delta = remaining[key], partial = intake.mealCount && !intake.completeByNutrient?.[key];
-      const value = !intake.mealCount ? measure(key,targets[key])
-        : partial ? intake.known?.[key] == null ? '待补' : '已知 '+measure(key,intake.known[key])
-        : delta == null ? '无目标' : (delta < 0 ? '超出 ' : '余 ')+measure(key,Math.abs(delta));
-      return '<div class="nm-macro"><span>'+label+'</span><b>'+value+'</b></div>';
+    const {intake, budget, mealName} = data;
+    const slotButtons=Object.entries(slots).map(([key,name])=>{
+      const planned=budget.plans.some(p=>p.key===key)||budget.released?.key===key;
+      if(key==='other'&&!planned&&mealName!==name)return '';
+      return '<button type="button" data-nm-slot="'+key+'" aria-pressed="'+(name===mealName)+'" '+
+        'aria-label="'+name+(planned?'，已有计划':'')+'">'+name+(planned?'<i class="nut-hatch"></i>':'')+'</button>';
     }).join('');
     const sourceRows = Object.entries(intake.amountSources).map(([source, totals]) =>
       '<li><b>'+sourceLabels[source]+'</b><span>'+Object.keys(nutrientLabels)
@@ -41,12 +41,12 @@
     const profileShares = data.targetShares;
     const proportions = profileShares ? '<p class="nm-target-shares">档案目标供能占比 <span>'+macros.map(key =>
       nutrientLabels[key]+' '+share(profileShares[key])).join(' · ')+'</span></p>' : '';
-    return `<section class="nm-targets" aria-label="当日营养进度"><h3>${intake.mealCount?'当日余量':'当日目标'}<small>${status}${estimated?' · 含估算':''}</small></h3>
-      <div class="nm-macros">${rows}</div>
+    return `<div class="nm-slots" role="group" aria-label="选择餐次">${slotButtons}</div>
+      ${window.ByTimeNutrition.budgetMarkup(budget,mealName)}
       ${data.targetMode==="自动"?'<p class="fx-note">自动估算 · '+esc(data.targetReason)+'</p>':''}
       ${intake.pending?`<p class="nm-alert">${intake.pending} 项营养数据待补全，未计入缺失部分。</p>`:''}
       <details class="nm-breakdown"><summary>目标与摄入来源</summary>${proportions}<ul>${sourceRows||'<li>暂无已知摄入</li>'}</ul>
-      <p class="fx-note">称重和包装标示的是份量，营养按参考值估算。</p></details></section>`;
+      <p class="fx-note">称重和包装标示的是份量，营养按参考值估算。</p></details>`;
   }
 
   function prefsMarkup(data, expanded) {
@@ -77,10 +77,10 @@
     const amounts = '<dl class="nm-coverage" aria-label="建议份量的三大营养素及供能占比">'+macros.map(key =>
       '<div class="nm-'+key+'"><dt>'+nutrientLabels[key]+'</dt><dd><strong>'+measure(key,row.nutrients[key])+'</strong>'+
       (shares ? '<small>'+share(shares[key])+'</small>' : '')+'</dd></div>').join('')+'</dl>';
-    const over = macros.filter(key => row.covered[key] != null && row.covered[key] < row.nutrients[key] && format(row.covered[key]) !== format(row.nutrients[key]))
-      .map(key => nutrientLabels[key] + (row.covered[key] === 0 ? '已达目标' : '超出 '+measure(key,row.nutrients[key]-row.covered[key])));
+    const over = macros.filter(key => row.afterPortion?.[key]<0).map(key =>
+      nutrientLabels[key]+'超出 '+Math.abs(row.afterPortion[key]).toLocaleString('zh-CN',{maximumFractionDigits:2})+' 克');
     return '<div class="nm-portion-macros">'+chart+amounts+'</div>'+
-      (over.length ? '<p class="nm-balance"><b>按当日目标</b> '+over.join(' · ')+'</p>' : '');
+      (over.length ? '<p class="nm-balance"><b>含预留和本份</b> '+over.join(' · ')+'</p>' : '');
   }
 
   function microAmount(row) {
@@ -101,7 +101,7 @@
       '<p>按建议份量估算已匹配食材的营养贡献。</p><div class="nm-micro-sources">'+details+'</div></details>';
   }
 
-  function suggestionMarkup(row, budget, index, count) {
+  function suggestionMarkup(row, budget, index, count, replacing) {
     const cooking = row.cookingMinutes ? "备餐约 "+format(row.cookingMinutes[0])+" 至 "+format(row.cookingMinutes[1])+" 分钟" : "";
     const price = row.price != null ? "约 "+format(row.price)+" 元" : budget != null ? "价格待登记" : "";
     const facts = [cooking, row.equipment, price,
@@ -113,8 +113,9 @@
       macroMarkup(row)+
       (facts.length ? '<ul class="nm-option-meta">'+facts.map(fact=>'<li>'+esc(fact)+'</li>').join('')+'</ul>' : '')+
       window.ByTimeDietReference.allergenMarkup(row.allergen_info,undefined,{collapsible:true})+
-      `<div class="nm-main-actions"><button type="button" class="fx-btn fx-secondary" data-nm-adjust="${row.id}">调整份量</button>
-        <button type="button" class="fx-btn fx-primary" data-nm-use="${row.id}">核对并记录</button></div>`+
+      (replacing?`<button type="button" class="fx-btn fx-primary" data-nm-plan="${row.id}">确认替换${replacing.name}计划</button>`:
+        `<div class="nm-main-actions"><button type="button" class="fx-btn fx-secondary" data-nm-adjust="${row.id}">调整份量</button>
+        <button type="button" class="fx-btn fx-primary" data-nm-use="${row.id}">核对并记录</button></div>`)+
       micronutrientsMarkup(row.micronutrients)+
       '<div class="nm-option-tools"><details class="nm-ingredients"><summary>参考食材与价格</summary><p>'+esc(row.ingredients.join("、"))+'</p>'+
       (Number.isFinite(row.fiber)&&row.fiber>0 ? '<p>建议份量膳食纤维 · '+format(row.fiber)+' 克</p>' : '')+
@@ -122,7 +123,7 @@
       '<form class="nm-price" data-nm-price="'+row.id+'" novalidate><label class="fx-field"><span>每百克价格（元）</span>'+
       '<input type="number" name="price" min="0" max="1000" step=".01" value="'+esc(row.pricePer100g)+'"></label>'+
       '<button type="submit" class="fx-btn fx-secondary">保存价格</button></form></details>'+
-      '<button type="button" class="nm-exclude" data-nm-plan="'+row.id+'">放入用餐计划</button>'+
+      (replacing?'':'<button type="button" class="nm-exclude" data-nm-plan="'+row.id+'">放入用餐计划</button>')+
       '<button class="nm-exclude" type="button" data-nm-dislike="'+row.id+'" aria-label="不喜欢'+esc(row.name)+'">不喜欢</button></div></article>';
   }
 
@@ -148,12 +149,20 @@
   }
 
   function suggestionsMarkup(data) {
+    const {plans,released}=data.budget, held=plans.find(p=>p.name===data.mealName);
+    if(held&&data.status!=='completed')return `<div class="nm-held">
+      <span>${held.name}已预留 ${measure('kcal',held.totals.kcal)}</span>
+      <button type="button" class="fx-btn fx-secondary" data-nm-replace="${held.key}">换一餐</button>
+      <button type="button" class="fx-btn fx-primary" data-n-plan-source="${held.key}">核对实吃</button></div>`;
+    const replacing=released?`<div class="nm-held" role="status">
+      <span>替换预览 · 原${released.name} ${measure('kcal',released.totals.kcal)} 暂不预留</span>
+      <button type="button" class="fx-btn fx-secondary" data-nm-cancel>保留原计划</button></div>`:'';
     const filter = data.selected_pattern?.recommendation_mode === 'meal_filter';
     const warning=data.provisional?'<p class="nm-alert">仅按已知小计选菜，未算入待补全的食物。请先核对份量。</p>':'';
     const focus=data.incompleteIds?.length
       ?'<button class="fx-btn fx-secondary" type="button" data-nm-complete>'+(data.incompleteIds.length===1?'补全这餐':'核对当天餐食')+'</button>':'';
-    return warning+focus+(data.suggestions.length
-      ? data.suggestions.map((row,i)=>suggestionMarkup(row,data.preferences.budget,i,data.suggestions.length)).join('')
+    return replacing+warning+focus+(data.suggestions.length
+      ? data.suggestions.map((row,i)=>suggestionMarkup(row,data.preferences.budget,i,data.suggestions.length,released)).join('')
       : '<p class="fx-note" data-nm-empty>'+esc(filter && data.status === 'no_match'
         ? '在当前饮食模式和备餐条件下暂无匹配菜品。可调整条件或手动记录。'
         : statuses[data.status] || '目前没有可推荐的菜品。')+'</p>');
@@ -169,16 +178,24 @@
     const catalog = ctx.api('diet-patterns').then(data => data.patterns).catch(() => []);
     let working = false, filtering = false, version = 0;
     let patternId = initialPattern || ctx.state.profile?.dietPattern || '', activeData;
+    let mealSlot=ctx.mealSlot, replace=ctx.replaceMeal;
 
-    function getRecommendations(id) {
+    function getRecommendations(id, slot=mealSlot, release=replace) {
       const query = new URLSearchParams({date:selected});
-      if (ctx.mealSlot) query.set('slot',ctx.mealSlot);
+      if (slot) query.set('slot',slot);
+      if (release) query.set('replace',release);
       if (id || ctx.state.profile?.dietPattern) query.set('diet_pattern',id||'none');
       return ctx.api('next-meal?'+query.toString());
     }
 
     function displaySuggestions(data, patterns) {
       activeData = data;
+      mealSlot=data.mealName;
+      replace=data.budget.released?.key;
+      const targets=layer.body.querySelector('.nm-targets');
+      const expanded=targets.querySelector('.nut-budget details')?.open;
+      targets.innerHTML=intakeMarkup(data);
+      if(expanded)targets.querySelector('.nut-budget details').open=true;
       layer.body.querySelector('#nm-pattern-status').textContent = patternStatus(data.selected_pattern,patterns);
       layer.body.querySelector('[data-nm-suggestions]').innerHTML = suggestionsMarkup(data);
     }
@@ -188,26 +205,28 @@
         const [data,patterns] = await Promise.all([getRecommendations(patternId),catalog]);
         if (!layer.dialog.isConnected) return;
         layer.body.innerHTML = (message ? '<p class="nm-notice" role="status">'+esc(message)+'</p>' : '')+
-          '<section class="nm-suggestions" data-nm-suggestions aria-live="polite"></section>'+intakeMarkup(data)+
+          '<section class="nm-targets" aria-label="当日营养进度"></section>'+
+          '<section class="nm-suggestions" data-nm-suggestions aria-live="polite"></section>'+
           '<footer class="nm-footer"><button type="button" class="fx-btn fx-secondary" data-nm-photo>拍照记录</button><button type="button" class="fx-btn fx-secondary" data-nm-manual>手动记录</button></footer>'+
           prefsMarkup(data,expanded)+'<details class="nm-pattern-details" '+(patternId?'open':'')+'><summary>饮食模式与依据</summary>'+patternPicker(patterns)+'</details>';
         const form = layer.body.querySelector("[data-nm-prefs]");
         const select = layer.body.querySelector('[data-nm-pattern]');
         select.value = patterns.some(pattern => pattern.id === patternId) ? patternId : '';
         displaySuggestions(data,patterns);
-        select.onchange = async () => {
-          const requested = select.value, request = ++version;
+        async function preview(requested,slot=mealSlot,release=replace,refocus=false) {
+          const request = ++version;
           const saveButton = form.querySelector('[data-nm-save]');
           filtering = true;
           saveButton.disabled = true;
           layer.error('');
-          layer.body.querySelector('#nm-pattern-status').textContent = '正在按所选模式更新菜品…';
+          layer.body.querySelector('#nm-pattern-status').textContent = '正在更新菜品…';
           layer.body.querySelector('[data-nm-suggestions]').replaceChildren();
           try {
-            const results = await getRecommendations(requested);
+            const results = await getRecommendations(requested,slot,release);
             if (request !== version || !layer.dialog.isConnected) return;
             patternId = requested;
             displaySuggestions(results,patterns);
+            if(refocus)layer.body.querySelector('[data-nm-slot][aria-pressed=true]')?.focus({preventScroll:true});
           } catch (error) {
             if (request !== version || !layer.dialog.isConnected) return;
             select.value = patternId;
@@ -219,7 +238,8 @@
               saveButton.disabled = false;
             }
           }
-        };
+        }
+        select.onchange = () => preview(select.value);
         form.onsubmit = event => {
           event.preventDefault();
           save({
@@ -239,6 +259,15 @@
         layer.body.onclick = async event => {
           const button = event.target.closest("button");
           if (!button || working) return;
+          if(button.dataset.nmSlot)return preview(patternId,slots[button.dataset.nmSlot],null,true);
+          if(button.dataset.nmReplace)return preview(patternId,mealSlot,button.dataset.nmReplace,true);
+          if(button.hasAttribute('data-nm-cancel'))return preview(patternId,mealSlot,null,true);
+          if(button.dataset.nPlanSource){
+            layer.finish();
+            window.ByTimeNutrition.selectDate(ctx,selected,button.dataset.nPlanSource);
+            ctx.navigate('nutrition');
+            return;
+          }
           if(button.hasAttribute('data-nm-complete')){
             const ids=activeData.incompleteIds;
             const item=ids.length===1&&ctx.state.meals.find(m=>m.id===ids[0]&&m.date===selected&&!m.totalsKnown);
@@ -256,30 +285,36 @@
           const dishId = button.dataset.nmUse || button.dataset.nmAdjust || button.dataset.nmDislike || button.dataset.nmPlan;
           const row = activeData.suggestions.find(option => String(option.id) === dishId);
           if (row && button.dataset.nmPlan) {
-            const key=({"早餐":"breakfast","午餐":"lunch","晚餐":"dinner","加餐":"snack"})[activeData.mealName]||"other";
-            if(!confirm('把「'+row.name+'」'+row.grams+' 克放入今天的'+activeData.mealName+'计划？确认吃过后才计入摄入。'))return;
+            const key=slotKey(mealSlot),action=replace?'replace':'add';
+            const subject='「'+row.name+'」'+row.grams+' 克';
+            if(!confirm((replace?'用'+subject+'替换今天的'+mealSlot+'计划？':'把'+subject+'放入今天的'+mealSlot+'计划？')+
+              '确认吃过后才计入摄入。'))return;
             working=true;button.disabled=true;
             try{
-              const intent=[selected,key,row.id,row.grams].join('/');
+              const guard=replace?{token:activeData.replacementToken}:{budgetVersion:activeData.budgetVersion};
+              const intent=[selected,key,action,guard.token||guard.budgetVersion,row.id,row.grams].join('/');
               if(!attempts.has(intent))attempts.set(intent,crypto.randomUUID());
-              const saved=await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action:"add",confirm:true,
+              const saved=await ctx.api("meal-plans",{method:"POST",body:JSON.stringify({date:selected,key,action,...guard,confirm:true,
                 requestId:attempts.get(intent),journalVersion,items:[{foodId:row.id,grams:row.grams}]})});
-              layer.finish();await ctx.refresh();
-              ctx.toast?.(saved.changed?'这份计划已变动，请到饮食页核对。':'已放入用餐计划，可在饮食页核对。');
+              layer.finish();
+              try{
+                await ctx.refresh();
+                ctx.toast?.(saved.changed?'这份计划已变动，请到饮食页核对。':replace?'已替换'+mealSlot+'计划。':'已放入用餐计划，可在饮食页核对。');
+              }catch{ctx.toast?.('计划已保存，请刷新查看。')}
             }catch(e){layer.error(e.message||'计划未保存，请重试。')}
             finally{working=false;button.disabled=false}
           } else if (row && button.matches("[data-nm-use],[data-nm-adjust]")) {
-            const current = {...ctx,entryDate:selected};
+            const current = {...ctx,entryDate:selected,mealSlot};
             window.ByTimeFeatures.open("suggested-meal",current,{...row,mealName:activeData.mealName});
             if(button.dataset.nmAdjust)requestAnimationFrame(()=>document.querySelector('dialog[open] [data-dish-portion]')?.select());
           } else if (button.hasAttribute('data-nm-photo')) {
-            window.ByTimeFeatures.open('photo',{...ctx,entryDate:selected});
+            window.ByTimeFeatures.open('photo',{...ctx,entryDate:selected,mealSlot});
           } else if (row && button.hasAttribute("data-nm-dislike")) {
             save({addDislike:row.name}, "已排除「"+row.name+"」。");
           } else if (button.hasAttribute("data-nm-manual")) {
-            window.ByTimeFeatures.open("meal",{...ctx,entryDate:selected});
+            window.ByTimeFeatures.open("meal",{...ctx,entryDate:selected,mealSlot});
           } else if (button.hasAttribute('data-nm-reference')) {
-            window.ByTimeDietReference.open(ctx,{label:'返回下一餐',action:() => open(ctx,patternId)});
+            window.ByTimeDietReference.open(ctx,{label:'返回下一餐',action:() => open({...ctx,mealSlot,replaceMeal:replace},patternId)});
           }
         };
       } catch (error) {

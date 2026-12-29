@@ -1,12 +1,13 @@
 """Read-only meal suggestions from dated targets and pinned recipe estimates."""
 
+from datetime import date
 from functools import lru_cache
 import json
 import math
 from pathlib import Path
 from unicodedata import category, normalize
 
-from . import diet_patterns, meal_micronutrients, diary_targets, nutrition_totals
+from . import diet_patterns, meal_micronutrients, diary_targets, meal_budget, meal_plans, nutrition_totals
 from .allergens import ALLERGENS
 from .catalog_reference import REFERENCE_ID_BASE
 from .dish_reference import DISH_REFERENCE_ID_BASE, load_dish_references
@@ -148,6 +149,8 @@ def dated_targets(db, uid, selected):
 def planning_targets(db,uid,selected):
     mode=diary_targets.mode_on(db,uid,selected)
     if mode=="自动":
+        if selected < date.today().isoformat():
+            return dict.fromkeys(NUTRIENTS), mode, "这天没有保存固定目标，保留实际摄入。"
         values,reason=diary_targets.automatic(db,uid,selected)
         return values,mode,reason
     return dated_targets(db,uid,selected),mode,""
@@ -418,29 +421,36 @@ def _suggestions(prefs, targets, remaining, pattern=None, meal_name=None):
     ]
 
 
-def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
+def recommend(db, uid, selected, meals, pattern_id=None, slot=None, replace=None):
     if pattern_id is None:
         p=db.execute("SELECT data FROM user_profiles WHERE user_id=?",(uid,)).fetchone()
         pattern_id=json.loads(p[0]).get("dietPattern") if p else None
     pattern = diet_patterns.select(pattern_id)
     prefs = preferences(db, uid)
-    targets, mode, reason = planning_targets(db, uid, selected)
+    planning = planning_targets(db, uid, selected)
+    targets, mode, reason = planning
     intake = _intake(meals, selected)
-    remaining = nutrition_totals.balance(targets, intake["totals"])
-    # Unknown intake must not appear to leave a full daily allowance.
-    if intake["mealCount"]:
-        for key, value in intake["known"].items():
-            if value is None:
-                remaining[key] = None
+    budget = meal_budget.for_day(db, uid, selected, meals, replace=replace, intake=intake, planning=planning)
+    # Preserve provisional suggestions for partly entered dishes. A missing label field
+    # cannot be inferred from other meals or substituted with zero.
+    remaining = budget["knownRemaining"].copy() if intake["mealCount"] else targets.copy()
+    for key, value in intake["totals"].items():
+        if value is None:
+            remaining[key] = None
+    spendable = nutrition_totals.balance(remaining, budget["reserved"])
     slots = {meal["name"] for meal in meals if meal["date"] == selected}
     meal_name = ("加餐" if "晚餐" in slots else "晚餐" if {"午餐", "中餐", "早午餐"} & slots
                  else "午餐" if {"早餐", "早饭"} & slots else "早餐")
-    if slot in ("早餐", "午餐", "晚餐", "加餐"):
+    if slot in meal_plans.SLOTS.values():
         meal_name = slot
-    completed = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid, selected)).fetchone()
+    key = next(k for k, name in meal_plans.SLOTS.items() if name == meal_name)
+    if replace is not None and (replace != key or slot != meal_name):
+        raise ValueError("请核对要替换的餐次。")
+    version = meal_budget.version(db, uid, selected, key, replace=replace is not None,
+                                  targets=targets, preferences=prefs)
     status = "ready"
     suggestions = []
-    if completed:
+    if budget["completed"]:
         status = "completed"
     elif any(value is None for value in targets.values()):
         status = "target_missing"
@@ -448,12 +458,21 @@ def recommend(db, uid, selected, meals, pattern_id=None, slot=None):
         status = "intake_missing"
     elif remaining["kcal"] <= 0 or not any(remaining[k] > 0 for k in MACROS):
         status = "target_reached"
+    elif spendable["kcal"] <= 0 or not any(spendable[k] > 0 for k in MACROS):
+        status = "reserved"
     else:
         recipe_filter = pattern if pattern and pattern["recommendation_mode"] == "meal_filter" else None
-        suggestions = _suggestions(prefs, targets, {k: max(0, v) for k, v in remaining.items()}, recipe_filter, meal_name)
+        suggestions = _suggestions(prefs, targets, {k: max(0, v) for k, v in spendable.items()}, recipe_filter, meal_name)
+        for row in suggestions:
+            # Ranking tolerates a small macro excess. Show the signed amount including
+            # existing reservations, not a claim that the user already ate those foods.
+            row["afterPortion"] = nutrition_totals.balance(budget["available"], row["nutrients"])
         if not suggestions:
             status = "no_match"
     return dict(date=selected, targets=targets, targetMode=mode, targetReason=reason, intake=intake, remaining=remaining,
+                budget=budget, reserved=budget["reserved"], available=budget["available"],
+                budgetVersion=version if replace is None else None,
+                replacementToken=version if replace is not None else None,
                 provisional=bool(intake["pending"] and suggestions),
                 incompleteIds=[m["id"] for m in meals if m["date"]==selected and "id" in m and not m.get("totalsKnown",True)],
                 targetShares=_share_percentages(_macro_shares(targets)),
