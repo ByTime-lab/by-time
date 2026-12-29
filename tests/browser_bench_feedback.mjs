@@ -85,7 +85,13 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await click('[data-focus-complete]');await see('dialog '+feedback);
   await click('dialog '+feedback);await see(goal);
   assert.equal(await js(`document.querySelector('${goal}').value`),'');
-  assert.equal((await get(plan.id)).completedSets,2);
+  const firstBench=await get(plan.id);
+  assert.ok(firstBench.setGroup);
+  const pair=(await read()).filter(w=>w.setGroup===firstBench.setGroup).sort((a,b)=>a.setIndex-b.setIndex);
+  assert.deepEqual(pair.map(w=>[w.setIndex,w.completedSets,w.weight,w.reps,w.volume,w.rest??null]),
+    [[1,1,66,6,396,null],[2,1,66,6,396,null]]);
+  assert.equal(pair[0].id,plan.id);
+  assert.notEqual(pair[0].id,pair[1].id);
   assert.equal((await get(ref.id)).volume,1143);
   await click('dialog [data-close]');
   const limb=side=>call('workouts','POST',{exerciseId:4,date:today,sets:1,reps:5,

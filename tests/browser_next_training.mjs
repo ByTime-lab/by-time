@@ -125,6 +125,15 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await launch();
   assert.match(await text('[data-nt-progress]'),/7 组/);
   await click('dialog [data-close]');
-  assert.equal((await get(second)).sets,2);
+  // The planned rest on the pending set must not become an observed rest.
+  // Verify both rows still share one exercise after a reload and a preview.
+  const anchor=await get(second);
+  assert.ok(anchor.setGroup);
+  const bench=(await read()).filter(w=>w.setGroup===anchor.setGroup).sort((a,b)=>a.setIndex-b.setIndex);
+  assert.deepEqual(bench.map(w=>[w.exerciseId,w.setIndex,w.sets,w.completedSets,!!w.weightUnknown]),
+    [[4,1,1,1,true],[4,2,1,0,true]]);
+  assert.equal(bench[0].id,second);
+  assert.equal(bench[0].rest??null,null);
+  assert.equal(bench[1].rest,90);
   console.log('通过 训练主项口述、时长重算、既有完成保护、并发、部分撤回、未知重量、专注执行及刷新');
 });
