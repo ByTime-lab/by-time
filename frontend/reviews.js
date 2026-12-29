@@ -94,10 +94,10 @@
     const list=data.targets[kind].filter(v=>r.candidates?.includes(v.id));
     const bench=r.kind==='动作视频'&&r.name==='平板卧推';
     const actual=bench ? data.targets.work.filter(v=>v.workingSets>0) : [];
-    const measured=actual.length>0 && actual.every(row=>row.volume!=null);
+    const sets=actual.reduce((n,w)=>n+w.workingSets,0);
+    const volume=actual.every(row=>row.volume!=null)?display(actual.reduce((n,w)=>n+w.volume,0))+' 公斤':'负重未填全';
     const timeline=bench?`<div class="br-highlight" data-rv-comparison>
-        视频中 ${r.reps.length} 次　·　当天卧推正式组 ${actual.reduce((n,w)=>n+w.workingSets,0)} 组
-        ${measured?' · '+display(actual.reduce((n,w)=>n+w.volume,0))+' 公斤':''}
+        ${r.reps.length?'视频中 '+r.reps.length+' 次':'视频次数待核对'}　·　${sets?'当天卧推正式组 '+sets+' 组 · '+volume:'当天未记卧推正式组'}
         ${r.via==='手动'?'':'<br>组序待核对，分析不增加实绩。'}</div>`:'';
     const feedback=actual.length&&(r.reps.length||r.marks.length)&&!r.unlinked&&(r.via!=='手动'||links.some(v=>v.workingSets>0))?
       `<button type="button" data-rv-feedback>${r.suggestedSeconds?'核对下次停顿提示':'记录停顿反馈'}</button>`:'';

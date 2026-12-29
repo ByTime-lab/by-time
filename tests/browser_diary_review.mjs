@@ -69,6 +69,7 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   assert.match(JSON.parse(payload).evidence.proof,/^[a-f0-9]{64}$/);
   assert.match(await js('document.querySelector(".rv-day article").innerText'),/看不清/);
   assert.match(await js('document.querySelector(".br-evidence-note").innerText'),/侧面/);
+  assert.match(await js('document.querySelector("[data-rv-comparison]").innerText'),/视频中 1 次\s*·\s*当天未记卧推正式组/);
   assert.equal((await state()).workouts.length,0);
   await click('[data-ra-set]');
   await see('[data-set-field=weight]');

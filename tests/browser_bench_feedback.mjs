@@ -137,5 +137,35 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await wait(async()=>!await visible(goal),'新增组停顿反馈未保存');
   assert.equal((await get(synced.id)).completedSets,1);
   await language('视频改组核对');
-  console.log('通过 视频不记账、组次与侧别核对、改组与删除、首组提示和另一端新增组次');
+  // Receive a synthetic time marker through the local manual exchange.
+  // A visible frame cannot prove that zero repetitions were performed.
+  const before=await read(),auth={protocol:'bytime/1',origin:'https://sample.invalid.chatgpt.site',
+    account:'a'.repeat(64)};
+  const post=(action,value)=>call('diary/'+action,'POST',value);
+  await post('authorize',{...auth,confirm:true});
+  const cfg={first:today,last:today,analysis:false,scopes:['reviews']};
+  const one={...clip,id:'point-only',kind:'动作视频',state:'仅分析',recordIds:[],reps:[],
+    marks:[{at:1.5,label:'片段中点',observation:'仅一个可见时间点'}],
+    summary:'合成关键帧',limits:'无法判断完整次数'};
+  const packet={...cfg,bundle:{...cfg,...auth,days:[{date:today,version:1,records:[],reviews:[one]}]}};
+  const preview=await post('preview',packet);
+  const {batch,days}=await post('confirm',{...packet,confirm:true,token:preview.token});
+  assert.deepEqual(days[0].changes,[]);
+  await post('receipt',{...auth,batch,receipts:[{date:today,version:1,status:'ok',batch}]});
+  assert.ok((await post('reviews',{date:today})).items.some(row=>row.id==='point-only'));
+  await reload('training');await see(review);await click(review);
+  const point='[data-rv-index]:has([data-rv-at="1.5"])';
+  await see(point+' '+comp);
+  const summary=await text(point+' '+comp);
+  assert.doesNotMatch(summary,/视频中\s*0\s*次/);
+  assert.match(summary,/视频次数待核对/);
+  assert.equal(await visible(point+' [data-ra-set]'),false);
+  assert.deepEqual(await read(),before);
+  const {journalVersion,workoutRevision}=await call('state');
+  await call('workouts','POST',{exerciseId:4,date:today,sets:1,reps:2,completedSets:1,journalVersion,workoutRevision});
+  await js("window.dispatchEvent(new Event('bytime-diary-update'))");
+  await wait(async()=>/负重未填全/.test(await text(point+' '+comp)),'缺测的负重被合计');
+  assert.doesNotMatch(await text(point+' '+comp),/公斤/);
+  await language('视频仅有时间点');
+  console.log('通过 视频不记账、组次与侧别核对、改组与删除、首组提示、另一端新增组次和未确认次数');
 });
