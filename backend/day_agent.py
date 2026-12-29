@@ -28,7 +28,7 @@ _UNDO="后续记录或同步状态已变，本次没有覆盖新数据。"
 
 
 def _preview(store,db,uid,now,limits):
-    ctx=day_context.snapshot(store,db,uid,now,limits.get("keep"))
+    ctx=day_context.snapshot(store,db,uid,now,limits.get("keep"),equipment=limits.get("equipment"))
     return day_choices.preview(ctx,limits,now)
 
 

@@ -179,11 +179,25 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
     selection=required[:]
     def expand(index,goal):
         row=rows[index]
-        if not allowed(row) or not row.seconds:
+        if row.warmup or not allowed(row) or not row.seconds or selection[index]>=goal:
             return
-        # A later set of the same exercise cannot jump over a lead-in.
-        if any(r.exercise==row.exercise and selection[i]<r.count for i,r in enumerate(rows[:index])):
-            return
+        # An auxiliary lift can have its own ramp, including separate mobility
+        # work immediately preceding it. Admit that block atomically with at
+        # least one working set. Never jump over an unfinished earlier dose.
+        lead=[]
+        contiguous=True
+        for i in range(index-1,-1,-1):
+            prior_row=rows[i]
+            if not prior_row.warmup:
+                contiguous=False
+                if prior_row.exercise==row.exercise and selection[i]<prior_row.count:
+                    return
+            elif (contiguous or prior_row.exercise==row.exercise) and not selection[i]:
+                if not allowed(prior_row) or not prior_row.seconds:
+                    return
+                lead.append(i)
+        for i in lead:
+            selection[i]=rows[i].count
         lo=selection[index]
         hi=goal
         while lo<hi:
@@ -194,6 +208,9 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
             else:
                 hi=test-1
         selection[index]=lo
+        if not lo:
+            for i in lead:
+                selection[i]=0
 
     if strategy=="balance":
         for i,r in enumerate(rows):
@@ -201,7 +218,7 @@ def fit(workouts, minutes, *, keep=None, equipment=None, commute=0, strategy="fo
                 expand(i,1)
     for group in (True,False):
         for i,r in enumerate(rows):
-            if (r.exercise==keep)==group and (not r.warmup or i<main):
+            if (r.exercise==keep)==group:
                 expand(i,r.count)
     kept,removed=_slice(rows,selection)
     seconds,segments=_schedule(rows,selection,prior,rest_remaining,details=True)

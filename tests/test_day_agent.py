@@ -192,6 +192,26 @@ class DayAgent(TestCase):
         daily_tasks.update(self.db,self.uid,self.d,dict(task="training",status="skipped"))
         self.assertFalse(self.preview()["options"])
 
+    def test_default_main_and_its_history_follow_available_equipment(self):
+        self.store.write(self.db,self.uid,"workouts","DELETE",self.warm,{})
+        previous=self.add(30,3,done=True,day=(date.today()-timedelta(days=4)).isoformat())
+        limits={k:v for k,v in self.default.items() if k!="keep"}
+        for profile in (False,True):
+            with self.subTest(profile=profile):
+                if profile:
+                    self.store.write(self.db,self.uid,"profile","PUT",None,dict(equipment="哑铃"))
+                view=self.call(constraints=limits if profile else dict(limits,equipment=["哑铃"]))
+                self.assertTrue(view["options"])
+                self.assertEqual({o["mainExercise"] for o in view["options"]},{30})
+                ctx=view["context"]
+                self.assertEqual(ctx["training"]["main"]["id"],self.extra)
+                self.assertEqual(ctx["previous"]["recordIds"],[previous])
+                self.assertEqual([r["recordIds"] for r in ctx["recent"]],[[previous]])
+                self.assertFalse(self.preview(equipment=["哑铃"])["options"])
+        override=self.call(constraints=dict(limits,equipment=["杠铃"]))
+        self.assertEqual(override["context"]["previous"]["recordIds"],[self.old])
+        self.assertEqual(override["options"][0]["mainExercise"],4)
+
     def test_transaction_rolls_back_all_writes_and_later_sleep_is_protected(self):
         view=self.preview()
         before=self.rows()

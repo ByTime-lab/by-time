@@ -36,7 +36,7 @@ def _recovery(metrics,today):
                 fatigue=next((day["fatigue"] for day in days if "fatigue" in day),None))
 
 
-def snapshot(store,db,uid,now,keep=None):
+def snapshot(store,db,uid,now,keep=None,*,equipment=None):
     today=now.date().isoformat()
     start=training_planner.window_start(today)
     end=(now.date()+timedelta(days=6-now.weekday())).isoformat()
@@ -75,11 +75,19 @@ def snapshot(store,db,uid,now,keep=None):
         span=meal_minutes(entry)
         busy.append(dict(start=start_at,end=start_at+span,source=item["label"]))
     pending=[r for r in rows if not r.get("failed") and r["completedSets"]<r["sets"]]
-    main=next((r for r in pending if r.get("phase","work")=="work" and
-               (not keep or r["exerciseId"]==keep)),None)
-    session=next((r for r in rows if r.get("phase","work")=="work" and
-                 (not keep or r["exerciseId"]==keep)),None)
-    lift=main or session
+    # Match day_fit: explicit main stays fixed; otherwise use the first
+    # available working set. An empty kit deliberately means bodyweight only.
+    gear=available if equipment is None else equipment
+    def matches(r):
+        if r.get("phase","work")!="work":
+            return False
+        if keep is not None:
+            return r["exerciseId"]==keep
+        tool=r.get("equipment")
+        return gear is None or not tool or tool=="徒手" or tool in gear
+    lift=next((r for r in pending if matches(r)),None)
+    if lift is None:
+        lift=next((r for r in rows if matches(r)),None)
     past=[r for r in movements if r["date"]<today]
     previous=strength_history.latest_actual(past,lift) if lift else None
     recent=list(islice(strength_history.recent_loads(past,lift),3)) if lift and lift.get("measure","reps")=="reps" else []

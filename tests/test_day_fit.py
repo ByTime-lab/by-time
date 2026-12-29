@@ -83,3 +83,50 @@ class TimePlan(unittest.TestCase):
         self.assertNotEqual(focused["kept"],varied["kept"])
         self.assertEqual({r["exerciseId"] for r in varied["kept"]},{4,10})
         self.assertTrue(all(0<v["minutes"]<=20 for v in [focused,varied]))
+
+    def test_second_lift_carries_all_its_warmups_or_none(self):
+        rows=[row(1,sets=2,rest=90),
+              row(2,exerciseId=30,name="哑铃肩推",phase="warmup",weight=5,rest=90),
+              row(3,exerciseId=30,name="哑铃肩推",sets=3,reps=10,weight=15,rest=90)]
+        for style in ("focus","balance"):
+            with self.subTest(style=style):
+                whole=day_fit.fit(rows,60,keep=4,strategy=style)
+                self.assertEqual(whole["minutes"],19)
+                self.assertFalse(whole["removed"])
+                self.assertEqual([r["id"] for r in whole["kept"]],[1,2,3])
+                short=day_fit.fit(rows,9,keep=4,strategy=style)
+                self.assertEqual([r["id"] for r in short["kept"]],[1])
+                self.assertEqual([r["id"] for r in short["removed"]],[2,3])
+        focused=day_fit.fit(rows,14,keep=4)
+        self.assertEqual([(r["id"],r["sets"]) for r in focused["kept"]],[(1,2),(2,1),(3,1)])
+        self.assertEqual(focused["seconds"],830)
+
+    def test_secondary_ramp_never_skips_a_working_set_or_leaves_partial_warmups(self):
+        rows=[row(1,rest=0),
+              row(2,exerciseId=30,sets=2,phase="warmup",weight=5,rest=35),
+              row(3,exerciseId=30,phase="warmup",weight=10,rest=50),
+              row(4,exerciseId=30,sets=4,weight=15,rest=150),
+              row(5,exerciseId=30,weight=12,rest=0)]
+        for minutes in (10,11,12,13,14,15,16,17,18,19,20,50):
+            with self.subTest(minutes=minutes):
+                fit=day_fit.fit(rows,minutes,keep=4)
+                kept={r["id"]:r["sets"] for r in fit["kept"]}
+                self.assertEqual((kept.get(2),kept.get(3)),(2,1) if 4 in kept else (None,None))
+                if 5 in kept:
+                    self.assertEqual(kept.get(4),4)
+                if minutes==50:
+                    self.assertEqual(kept,{1:1,2:2,3:1,4:4,5:1})
+        missing=[*rows]
+        missing[2]=dict(missing[2],measure="activity")
+        self.assertEqual([r["id"] for r in day_fit.fit(missing,60,keep=4)["kept"]],[1])
+
+    def test_independent_mobility_and_earlier_ramp_stay_with_next_lift(self):
+        rows=[row(1),row(2,exerciseId=30,phase="warmup",weight=5),
+              row(3,exerciseId=9,measure="activity"),
+              row(4,exerciseId=83,phase="mobility",weight=0,equipment="弹力带"),
+              row(5,exerciseId=30,weight=15),row(6,exerciseId=30,weight=12)]
+        full=day_fit.fit(rows,60,keep=4)
+        self.assertEqual([r["id"] for r in full["kept"]],[1,2,4,5,6])
+        self.assertEqual([r["id"] for r in full["removed"]],[3])
+        restricted=day_fit.fit(rows,60,keep=4,equipment=["杠铃"])
+        self.assertEqual([r["id"] for r in restricted["kept"]],[1])
