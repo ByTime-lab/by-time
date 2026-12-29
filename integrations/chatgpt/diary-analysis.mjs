@@ -989,7 +989,8 @@ export function createAnalysis(host){
         // Legacy servers accept taskId only in log_day. Do not try a second
         // mutation to link the analysis, even on a timeout or a retry.
         if(mealTaskId)params=legacyLog?
-          {date:row.date,taskId:mealTaskId,occurrence:row.id,meals:[{...p.analysis.dish,source:'照片估算'}]}:
+          {date:row.date,taskId:mealTaskId,occurrence:row.id,...(s.hasLogVersion()?{version:before.day.version}:{}),
+            meals:[{...p.analysis.dish,source:'照片估算'}]}:
           {...params,taskId:mealTaskId};
       }
       items.delete(view);

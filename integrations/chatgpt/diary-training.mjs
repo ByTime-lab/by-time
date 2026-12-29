@@ -11,7 +11,7 @@ const aliases = new Map(Object.entries({深蹲:'杠铃深蹲',卧推:'平板卧�
   硬拉:'传统硬拉',引体:'引体向上',前蹲:'杠铃前蹲',坐姿绳索划船:'坐姿划船',窄握卧推:'窄距卧推'}));
 const slots = ['早餐','午餐','晚餐','加餐','其他'];
 const phases = ['正式','热身','活动度'];
-// The log tool has no expected-version field. Serialize local writes sharing
+// Older log tools have no expected-version field. Serialize writes sharing
 // the same grant through the final read-back, even across adapter instances.
 const movement = ['name','sets','reps','kg','seconds','distanceM','perSide','side','phase','restSeconds','rpe','rpeMax','rir'];
 const record = [...movement,'failed','failedReps','completedSets','pain'];
@@ -75,6 +75,7 @@ function input(value,plans,depth=0,budget={left:4096}){
   return copy;
 }
 
+export {input as structuredInput};
 function freeze(obj){
   if (obj&&typeof obj==='object') {for(const value of Object.values(obj)) freeze(value);Object.freeze(obj)}
   return obj;
@@ -1228,6 +1229,7 @@ export function createTraining(host){
     if(v!==undefined)require(version(v)&&d.version===v,'conflict');
     const op=plan?prepareAdoption(d,data,plan):data.action==='step'?prepareStep(d,data):
       data.action==='log'?prepareLog(d,data):data.action==='missed'?missedLastSet(d,data):prepareFix(d,data);
+    if(op.tool==='log_day'&&s.hasLogVersion())op.args.version=d.version;
     if(op.read)return result('read',{date,version:d.version,...op.read});
     if(op.same)return result('same',{date,version:d.version,id:op.same});
     verifyAttemptFields(s,op);

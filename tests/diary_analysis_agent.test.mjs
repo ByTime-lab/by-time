@@ -402,6 +402,16 @@ test('有早餐待办时，按实吃完成原任务，净重只记一餐',async(
   assert.deepEqual(receipt.knownTotals,estimate({items:[{...rice,grams:200.23},egg]}).totals);
 });
 
+test('仅按计划记实吃的服务若声明版本字段，也需绑定预览时的日记版本',async()=>{
+  const f=fixture();plannedBreakfast(f,'menu_breakfast');
+  f.access().inputSchemas={bytime_log_day:{properties:{version:{type:'integer'},taskId:{},occurrence:{}}}};
+  const saved=await f.save({...photo,netGrams:250.23,weighedItems:[2]});
+  const receipt=await f.agent.resolve(saved.item,book);
+  assert.equal(receipt.status,'saved');
+  assert.equal(f.writes().at(-1).args.version,saved.item.version);
+  assert.equal(f.writes().at(-1).args.version,receipt.version-1);
+});
+
 test('旧服务只走有计划编号的日记路径，保留分析待确认及明确提示，不追加第二次写入',async()=>{
   for(const capability of [undefined,'disabled']){
     const f=fixture(),task=plannedBreakfast(f,'menu_breakfast');
