@@ -176,16 +176,46 @@ def display_times(db, uid, first, last):
     return by_day
 
 
+def _open_plan(db, uid, day, key):
+    return db.execute("""SELECT identity,data FROM planned_meals
+        JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=? AND date=? AND slot=?
+        AND meal_id IS NULL AND json_extract(data,'$.status')='planned'""", (uid,day,key)).fetchone()
+
+
 def photo_candidate(db, uid, day, name):
     """A slot is unique locally. The token binds the exact plan and day."""
     key = _ALIASES.get(name)
-    row = db.execute("""SELECT identity,data FROM planned_meals
-        JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=? AND date=? AND slot=?
-        AND meal_id IS NULL AND json_extract(data,'$.status')='planned'""", (uid,day,key)).fetchone()
+    row = _open_plan(db,uid,day,key)
     if row:
         start = display_times(db,uid,day,day).get(day,{}).get(key) or json.loads(row[1]).get("start")
         return dict(key=key, name=SLOTS[key], start=start,
                     token=_token(db,uid,day,key,row[0]))
+
+
+def manual_candidate(db, uid, day, name, prepared, before, complete):
+    """Offer completion only for one unambiguous slot and a directly matched food."""
+    from .store import FOOD_MAP
+    from .diary_sync import digest
+    key = _ALIASES.get(name)
+    if (key in (None,"other") or day > date.today().isoformat()
+            or any(source=="photo" for _,_,_,_,source,_ in prepared)):
+        return None
+    row = _open_plan(db,uid,day,key)
+    if not row:
+        return None
+    plan = json.loads(row[1])
+    task = db.execute("SELECT clock,status FROM daily_tasks WHERE user_id=? AND date=? AND task=?",
+                      (uid,day,key)).fetchone()
+    ids = list(dict.fromkeys(item["foodId"] for item in plan["items"]))
+    info = dict(key=key, name=SLOTS[key], start=(task and task[0]) or plan.get("start"),
+                foods=[FOOD_MAP[fid]["name"] for fid in ids], kcal=meal_totals(plan["items"],FOOD_MAP)["kcal"])
+    # A shared title, a seasoning in a mixed recipe or a second meal in the
+    # same slot does not tell us which meal the user intended to finish.
+    if (complete and not (task and task[1] in ("done","skipped"))
+            and not any(_ALIASES.get(m["name"].strip()) in (None,"other",key) for m in before)
+            and any(len(items)==1 and items[0][0] in ids for _,items,_,_,_,_ in prepared)):
+        info["token"] = digest(["manual-serving",_token(db,uid,day,key,row[0]),name,prepared])
+    return info
 
 
 def bind_photo(db, uid, day, plan, meal_id):
@@ -450,12 +480,10 @@ def preview(store,db,uid,data):
     selected,key=day(data.get("date")),data.get("key")
     if not isinstance(key,str) or key not in SLOTS or selected>date.today().isoformat():
         raise ValueError("请核对实吃日期和餐次。")
-    row=db.execute("""SELECT data,identity FROM planned_meals JOIN meal_plan_links USING(user_id,date,slot)
-                      WHERE user_id=? AND date=? AND slot=? AND meal_id IS NULL
-                      AND json_extract(data,'$.status')='planned'""",(uid,selected,key)).fetchone()
-    if not row or data.get("token")!=_token(db,uid,selected,key,row[1]):
+    row=_open_plan(db,uid,selected,key)
+    if not row or data.get("token")!=_token(db,uid,selected,key,row[0]):
         raise StaleMeal(_REFRESH)
-    plan=json.loads(row[0])
+    plan=json.loads(row[1])
     extra=data.get("extra",False)
     matches,_=_matching(store.records(db,uid,"meals",selected,selected),key,plan)
     meal=_serving(selected,key,_portions(key,plan,data),extra,matches)
@@ -475,6 +503,8 @@ def change(store,db,uid,data):
     key=data.get("key")
     if not isinstance(key,str) or key not in SLOTS:
         raise ValueError("请选择餐次。")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     previous=db.execute("""SELECT data,identity,meal_id,receipt FROM planned_meals
                         JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=? AND date=? AND slot=?""",
                         (uid,selected,key)).fetchone()
@@ -595,12 +625,19 @@ def change(store,db,uid,data):
     meal=_serving(selected,key,items,extra,matches)
     if "previewId" in data and data["previewId"]!=_preview_id(db,uid,selected,key,token,meal,extra):
         raise StaleMeal("份量、目标或偏好有变化，请重新核对。")
-    if "previewId" in data:
+    return save_serving(store, db, uid, selected, key, meal, receipt, with_undo="previewId" in data)
+
+
+def save_serving(store, db, uid, selected, key, meal, receipt, *, with_undo):
+    """Insert one verified serving and finish the selected plan in the same transaction."""
+    if not db.in_transaction:
+        raise ValueError(_STALE)
+    if with_undo:
         from . import meal_changes, reminders
         complete = db.execute("SELECT 1 FROM meal_days WHERE user_id=? AND date=?",(uid,selected)).fetchone()
         marks = reminders.meal_undo_markers(db,uid,selected,key)
     result=store.write(db,uid,"meals","POST",None,meal)
     result["revision"]=_complete(db,uid,selected,key,result["id"],receipt)
-    if "previewId" in data:
+    if with_undo:
         meal_changes.serving_receipt(db,uid,result,was_complete=bool(complete),marks=marks)
     return result

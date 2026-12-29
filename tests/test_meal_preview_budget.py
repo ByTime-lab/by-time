@@ -99,6 +99,115 @@ class MealBalancePreview(unittest.TestCase):
         with self.db:
             return meal_changes.change(self.store, self.db, uid, "UNDO", None, {**request, **fields})
 
+    def manual_lunch(self):
+        self.plan("lunch", 1, 200)
+        draft = self.rice(150)
+        view = self.preview(draft)
+        self.assertIsNone(view["released"])
+        self.assertEqual(view["after"]["reserved"]["kcal"], 932)
+        match = view["matchingPlan"]
+        self.assertEqual((match["key"], match["name"], match["kcal"]), ("lunch", "午餐", 232))
+        self.assertEqual(match["foods"], ["米饭"])
+        chosen = dict(draft, completeMealPlan=match["token"])
+        checked = self.preview(chosen)
+        self.assertEqual(checked["released"]["key"], "lunch")
+        self.assertEqual(checked["after"]["reserved"]["kcal"], 700)
+        self.assertEqual(checked["after"]["available"]["kcal"], 1326)
+        self.assertEqual(checked["matchingPlan"], match)
+        return self.payload(chosen, checked), checked
+
+    def test_manual_selection_retry_and_one_undo_release_only_the_confirmed_plan(self):
+        packet, checked = self.manual_lunch()
+        saved = self.submit(packet)
+        self.compare(checked["after"], self.budget())
+        self.assertEqual(saved["completedPlan"], "lunch")
+        self.assertEqual(saved["undo"]["planMeal"], saved["id"])
+        receipt = {k:packet[k] for k in ("journalVersion", "requestId")}
+        for replay in (self.submit(packet), meal_changes.check_receipt(self.db, 2, receipt)):
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["completedPlan"], "lunch")
+            self.assertEqual(replay["undo"], saved["undo"])
+        self.assertEqual(self.budget()["mealCount"], 1)
+        request = uuid4().hex
+        self.assertTrue(self.revert(saved, requestId=request)["removed"])
+        self.assertTrue(self.revert(saved, requestId=request)["replayed"])
+        self.assertTrue(self.submit(packet)["changed"])
+        self.assertEqual(self.budget()["mealCount"], 0)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+        # No implicit selection on a later serving even with the same date and amounts.
+        separate = self.save(self.rice(150))
+        self.assertNotIn("completedPlan", separate)
+        self.assertNotIn("undo", separate)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+
+    def test_manual_choice_requires_same_food_no_photo_and_an_unambiguous_empty_slot(self):
+        self.plan("lunch", 1, 200)
+        mismatch = self.rice(150)
+        mismatch["dishes"][0]["items"][0]["foodId"] = 2
+        partial = self.rice(150)
+        partial["dishes"].append(dict(name="待补", items=[]))
+        photo = self.rice(150)
+        photo["dishes"][0]["amountSource"] = "photo"
+        for data in (mismatch, partial, photo, self.rice(150, "其他"), self.rice(150,"晚餐")):
+            view = self.preview(data)
+            self.assertNotIn("token", view.get("matchingPlan", {}))
+            self.assertEqual(view["after"]["reserved"]["kcal"], 932)
+            with self.assertRaises(ValueError):
+                self.preview(dict(data, completeMealPlan="0"*64))
+        self.assertEqual(self.preview(mismatch)["matchingPlan"]["kcal"], 232)
+        item = self.save(mismatch)
+        self.assertNotIn("token", self.preview(self.rice(150)).get("matchingPlan", {}))
+        self.assertNotIn("matchingPlan", self.preview(self.rice(150), item))
+        self.assertEqual(self.budget()["mealCount"], 1)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+
+    def test_manual_choice_is_bound_to_offered_portion_day_profile_and_grant(self):
+        packet, _ = self.manual_lunch()
+        for change in (dict(completeMealPlan=True), dict(completeMealPlan=None), self.rice(151),
+                       dict(name="晚餐"), dict(date=YESTERDAY)):
+            with self.assertRaises(meal_changes.StaleMeal):
+                self.submit(dict(packet, **change))
+        for removed in ("journalVersion", "budgetRevision", "dayRevision", "requestId"):
+            with self.assertRaises(ValueError):
+                self.submit({k:v for k,v in packet.items() if k != removed})
+        with self.db, self.assertRaises(meal_changes.StaleMeal):
+            meal_changes.change(self.store, self.db, 1, "POST", None, packet)
+        with self.db:
+            self.db.execute("INSERT INTO diary_grant_stamps VALUES(2,?)", (uuid4().hex,))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet)
+        self.assertEqual(self.budget()["mealCount"], 0)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+
+    def test_manual_choice_rechecks_reschedule_and_remote_completion_and_rolls_back_both(self):
+        packet, _ = self.manual_lunch()
+        with self.db:
+            daily_tasks.update(self.db,2,TODAY,dict(task="lunch",clock="13:20"))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet)
+        meal = self.rice(150)
+        match = self.preview(meal)["matchingPlan"]
+        self.assertEqual(match["start"], "13:20")
+        meal["completeMealPlan"] = match["token"]
+        packet = self.payload(meal, self.preview(meal))
+        with patch.object(meal_plans, "_complete", side_effect=ValueError("暂不能绑定")):
+            with self.assertRaisesRegex(ValueError, "暂不能绑定"):
+                self.submit(packet)
+        self.assertEqual(self.budget()["mealCount"], 0)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 932)
+        with self.db:
+            daily_tasks.update(self.db,2,TODAY,dict(task="lunch",status="done"))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet)
+        self.assertNotIn("token", self.preview(self.rice(150)).get("matchingPlan",{}))
+        with self.db:
+            meal_plans.set_plan(self.db,2,TODAY,"lunch",dict(status="done", items=[dict(foodId=1, grams=200)]))
+        with self.assertRaises(meal_changes.StaleMeal):
+            self.submit(packet)
+        self.assertNotIn("matchingPlan",self.preview(self.rice(150)))
+        self.assertEqual(self.budget()["mealCount"], 0)
+        self.assertEqual(self.budget()["reserved"]["kcal"], 700)
+
     def test_plan_undo_replayed_lost_response_preserves_preexisting_food_and_completion(self):
         existing = self.save(self.rice(90))
         with self.db:

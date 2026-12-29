@@ -37,6 +37,12 @@ python -B scripts/agent_demo.py
 
 按日、近 7 天和近 28 天查看同一天，分餐明细应指向同一笔午餐。早餐只有旧式食材明细，点「食材 3 项」能看到名称和克数。预留不计入实吃，未记完的日期不计入日均。缺目标、缺某项营养和已确认的零值分别显示。
 
+## 先手动记餐时如何处理计划
+
+如果从「记录饮食」手动输入午餐，餐次和食物都匹配当天待吃计划时，可以勾选「同时完成午餐计划」。默认不勾，仅记录实际吃下的食物，原预留保留。勾选后预览会释放原午餐的**整份**预留，其他餐次不变。保存时只写入本次填写的实际份量。若只是先吃了一部分，仍打算稍后继续吃，可先保留计划，之后再核对。
+
+改日期、餐次或分量后需重新勾选。已有同餐记录、计划已变动、来源是照片估算或食材不足以确认时，不会自动完成原计划。若已有对应的单独记录，可回到用餐计划点「关联已记」，避免重复录入。
+
 ## 真实使用时的边界
 
 - **撤销。** 按计划新记的一餐，在本机回执有效的 5 分钟内可撤销。若只是关联已有实绩，不会给出删除原餐的捷径。跨日、授权变动、已进入同步或其他窗口改过相关记录时，需要重新核对。详见[数据结构](DATA_SCHEMA.md)。
@@ -48,6 +54,7 @@ python -B scripts/agent_demo.py
 ```powershell
 python -B -m unittest discover -s tests -p "test_meal_preview_budget.py"
 node tests/browser_meal_demo.mjs
+node tests/browser_manual_plan.mjs
 node tests/browser_meal_budget.mjs
 node tests/browser_nutrition_trace.mjs
 node tests/browser_plate.mjs

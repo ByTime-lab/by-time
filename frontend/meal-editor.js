@@ -241,16 +241,44 @@
     const summary=form.querySelector('[data-summary]'), macros=form.querySelector('[data-meal-macros]');
     const balance=form.querySelector('[data-label-preview]')||el('details',null,'meal-day-preview');
     macros?.after(balance);
-    let timer,controller,version=0,shown;
+    const plan=el('div',null,'meal-plan-match');
+    if(macros)balance.before(plan);
+    let timer,controller,version=0,shown,chosen=null,checking=false;
     function cancel(){
       clearTimeout(timer); version++;
       controller?.abort();
     }
     form.closest('dialog').addEventListener('close',cancel,{once:true});
-    function show(result){
+    function offer(day){
+      const match=day?.matchingPlan, refocus=plan.contains(document.activeElement);
+      plan.replaceChildren();
+      if(!match)return;
+      const when=match.start?' · '+match.start:'';
+      if(!match.token){
+        plan.append(el('span',match.name+'计划仍预留 '+fmt(match.kcal)+' 千卡'));
+        return;
+      }
+      const label=el('label'),box=el('input');
+      box.type='checkbox';box.dataset.manualPlan='';
+      box.checked=!!chosen;
+      box.onchange=()=>calculate(box.checked?match.token:null);
+      const names=match.foods.join('、'),info=el('span',names);
+      info.title=names;
+      label.append(box,el('b','同时完成'+match.name+'计划'),el('span',fmt(match.kcal)+' 千卡'+when),info);
+      plan.append(label);
+      if(refocus)box.focus({preventScroll:true});
+    }
+    function show(result,token=null){
+      const day=result.dayPreview;
+      if(token&&(token!==day?.matchingPlan?.token||day.released?.key!==day.matchingPlan.key)){
+        throw Error('用餐计划有变化，请重新核对。');
+      }
       dayBalance(result,balance);
-      shown=result.dayPreview;
+      shown=day;
+      chosen=token;
+      checking=false;
       if(!summary)return;
+      offer(day);
       macros.replaceChildren();
       summary.textContent=result.totals?
         (result.complete?'全餐约 ':'已匹配食材约 ')+fmt(result.totals.kcal,2)+' 千卡':'热量待估算';
@@ -263,9 +291,13 @@
       }
       reflect(result);
     }
-    const refresh=()=>{
+    function calculate(token,fromChoice=true){
       cancel();
       const revision=version, data=current();
+      chosen=null;
+      checking=fromChoice;
+      if(token)data.completeMealPlan=token;
+      if(!fromChoice)plan.replaceChildren();
       balance.replaceChildren();
       macros?.replaceChildren();
       if(summary){
@@ -278,22 +310,32 @@
         controller=new AbortController();
         try{
           const result=await ctx.api('meals/preview',{method:'POST',body:JSON.stringify(data),signal:controller.signal});
-          if(revision===version&&form.isConnected)show(result);
+          if(revision===version&&form.isConnected)show(result,token);
         }catch(error){
           if(revision===version&&form.isConnected){
-            if(summary)summary.textContent=error.message;
+            if(fromChoice&&error.status===409){
+              refresh();
+              plan.append(el('span','计划有变化，已取消勾选。'));
+            }else if(summary)summary.textContent=error.message;
             else balance.append(el('summary',error.message));
           }
         }
-      },100);
+      },fromChoice?0:100);
+    }
+    const refresh=()=>calculate(null,false);
+    refresh.selection=()=>{
+      if(checking)throw Error('请先核对计划和余量。');
+      return chosen?{completeMealPlan:chosen}:{};
     };
     refresh.verify=result=>{
       const next=result.dayPreview;
       const skipped=!shown||shown.date!==next.date;
       if(skipped&&!next.previous)return;
-      if(skipped||shown.revision!==next.revision||shown.budgetRevision!==next.budgetRevision){
+      if(skipped||shown.revision!==next.revision||shown.budgetRevision!==next.budgetRevision||
+        chosen&&(chosen!==next.matchingPlan?.token||shown.released?.key!==next.released?.key)){
         cancel();
-        show(result);
+        if(chosen)refresh();
+        else show(result);
         throw Error(skipped?'请核对两天的变化后再保存。':'记录或目标已变化，请核对最新余量后再保存。');
       }
     };

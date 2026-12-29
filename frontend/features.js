@@ -100,9 +100,16 @@
         const result=await action(formVals(form));
         m.finish();
         try{
-          await ctx.refresh();
-          if(result?.saved)window.ByTimeMealEditor.receipt(ctx,result.saved,result.date,result.message);
-          else ctx.toast?.(result||"记录已保存");
+          const next=await ctx.refresh();
+          if(result?.saved){
+            let {saved,date,message}=result;
+            if(saved.completedPlan&&(!next||next.journalVersion!==ctx.state.journalVersion||
+                !next.meals.some(m=>m.id===saved.id&&m.date===date&&m.revision===saved.revision)||
+                next.plannedMeals.some(m=>m.key===saved.completedPlan&&m.date===date))){
+              saved={changed:true};
+            }
+            window.ByTimeMealEditor.receipt(ctx,saved,date,message);
+          }else ctx.toast?.(result||"记录已保存");
         }catch{notice("记录已保存，但页面未能刷新。请重新打开页面查看。")}
       }catch(err){m.error(err.message)}finally{b.disabled=false}
     };
@@ -947,21 +954,28 @@
         }
       }
       if(attachment)await attachment.ready();
-      const body={name:v.name,date:v.date,dishes:dishes.map(d=>inputFor(d))};
       const replay=await send.recover();
       if(replay)return {saved:replay,date:existing?.date||v.date,message:"已核对上次保存结果。"};
-      const checked=await api(ctx,"meals/preview","POST",{...body,...(existing?{editId:existing.id,revision:existing.revision}:{})});
-      if(!m.dialog.isConnected)return;
-      if(JSON.stringify(body)!==JSON.stringify({name:form.elements.name.value,date:form.elements.date.value,dishes:dishes.map(d=>inputFor(d))})){
-        throw Error("分量已变更，请重新确认。");
+      const input=(name,date)=>({name,date,dishes:dishes.map(d=>inputFor(d)),...refreshPreview.selection()});
+      const body=input(v.name,v.date);
+      let checked,saved;
+      try{
+        checked=await api(ctx,"meals/preview","POST",{...body,...(existing?{editId:existing.id,revision:existing.revision}:{})});
+        if(!m.dialog.isConnected)return;
+        if(JSON.stringify(body)!==JSON.stringify(input(form.elements.name.value,form.elements.date.value))){
+          throw Error("分量或计划已变更，请重新确认。");
+        }
+        if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
+        refreshPreview.verify(checked);
+        saved=await send(existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",{
+          ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision,
+          budgetRevision:checked.dayPreview.budgetRevision
+        });
+      }catch(error){
+        if(body.completeMealPlan&&error.status===409&&m.dialog.isConnected)refreshPreview();
+        throw error;
       }
-      if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
-      refreshPreview.verify(checked);
-      const saved=await send(existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",{
-        ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision,
-        budgetRevision:checked.dayPreview.budgetRevision
-      });
-      const result={saved,date:v.date,message:v.name+(existing?"已更新":"已记入")};
+      const result={saved,date:v.date,message:v.name+(existing?"已更新":saved.completedPlan?"已记入，计划已完成。":"已记入")};
       if(attachment&&!saved.replayed){
         try{await attachment.save(v.date)}catch(e){
           return {...result,message:"餐食已保存，照片保存失败。可从饮食日历重新添加照片。"};

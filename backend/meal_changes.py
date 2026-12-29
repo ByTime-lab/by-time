@@ -372,7 +372,15 @@ def _replay(db, uid, receipt):
     current = _meal(db, uid, receipt["meal_id"])
     if (current["revision"] if current else None) != receipt["revision"]:
         return dict(ok=True, replayed=True, changed=True)
-    return dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
+    result = dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
+    if current:
+        marker = "manual:" + receipt["request_hash"] + ":" + receipt["revision"]
+        plan = db.execute("""SELECT slot FROM meal_plan_links WHERE user_id=? AND meal_id=? AND receipt=?""",
+                          (uid, receipt["meal_id"], marker)).fetchone()
+        if plan:
+            result["completedPlan"] = plan[0]
+            serving_receipt(db, uid, result)
+    return result
 
 
 def check_receipt(db, uid, data):
@@ -452,6 +460,14 @@ def change(store, db, uid, method, rec, data, *, photo=False):
             if len(days) > 1:
                 check_move(db, uid, rec, first, next(iter(days - {first})))
             undo = _before(store, db, uid, rec, first, days, request_hash, method == "DELETE")
+        manual = None
+        if "completeMealPlan" in body:
+            if (method!="POST" or photo or not version or "dayRevision" not in body
+                    or "budgetRevision" not in body or "date" not in body or "dishes" not in body):
+                raise StaleMeal("请重新核对要完成的用餐计划。")
+            manual = body.pop("completeMealPlan")
+            if not isinstance(manual,str) or not manual:
+                raise StaleMeal("请重新核对要完成的用餐计划。")
         if "budgetRevision" in body:
             from . import meal_budget
             target = day(body.get("date"))
@@ -466,7 +482,16 @@ def change(store, db, uid, method, rec, data, *, photo=False):
         if method == "PUT" and body.get("labelSource") == "照片估算":
             from . import meal_photo_review
             parts = meal_photo_review.unchanged_parts(db, uid, rec, body)
-        if photo and data["syncPhotoMeal"]:
+        if manual:
+            from . import meal_preview
+            # Recalculate against the same locked snapshot as the write. A
+            # checkbox for one draft cannot complete another plan or portion.
+            view = meal_preview.for_day(store, db, uid, dict(body, completeMealPlan=manual))["dayPreview"]
+            slot = view["released"]["key"]
+            result = meal_plans.save_serving(store,db,uid,body["date"],slot,body,"manual:"+request_hash,
+                                             with_undo=True)
+            result["completedPlan"] = slot
+        elif photo and data["syncPhotoMeal"]:
             from . import diary_photo_dispatch
             result = diary_photo_dispatch.enqueue(store, db, uid, body, body["date"], plan=plan)
         else:

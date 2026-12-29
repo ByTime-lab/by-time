@@ -59,6 +59,8 @@ def for_day(store, db, uid, data, *, completing=None):
     """Preview a replacement using the same read snapshot as the target and day totals."""
     if "dishes" not in data:
         raise ValueError("请先添加菜品。")
+    if "completeMealPlan" in data and "date" not in data:
+        raise ValueError("请核对用餐日期和计划。")
     selected, name, prepared = clean_meal(data)
     if "labelValues" in data or "labelSource" in data:
         # The same validator as a label write. A blank nutrient is never a measured zero.
@@ -102,8 +104,17 @@ def with_balance(store, db, uid, data, result, *, draft=None, prepared=None, com
         edited["name"] = current[2]
     after.append(edited)
     reopened = meal_plans.preview_reopen(db, uid, previous or selected, edited) if rec else None
+    match = None
+    if prepared and rec is None and completing is None and "labelValues" not in data:
+        match = meal_plans.manual_candidate(db, uid, selected, edited["name"], prepared, before, result["complete"])
+    if "completeMealPlan" in data:
+        if not match or "token" not in match or data["completeMealPlan"] != match["token"]:
+            raise meal_changes.StaleMeal("用餐计划或实吃内容已变化，请重新核对。")
+        completing = match["key"]
     balance = meal_budget.preview(db, uid, selected, before, after, completing=completing,
                                   reopening=None if previous else reopened, previous=previous)
+    if match:
+        balance["matchingPlan"] = match
     if previous:
         original = store.records(db, uid, "meals", previous, previous)
         removed = [row for row in original if row["id"] != rec]
