@@ -95,8 +95,14 @@ function fixture(){
     if(name==='step'){
       const t=d.tasks.find(t=>t.id===args.taskId);
       const stepKey=t.id+'-'+args.movementNumber+'-'+args.setNumber;
-      if(d.workouts.some(w=>w.stepKey===stepKey))return {error:true};
+      const before=d.workouts.find(w=>w.stepKey===stepKey);
+      if(args.retryOf){
+        if(before?.id!==args.retryOf||!before.failed)return {error:true};
+        before.priorStepKey=before.stepKey;
+        delete before.stepKey;
+      }else if(before)return {error:true};
       const row=record(args.actual,undefined,stepKey);
+      if(args.retryOf)row.retryOf=args.retryOf;
       d.workouts.push(row);ack.ids=[row.id,t.id];
       ack.progress=updateTask(d,t);ack.status=t.status;
     }else if(name==='log_day'){
@@ -114,9 +120,19 @@ function fixture(){
         t.originalMoves[pos]??=structuredClone(t.movements[pos]);
         const {movementNumber,...rest}=args.remaining;
         t.movements[pos]={...t.movements[pos],...rest};
+      }else if(args.action==='跳过'&&args.stopAfter){
+        t.status='跳过';t.stoppedAfter=args.stopAfter;
+      }else if(args.action==='恢复'){
+        t.status='待办';delete t.stoppedAfter;
       }else if(args.action==='撤销'){
         if(t)d.tasks.splice(d.tasks.indexOf(t),1);
-        else d.workouts.splice(d.workouts.indexOf(w),1);
+        else {
+          if(w.retryOf){
+            const previous=d.workouts.find(x=>x.id===w.retryOf);
+            previous.stepKey=previous.priorStepKey;delete previous.priorStepKey;
+          }
+          d.workouts.splice(d.workouts.indexOf(w),1);
+        }
       }else if(t)d.tasks[d.tasks.indexOf(t)]={...args.task,id:t.id,status:'待办'};
       else d.workouts[d.workouts.indexOf(w)]=record(args.workout,w.id,w.stepKey);
       const linked=d.tasks.find(x=>w?.stepKey?.startsWith(x.id+'-'));
@@ -151,6 +167,102 @@ function attempts(f){
   f.after=(name,r)=>{if(name==='connect'&&f.attemptDetails)r.desktopSync={attemptDetails:'explicit/1'}};
   return f;
 }
+
+async function failedSet(){
+  const f=attempts(fixture());
+  f.assign();
+  await f.confirm(step(1));
+  const miss=await f.confirm(step(2,{failed:true}));
+  const id=miss.ids[0],version=miss.version;
+  f.access().inputSchemas.bytime_step.properties.retryOf={type:'string'};
+  f.access().inputSchemas.bytime_correct.properties.stopAfter={type:'string'};
+  f.after=(name,r)=>{
+    if(name==='connect')r.desktopSync={attemptDetails:'explicit/1',failedSetRetry:'explicit/1'};
+  };
+  f.calls.length=0;
+  const retry={...step(2,{kg:29}),version,retryOf:id};
+  const stop={action:'stop',version,id:plan.id,stopAfter:id};
+  return {f,retry,stop};
+}
+
+test('明确重试另存同组，保留原失败和此前实绩，撤回后仍是未完成',async()=>{
+  const {f,retry}=await failedSet();
+  const prior=structuredClone(f.day().workouts);
+  const read=await f.agent.resume();
+  assert.equal(read.canStopAfter,retry.retryOf);
+  assert.equal(read.failedSets[0].id,retry.retryOf);
+  assert.equal(read.failedSets[0].canRetry,true);
+  assert.equal((await f.agent.prepare({...retry,version:0})).status,'conflict');
+  assert.equal((await f.agent.prepare({...retry,retryOf:prior[0].id})).status,'conflict');
+  assert.equal((await f.agent.prepare({...retry,setNumber:1})).status,'conflict');
+  assert.equal((await f.agent.prepare(step(2,{kg:29}))).status,'conflict');
+  assert.equal((await f.agent.prepare({...retry,actual:{...retry.actual,side:'right'}})).status,'conflict');
+  const draft=await f.agent.prepare(retry);
+  assert.equal(draft.keepFailed,true);
+  assert.equal(f.writes().length,0);
+  const saved=await f.agent.confirm(draft,yes);
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.retryOf,retry.retryOf);
+  assert.equal(saved.completedSets,2);
+  assert.equal(saved.totalVolumeKg,252);
+  const done=await f.agent.resume();
+  assert.equal(done.finished,true);
+  assert.equal(done.failedSets.length,0);
+  assert.equal(done.last.retryOf,retry.retryOf);
+  assert.equal((await f.agent.prepare({...retry,version:saved.version})).status,'same');
+  assert.equal((await f.agent.prepare({action:'remove',id:retry.retryOf,version:saved.version})).status,'unsupported');
+  const undone=await f.agent.undo(saved,yes);
+  assert.equal(undone.status,'saved');
+  assert.equal(undone.completedSets,1);
+  assert.deepEqual(f.day().workouts,prior);
+  assert.equal((await f.agent.resume()).canStopAfter,retry.retryOf);
+});
+
+test('明确停止才跳过余组，不动成功与失败，撤回仅恢复原训练',async()=>{
+  const {f,stop}=await failedSet();
+  const before=structuredClone(f.day());
+  assert.equal((await f.agent.prepare({...stop,stopAfter:before.workouts[0].id})).status,'conflict');
+  const draft=await f.agent.prepare(stop);
+  assert.equal(draft.remaining,1);
+  assert.equal(draft.keepActuals,true);
+  assert.deepEqual(f.day(),before);
+  const saved=await f.agent.confirm(draft,yes);
+  assert.equal(saved.status,'saved');assert.equal(saved.stopped,true);
+  assert.equal(saved.totalVolumeKg,136);assert.equal(saved.completedSets,1);
+  assert.equal((await f.agent.resume()).taskId,null);
+  const undone=await f.agent.undo(saved,yes);
+  assert.equal(undone.status,'saved');assert.equal(undone.stopped,false);
+  assert.deepEqual(f.day().tasks,before.tasks);
+  assert.deepEqual(f.day().workouts,before.workouts);
+});
+
+test('重试和停练分别核验声明、当前工具字段和写权限，重连旧版不能提交',async()=>{
+  for(const name of ['step','correct'])for(const change of ['legacy','schema','readonly']){
+    const {f,retry,stop}=await failedSet();
+    const q=name==='step'?retry:stop;
+    const preview=await f.agent.prepare(q);
+    assert.equal(preview.status,'preview');
+    if(change==='legacy')f.after=undefined;
+    if(change==='schema')delete f.access().inputSchemas[key(name)].properties[name==='step'?'retryOf':'stopAfter'];
+    if(change==='readonly')f.access().write.delete(key(name));
+    const state=await f.agent.resume();
+    assert.equal(name==='step'?state.failedSets[0].canRetry:!!state.canStopAfter,false);
+    assert.equal((await f.agent.confirm(preview,yes)).status,change==='readonly'?'authorization':'unsupported');
+    assert.equal(f.writes().length,0);
+  }
+});
+
+test('重试回读时失败记录和关联关系必须同时保留，不接受跨组挂靠',async()=>{
+  for(const damage of [w=>delete w[2].retryOf,w=>w[1].kg=88,w=>w[1].priorStepKey=plan.id+'-1-1',
+    w=>w.splice(1,1),w=>w[2].retryOf=w[0].id]){
+    const {f,retry}=await failedSet();
+    const original=f.after;
+    f.after=(name,r)=>{original(name,r);if(name==='step')damage(f.day().workouts)};
+    const result=await f.confirm(retry);
+    assert.equal(result.status,'conflict');
+    assert.equal(f.writes().length,1);
+  }
+});
 
 test('第二组最后一次未完成和剩余时间分开，第四组失败不重写前三组',async()=>{
   const parsed=parseTraining('第二组最后一下没起来，前四次完成，剩下最多 12 分钟');
@@ -322,6 +434,45 @@ test('按条件查历史需要工具支持，单次互斥侧别与不完整组�
   }
   assert.equal((await f.agent.history({exercise,match:full})).status,'unsupported');
   assert.ok(!f.calls.some(x=>x.name==='history'));
+});
+
+test('同一动作缺侧别时先澄清，明确另一侧的记录可以单独保存',async()=>{
+  const f=attempts(fixture());
+  f.add({...simple,side:'left'});
+  const add=w=>f.agent.prepare({action:'log',workouts:[w]});
+  assert.equal((await add(simple)).status,'clarify');
+  assert.equal((await add({...simple,perSide:true})).status,'clarify');
+  assert.equal((await add({...simple,side:'left'})).status,'same');
+  assert.equal((await add({...simple,side:'right'})).status,'preview');
+  const g=attempts(fixture());g.add(simple);
+  assert.equal((await g.agent.prepare({action:'log',workouts:[{...simple,side:'left'}]})).status,'clarify');
+  assert.equal(f.writes().length+g.writes().length,0);
+});
+
+test('组号格式和计划侧别错误会阻止本日写入，不把右侧计到左侧',async()=>{
+  const f=attempts(fixture());
+  f.assign({...plan,movements:[{...move,side:'left'}]});
+  const w=f.add({...move,sets:1,side:'right'});w.stepKey=plan.id+'-1-1';
+  assert.equal((await f.agent.resume()).status,'conflict');
+  assert.equal((await f.agent.prepare(step(2,{side:'left'}))).status,'conflict');
+  w.stepKey='';
+  assert.equal((await f.agent.history({days:1})).status,'conflict');
+  assert.equal(f.writes().length,0);
+});
+
+test('导入的回退组须在保存后保留训练目标和组别，丢失或错配不能声称已核实',async()=>{
+  const details={measure:'reps',setRole:'backoff',targets:{weight:[32,36],effort:[7,8]}};
+  for(const returned of [undefined,{...details,setRole:'top'},details]){
+    const f=attempts(fixture());
+    f.assign({...plan,syncDetails:[details]});
+    f.after=(name,r)=>{
+      if(name==='connect')r.desktopSync={attemptDetails:'explicit/1'};
+      if(name==='step'&&returned)f.day().workouts[0].details=structuredClone(returned);
+    };
+    const saved=await f.confirm(step());
+    assert.equal(saved.status,returned===details?'saved':'conflict');
+    assert.ok(!JSON.stringify(f.writes()).includes('targets'));
+  }
 });
 
 test('新会话按当前日程版本恢复，保留失败的组号，不猜剩余休息时间',async()=>{

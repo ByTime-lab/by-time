@@ -28,7 +28,7 @@ export function strengthChecks({require,id,dateOK,integer,within,rounded,object,
     check(object(src)&&dateOK(src.date)&&src.date>=from&&src.date<=to&&
       Number.isSafeInteger(src.version)&&src.version>0&&Array.isArray(src.blocks)&&
       integer(src.blocks.length,1,5000)&&(src.taskId===undefined||id(src.taskId)));
-    let position=0;
+    let position=0,previous=null;
     const blocks=src.blocks.map(b=>{
       check(object(b)&&id(b.id)&&b.name===scope.name&&b.exerciseId===exerciseIds.get(scope.name)&&
         b.phase==='正式'&&b.unit==='kg'&&nullable(b.kg,weight)&&sideOK(b)&&sameSide(b,scope)&&roleOK(b)&&
@@ -43,12 +43,19 @@ export function strengthChecks({require,id,dateOK,integer,within,rounded,object,
       if(src.taskId){
         check(b.plannedSets===1&&integer(b.movementNumber,1,40)&&integer(b.setNumber,1,100));
         const next=b.movementNumber*100+b.setNumber;
-        check(next>position);position=next;
-      }else check(b.movementNumber===undefined&&b.setNumber===undefined);
+        check(b.priorAttempt===undefined||b.priorAttempt===true&&b.failed);
+        if(previous?.priorAttempt){
+          check(next===position&&previous.id===b.retryOf&&previous.setRole===b.setRole);
+        }else check(next>position&&b.retryOf===undefined);
+        position=next;previous=b;
+      }else check(b.movementNumber===undefined&&b.setNumber===undefined&&
+        b.retryOf===undefined&&b.priorAttempt===undefined);
       return {id:b.id,kg:b.kg,sets:b.sets,reps:b.reps,plannedSets:b.plannedSets,successReps:b.successReps,
         failed:b.failed,failedAttempts:b.failedAttempts,failedReps:b.failedReps,rpe:b.rpe,rpeMax:b.rpeMax,
-        rir:b.rir,volumeKg,...groupFields(b),...(src.taskId?{movementNumber:b.movementNumber,setNumber:b.setNumber}:{})};
+        rir:b.rir,volumeKg,...groupFields(b),...(src.taskId?{movementNumber:b.movementNumber,setNumber:b.setNumber}:{}),
+        ...(b.retryOf?{retryOf:b.retryOf}:{}),...(b.priorAttempt?{priorAttempt:true}:{})};
     });
+    check(!previous?.priorAttempt);
     const recordIds=blocks.map(b=>b.id);
     const sets=sum(blocks,'sets'),failedAttempts=sum(blocks,'failedAttempts');
     const known=blocks.filter(b=>b.volumeKg!==null&&b.sets);
@@ -97,6 +104,7 @@ export function strengthChecks({require,id,dateOK,integer,within,rounded,object,
         check(w&&w.name===name&&(w.phase??'正式')==='正式'&&(w.kg??null)===b.kg&&
           (w.reps??null)===b.reps&&w.sets===b.plannedSets&&w.completedSets===b.sets&&sameSide(b,w)&&
           w.setRole===b.setRole&&!!w.failed===b.failed&&(w.failedReps??null)===b.failedReps&&
+          w.retryOf===b.retryOf&&w.priorAttempt===b.priorAttempt&&
           (w.rpe??null)===b.rpe&&(w.rpeMax??null)===b.rpeMax&&(w.rir??null)===b.rir&&
           (!match.taskId||w.taskId===match.taskId&&w.movementNumber===b.movementNumber&&w.setNumber===b.setNumber));
       }

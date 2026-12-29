@@ -224,7 +224,12 @@ export function diarySession({getAccess,invoke}) {
     const props=schema[key]?.properties;
     return object(props)&&Object.hasOwn(props,field)&&object(props[field]);
   };
-  let mealTaskResolution=false,attemptDetails=false;
+  let mealTaskResolution=false,attemptDetails=false,failedSetRetry=false;
+  function hasFailedSetAction(name){
+    const field=name==='step'?'retryOf':name==='correct'?'stopAfter':null;
+    return !!field&&failedSetRetry&&Object.hasOwn(access,'inputSchemas')&&declared(name,field)&&
+      access.inputSchemas['bytime_'+name].properties[field].type==='string';
+  }
   // A baseline diary accepts ordinary sets. New per-attempt fields require
   // both the server capability and the nested schema of the exact operation.
   function hasAttemptDetails(name,field,value,task=false) {
@@ -252,6 +257,7 @@ export function diarySession({getAccess,invoke}) {
     // Older servers support a distinct task-bound log_day operation.
     mealTaskResolution=c.desktopSync?.reviewMealTask==='explicit/1';
     attemptDetails=c.desktopSync?.attemptDetails==='explicit/1';
+    failedSetRetry=c.desktopSync?.failedSetRetry==='explicit/1';
     return c.today;
   }
   async function day(date,{confirmMealAbsence=false}={}) {
@@ -314,7 +320,7 @@ export function diarySession({getAccess,invoke}) {
     }
     return copy;
   }
-  return {allow,call,connect,day,access,generation,assertScope,hasAttemptDetails,
+  return {allow,call,connect,day,access,generation,assertScope,hasAttemptDetails,hasFailedSetAction,
     hasMealTaskResolution:()=>mealTaskResolution&&declared('resolve_analysis','taskId'),
     hasMealTaskLog:()=>declared('log_day','taskId')&&declared('log_day','occurrence')};
 }
