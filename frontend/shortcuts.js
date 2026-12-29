@@ -15,6 +15,7 @@
   const current=(node,ctx)=>node.isConnected&&ctx.isCurrent?.()!==false;
   const display=(key,value,choices)=>key==='canteen'
     ?fmt(value.yuanPerUnit)+' 元／'+fmt(value.unitGrams)+' 克'
+    :key==='portion'?value.name+' '+fmt(value.grams)+' 克'
     :key==='rice'?fmt(value)+' 克／碗':choices[key][value];
   const options=(select,items,value)=>{
     for(const [key,title] of Object.entries(items))select.append(new Option(title,key));
@@ -82,6 +83,9 @@
       value=()=>({yuanPerUnit:cost(),unitGrams:base()});
     }else if(key==='rice'){
       value=number('每碗米饭（克）','rice',saved.value,2000);
+    }else if(key==='portion'){
+      const grams=number(saved.value.name+'（克）','grams',saved.value.grams,10000);
+      value=()=>({...saved.value,grams:grams()});
     }else{
       const label=el('label',null,'fx-field'),control=el('select');
       options(control,choices[key],saved.value);
@@ -105,7 +109,7 @@
     const count=el('span','本机使用'),slot=el('div',null,'shortcut-list');
     heading.append(el('b','记录快捷项'),count);
     card.dataset.shortcuts='';
-    card.append(heading,el('p','仅用于当前档案。不同日期有相同记录时再建议保存。','fx-note'),slot);
+    card.append(heading,el('p','只在本机当前档案生效。两天都有相同记录，才提示保存。','fx-note'),slot);
     const columns=page.querySelector('.fx-columns');
     if(columns)columns.after(card);else page.append(card);
     session(slot,ctx,({items,choices},save)=>{
@@ -113,7 +117,7 @@
       count.textContent=(confirmed?'已保存 '+confirmed+' 项':'暂无默认项')+(pending?' · 可选 '+pending+' 项':'');
       slot.replaceChildren();
       if(!confirmed&&!pending){
-        slot.append(el('p','食堂单价、米饭分量、速记单位、组次和器械都可在这里管理。','fx-note'));return;
+        slot.append(el('p','可管理食堂单价、常用分量、训练单位、组次和器械。','fx-note'));return;
       }
       for(const item of items){
         const {key,name,scope,saved,suggestion}=item;
@@ -171,15 +175,57 @@
     const grid=root.querySelector('.fx-fieldgrid'),slot=el('div',null,'shortcut-offers');
     grid.before(slot);
     const input=key=>root.querySelector('[data-weigh="'+key+'"]');
-    let touched=false;
-    root.addEventListener('input',()=>{touched=true});
-    suggest(slot,ctx,['canteen','rice'],(key,value)=>{
+    const quote=el('div',null,'shortcut-quote');
+    quote.dataset.shortcutQuote='';
+    quote.setAttribute('role','status');
+    root.querySelector('.canteen-rows').after(quote);
+    let touched=false,usual=null,lookup=0,delay;
+    const keyFor=name=>name.normalize('NFKC').replace(/\s/g,'').toLowerCase();
+    function estimate(){
+      clearTimeout(delay);
+      const id=++lookup;
+      quote.replaceChildren();
+      if(!usual||input('yuan').value||root.querySelectorAll('[data-weigh=name]').length!==1||
+        keyFor(input('name').value)!==keyFor(usual.name))return;
+      const title=usual.name+' 常用 '+fmt(usual.grams)+' 克';
+      quote.append(el('span',title));
+      const pricing={yuanPerUnit:Number(input('cost').value),unitGrams:Number(input('unit').value)};
+      if(!pricing.yuanPerUnit||!pricing.unitGrams)return;
+      delay=setTimeout(async()=>{
+        try{
+          const result=await ctx.api('meals/weigh',{method:'POST',body:JSON.stringify({pricing,usualGrams:usual.grams})});
+          const valid=()=>id===lookup&&current(root,ctx)&&!input('yuan').value&&
+            root.querySelectorAll('[data-weigh=name]').length===1&&
+            keyFor(input('name').value)===keyFor(usual.name)&&pricing.yuanPerUnit===Number(input('cost').value)&&
+            pricing.unitGrams===Number(input('unit').value);
+          if(!valid()||!(result.estimatedYuan>0))return;
+          quote.replaceChildren(el('span',title+'，约 '+fmt(result.estimatedYuan)+' 元'),
+            button('实付相同','same',()=>{
+              if(!valid()){estimate();return}
+              input('yuan').value=result.estimatedYuan;
+              input('yuan').dispatchEvent(new Event('input',{bubbles:true}));
+            }));
+        }catch{
+          if(id===lookup&&current(root,ctx))quote.append(el('span','请填写本次实付。'));
+        }
+      },120);
+    }
+    root.addEventListener('input',()=>{touched=true;estimate()});
+    root.addEventListener('click',event=>{
+      if(event.target.closest('.recipe-controls,.canteen-row button'))estimate();
+    });
+    suggest(slot,ctx,['canteen','rice','portion'],(key,value,explicit)=>{
       if(key==='canteen'){
         input('cost').value=value.yuanPerUnit;
         input('unit').value=value.unitGrams;
+      }else if(key==='portion'){
+        usual=value;
+        if(explicit&&!input('name').value&&!input('yuan').value&&root.querySelectorAll('[data-weigh=name]').length===1){
+          input('name').value=usual.name;
+        }
       }else input('bowl').value=value;
-      change();
-    },()=>!touched,()=>{grid.dataset.shortcutReady=''});
+      change();estimate();
+    },key=>!touched||key==='portion',()=>{grid.dataset.shortcutReady=''});
   }
 
   async function comparison(root,ctx,existing){

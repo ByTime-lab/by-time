@@ -36,7 +36,7 @@ def split_mass(mass,parts):
 
 
 def weigh(data,default=None):
-    if not isinstance(data,dict) or data.keys()-{"dishes","pricing","riceBowls","reportedProtein"}:
+    if not isinstance(data,dict) or data.keys()-{"dishes","pricing","riceBowls","reportedProtein","usualGrams"}:
         raise ValueError("请核对本次称重信息。")
     comparison={}
     if "reportedProtein" in data:
@@ -52,6 +52,14 @@ def weigh(data,default=None):
     unit=hundredths(price.get("unitGrams"))
     if "riceGramsPerBowl" in price:
         hundredths(price["riceGramsPerBowl"],2000)
+    if "usualGrams" in data:
+        if data.keys()-{"usualGrams","pricing"}:
+            raise ValueError("常用分量只供估价，请另填实际金额。")
+        mass=hundredths(data["usualGrams"])
+        amount=(mass*cost+unit//2)//unit
+        if not 0<amount<=1000000:
+            raise ValueError("估计金额超出计价范围，请填写实付金额。")
+        return dict(estimatedYuan=amount/100,usualGrams=mass/100)
     rows=data.get("dishes")
     if not isinstance(rows,list) or not 1<=len(rows)<=12:
         raise ValueError("每次可换算一至十二道菜。")

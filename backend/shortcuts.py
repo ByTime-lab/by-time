@@ -4,6 +4,7 @@ import json
 
 from . import canteen, diary_guard
 from .diary_sync import digest
+from .dish_reference import dish_name_key
 
 
 def initialize(db):
@@ -15,7 +16,9 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS shortcut_prices(
         meal_id INTEGER PRIMARY KEY REFERENCES meals(id) ON DELETE CASCADE,
         revision TEXT NOT NULL, cost REAL NOT NULL, base REAL NOT NULL, bowl REAL,
-        paid REAL NOT NULL, dish REAL NOT NULL, rice REAL NOT NULL, protein REAL)""")
+        paid REAL NOT NULL, dish REAL NOT NULL, rice REAL NOT NULL, protein REAL, food_id INTEGER)""")
+    if "food_id" not in {row[1] for row in db.execute("PRAGMA table_info(shortcut_prices)")}:
+        db.execute("ALTER TABLE shortcut_prices ADD COLUMN food_id INTEGER")
     db.execute("""CREATE TABLE IF NOT EXISTS shortcut_imports(
         workout_id INTEGER PRIMARY KEY REFERENCES workouts(id) ON DELETE CASCADE,
         revision TEXT NOT NULL, unit TEXT, notation TEXT)""")
@@ -28,6 +31,7 @@ def initialize(db):
 FIELDS = {
     "canteen": ("食堂单价", "食堂称重", "已记录的食堂称重"),
     "rice": ("每碗米饭", "另付米饭", "已记录的米饭分量"),
+    "portion": ("常用菜量", "同菜估价", "单道菜称重"),
     "unit": ("负重单位", "训练速记", "已确认的训练导入"),
     "notation": ("组次顺序", "训练速记", "已确认的训练导入"),
     "equipment": ("常用器械", "动作库筛选", "已完成的训练"),
@@ -43,6 +47,14 @@ def _equipment():
 
 
 def validate(field, value):
+    if field == "portion":
+        from .store import FOOD_MAP
+        if (not isinstance(value, dict) or set(value) != {"foodId", "grams", "name"}
+                or type(value["foodId"]) is not int or value["foodId"] not in FOOD_MAP
+                or FOOD_MAP[value["foodId"]]["name"] != value["name"]
+                or canteen.hundredths(value["grams"]) < 10):
+            raise ValueError("请核对已记录的菜品和分量。")
+        return value
     if field == "canteen":
         if not isinstance(value, dict) or set(value) != {"yuanPerUnit", "unitGrams"}:
             raise ValueError("请同时填写计价金额和重量。")
@@ -80,17 +92,36 @@ def remember_price(db, uid, rec, hint):
             or result["riceGrams"] and not amounts[-1][2]):
         raise ValueError("食堂分量已变化，请重新核对后保存。")
     pricing = hint["pricing"]
-    db.execute("INSERT INTO shortcut_prices VALUES (?,?,?,?,?,?,?,?,?)",
+    food_id = _standard_dish(db, rec, result["dishGrams"]) if len(result["dishes"]) == 1 else None
+    db.execute("INSERT INTO shortcut_prices VALUES (?,?,?,?,?,?,?,?,?,?)",
                (rec, row[0], pricing["yuanPerUnit"], pricing["unitGrams"],
                 pricing.get("riceGramsPerBowl") if result["riceGrams"] else None,
                 sum(canteen.hundredths(n) for n in hint["amounts"]) / 100,
-                result["dishGrams"], result["riceGrams"], result.get("reportedProtein")))
+                result["dishGrams"], result["riceGrams"], result.get("reportedProtein"), food_id))
+
+
+def _standard_dish(db, rec, grams):
+    """Only a verified food id. Never learn a free-form dish name or mixed meal."""
+    from .store import FOOD_MAP
+    row = db.execute("""SELECT d.id,d.name,d.ingredients_json,d.batch_json FROM meal_dishes d
+        WHERE d.meal_id=? ORDER BY d.id LIMIT 1""", (rec,)).fetchone()
+    if not row or row[2] is not None or row[3] is not None:
+        return None
+    items = db.execute("SELECT food_id,grams FROM meal_items WHERE meal_id=? AND dish_id=?",
+                       (rec, row[0])).fetchall()
+    if len(items) != 1 or items[0][1] != grams:
+        return None
+    food_id = items[0][0]
+    food = FOOD_MAP.get(food_id)
+    if food and dish_name_key(row[1]) == dish_name_key(food["name"]):
+        return food_id
+    return None
 
 
 def comparison(db, uid, rec, *, for_undo=False):
     if type(uid) is not int or not 0 < uid < 2**63 or type(rec) is not int or not 0 < rec < 2**63:
         raise ValueError("请核对餐食编号。")
-    row = db.execute("""SELECT m.date,p.revision,p.cost,p.base,p.paid,p.dish,p.rice,p.protein,p.bowl
+    row = db.execute("""SELECT m.date,p.revision,p.cost,p.base,p.paid,p.dish,p.rice,p.protein,p.bowl,p.food_id
         FROM meals m JOIN shortcut_prices p ON p.meal_id=m.id
         JOIN meal_revisions r ON r.meal_id=m.id AND r.revision=p.revision
         WHERE m.user_id=? AND m.id=?""", (uid, rec)).fetchone()
@@ -102,10 +133,11 @@ def comparison(db, uid, rec, *, for_undo=False):
 
 def restore_price(db, uid, rec, snapshot):
     """Only called after the complete original undo receipt and target record are verified."""
-    cost, base, paid, dish, rice, protein, bowl = snapshot
-    db.execute("""INSERT INTO shortcut_prices SELECT m.id,r.revision,?,?,?,?,?,?,?
+    cost, base, paid, dish, rice, protein, bowl = snapshot[:7]
+    food_id = snapshot[7] if len(snapshot)>7 else None
+    db.execute("""INSERT INTO shortcut_prices SELECT m.id,r.revision,?,?,?,?,?,?,?,?
         FROM meals m JOIN meal_revisions r ON m.id=r.meal_id WHERE m.user_id=? AND m.id=?""",
-        (cost, base, bowl, paid, dish, rice, protein, uid, rec))
+        (cost, base, bowl, paid, dish, rice, protein, food_id, uid, rec))
 
 
 def remember_import(db, uid, rows, ids, individual, hints):
@@ -134,6 +166,7 @@ def remember_import(db, uid, rows, ids, individual, hints):
 
 def _history(db, uid, today):
     """Two consecutive recorded days within eight weeks. A thirty-set session is just one day."""
+    from .store import FOOD_MAP
     since = (today - timedelta(days=55)).isoformat()
     args = uid, since, today.isoformat()
     observations = {k: {} for k in FIELDS}
@@ -146,11 +179,14 @@ def _history(db, uid, today):
                 days.setdefault(day, set()).add(value)
                 stamps[field].append(stamp)
 
-    for day, cost, unit, bowl, rev in db.execute("""SELECT m.date,p.cost,p.base,p.bowl,p.revision FROM meals m
+    for day, cost, unit, bowl, rev, food_id, grams in db.execute("""SELECT m.date,p.cost,p.base,p.bowl,
+        p.revision,p.food_id,p.dish FROM meals m
         JOIN shortcut_prices p ON p.meal_id=m.id JOIN meal_revisions r ON r.meal_id=m.id AND r.revision=p.revision
         WHERE m.user_id=? AND m.date BETWEEN ? AND ? ORDER BY m.date DESC,m.id DESC""", args):
         observe("canteen", day, (cost, unit), rev)
         observe("rice", day, bowl, rev)
+        if food_id in FOOD_MAP:
+            observe("portion", day, (food_id, grams), rev)
     gear = _equipment()
     rows = db.execute("""SELECT w.date,json_extract(w.data,'$.exerciseId'),i.unit,i.notation,s.version
         FROM workouts w JOIN workout_stamps s ON w.id=s.workout_id
@@ -173,6 +209,8 @@ def _history(db, uid, today):
         value, = values
         if field == "canteen":
             value = dict(yuanPerUnit=value[0], unitGrams=value[1])
+        if field == "portion":
+            value = dict(foodId=value[0], grams=value[1], name=FOOD_MAP[value[0]]["name"])
         proposals[field] = dict(value=validate(field, value), dates=dates, source=FIELDS[field][2])
     return proposals, {field:digest(versions) for field,versions in stamps.items()}
 
@@ -225,6 +263,8 @@ def change(db, uid, data):
         raise ValueError("请先确认一项有重复记录的偏好。")
     elif data["action"] == "edit":
         value, source = validate(key, data["value"]), "手动修改"
+        if key == "portion" and value["foodId"] != item["saved"]["value"]["foodId"]:
+            raise ValueError("只能修改同一道菜的分量。")
     candidate = _history(db, uid, date.today())[0].get(key)
     db.execute("""INSERT OR REPLACE INTO shortcut_defaults VALUES (?,?,?,?,?,lower(hex(randomblob(16))),?)""",
                (uid, key, json.dumps(value, ensure_ascii=False) if value is not None else None,

@@ -124,6 +124,45 @@ class Shortcuts(unittest.TestCase):
             meal_changes.change(self.store, self.db, 2, "POST", None, body)
         self.assertEqual(len(self.store.records(self.db, 2, "meals", TODAY, TODAY)), 1)
 
+    def test_only_standard_single_dish_gets_a_portion_and_price_preview_never_records_payment(self):
+        self.intake(YESTERDAY, rice=True)
+        self.assertIsNone(self.item("portion")["suggestion"])
+        self.intake(TODAY)
+        proposed = self.item("portion")["suggestion"]["value"]
+        self.assertEqual(proposed, dict(foodId=9, grams=150, name="豆腐"))
+        self.act("portion")
+        before = self.db.total_changes
+        value = canteen.weigh(dict(pricing=PRICE, usualGrams=proposed["grams"]))
+        self.assertEqual(value, dict(estimatedYuan=6, usualGrams=150))
+        self.assertEqual(self.db.total_changes, before)
+        value = canteen.weigh(dict(pricing=dict(yuanPerUnit=2.5, unitGrams=100), usualGrams=125))
+        self.assertEqual(value, dict(estimatedYuan=3.13, usualGrams=125))
+        for invalid in (dict(dishes=[]), dict(riceBowls=1), dict(reportedProtein=7), dict(usualGrams=True)):
+            with self.assertRaises(ValueError):
+                canteen.weigh({**dict(pricing=PRICE, usualGrams=125), **invalid})
+        self.act("portion", "edit", value={**proposed, "grams":125})
+        self.assertEqual(self.item("portion")["saved"]["value"]["grams"], 125)
+        for invalid in (dict(name="任意输入"), dict(name="米饭",foodId=1), dict(grams=0), dict(grams=True)):
+            with self.assertRaises(ValueError):
+                self.act("portion", "edit", value={**proposed,**invalid})
+
+    def test_unrelated_same_weight_dishes_or_arbitrary_text_never_generate_portion(self):
+        self.intake(YESTERDAY)
+        def other(name, food_id):
+            body = dict(date=TODAY, name="晚餐", requestId=str(uuid4()),
+                        journalVersion=diary_guard.journal_version(self.db, 2),
+                        shortcutHints=dict(pricing=PRICE, amounts=[6]),
+                        dishes=[dict(name=name, items=[dict(foodId=food_id, grams=150)],
+                                     portionGrams=150, amountSource="estimate")])
+            with self.db:
+                return meal_changes.change(self.store, self.db, 2, "POST", None, body)
+        other("临时标记", 9)
+        self.assertIsNone(self.item("portion")["suggestion"])
+        self.assertNotIn("临时标记", str(self.read()))
+        other("米饭", 1)
+        self.assertIsNone(self.item("portion")["suggestion"])
+        self.assertEqual(self.item("canteen")["suggestion"]["value"], PRICE)
+
     def test_undo_restores_local_comparison_and_prevents_stale_acceptance(self):
         m, _ = self.intake(YESTERDAY, rice=True)
         self.intake(TODAY, rice=True)
