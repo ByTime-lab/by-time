@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {diarySession} from '../integrations/chatgpt/diary-client.mjs';
 import {createAgent} from '../integrations/chatgpt/diary-agent.mjs';
+import {createAnalysis,preparePhotoPortions} from '../integrations/chatgpt/diary-analysis.mjs';
 
 const plan=[
   {name:'平板卧推',sets:3,reps:5,kg:55,restSeconds:90,phase:'热身'},
@@ -30,9 +31,9 @@ export async function adjustContract({send,automatic,schemas},adapter,desktop,st
     stage(name);assert.deepEqual(x,y);
   };
   let checks=0;
-  const check=async(label,time,goal,op='sync')=>{
+  const check=async(label,time,goal,op='sync',extra={})=>{
     stage(label+' · 本机回读');
-    const {view}=await pc.open({op,clock:time});
+    const {view}=await pc.open({op,clock:time,...extra});
     const d=await s.day(date);
     same(label+' · 版本',view.version,d.version);
     same(label+' · 任务',view.start,d.tasks.find(t=>t.type==='训练')?.start);
@@ -88,6 +89,69 @@ export async function adjustContract({send,automatic,schemas},adapter,desktop,st
     const d=await check('重试并重启','09:14',adjusted,'restart');
     same('原任务编号',d.tasks[0].id,taskId);
     same('原餐食任务未改动',d.tasks[1].id,lunchId);
+    const b=createAnalysis(host);
+    const sample=preparePhotoPortions({date,slot:'午餐',observed:true,photoScope:'served',netGrams:250.23,
+      items:[{name:'米饭',foodId:1,grams:440,portionBasis:'image',eatenPercent:50},
+        {name:'鸡蛋',foodId:3,grams:50,portionBasis:'weighed'}]});
+    const preview=expect(await b.prepare(sample.input),'preview','按已称鸡蛋锁重分配');
+    const saved=expect(await b.confirm(preview,yes),'saved','仅保存分析');
+    same('原计划可完成',saved.item.booking.linksAnalysis,true);
+    same('已吃重量与锁重',saved.item.portions,[200.23,50]);
+    same('分析不会记餐',(await s.day(date)).meals.length,0);
+    const r=expect(await b.resolve(saved.item,{...yes,action:'确认记入'}),'saved','完成原餐');
+    const proposal=expect(await b.prepareRelease(r.item),'preview','单独核对本餐接收端');
+    same('临时设备',proposal.devices,1);
+    const grant=expect(await b.release(proposal,{...yes,devices:1}),'saved','授权本餐');
+    same('不能把授权当成实收',grant.desktop,'unverified');
+    const lunch=await check('午餐回读','12:15',{...adjusted,meals:1,kcal:303.77});
+    same('午餐原任务完成',lunch.tasks.find(t=>t.id===lunchId)?.status,'完成');
+    same('晚餐仍然预留',lunch.nutrition.budget.reserved.kcal,700);
+    const change={intent:'portion',mode:'apply',slot:'午餐',grams:150,foodId:1,basis:'熟重'};
+    const corrected=expect(await agent.execute(change,yes),'saved','原餐更正克重');
+    same('更正前后只有一餐',corrected.id,lunch.meals[0].id);
+    same('可安排',corrected.chart.available.kcal,1194.5);
+    const newer=(await b.list({id:r.item.id})).items[0];
+    const again=expect(await b.prepareRelease(newer),'preview','更正后重新授权');
+    same('明确本餐变更',again.revised,true);
+    same('新实吃熟重',again.items[0].grams,150);
+    loseReply('resolve_analysis');
+    expect(await b.release(again,{...yes,devices:1}),'recovered','找回更新授权回执');
+    const revised={...adjusted,meals:1,kcal:245.5};
+    await check('原餐更正','12:20',revised);
+    await check('更正后重启','12:21',revised,'restart');
+    await check('晚间改期只提醒一次','19:15',{...revised,reminder:null},'claim');
+    const step=(movementNumber,setNumber,kg,successes,extra={})=>
+      agent.execute({intent:'set',mode:'apply',taskId,movementNumber,setNumber,kg,successes,...extra},yes);
+    for(let n=1;n<=3;n++)expect(await step(1,n,55,5),'saved','热身第'+n+'组');
+    const working={...revised,reminder:null};
+    await check('热身单列','19:37',{...working,completed:3},'silent');
+    expect(await step(2,1,95,5),'saved','正式第一组');
+    loseReply('step');
+    const partial=expect(await step(2,2,95,4,{failedReps:1,remainingMinutes:12}),'recovered','正式第二组断网恢复');
+    same('下一组',partial.nextSetNumber,3);
+    same('正式第二组训练量',partial.chart.totalVolumeKg,855);
+    same('时间选项未自动采纳',partial.window.applied,false);
+    same('不挤占休息',partial.window.timeSeconds<=720&&partial.window.restSeconds>=240,true);
+    await check('做成四次未起一次','19:53',{...working,completed:5,volume:855},'restart');
+    const resumed=expect(await createAgent(host).resume({taskId}),'read','换对话续练');
+    same('接正式组',[resumed.movementNumber,resumed.nextSetNumber,resumed.last.failedReps],[2,3,1]);
+    same('只取计划时间，不捏造组间实休',[resumed.restSeconds,resumed.restBasis,resumed.last.restSeconds],
+      [240,'上组计划',undefined]);
+    const short={...working,sets:7};
+    await check('电脑确认缩短','19:53',{...short,completed:5,volume:855},'shorten',
+      {seconds:partial.window.timeSeconds});
+    const doneBench=await check('电脑续练卧推','19:58',{...short,completed:6,volume:1330},'complete-bench');
+    same('失败尝试仍保留',doneBench.workouts.filter(w=>w.failedReps===1).length,1);
+    const completedHere=doneBench.workouts.find(w=>w.stepKey===taskId+'-2-3');
+    same('电脑完成未报告实际休息',completedHere?.restSeconds,undefined);
+    const after=expect(await createAgent(host).resume({taskId}),'read','电脑完成后换回对话');
+    same('改练划船',[after.movementNumber,after.nextSetNumber],[3,1]);
+    const last=expect(await step(3,1,40,10),'saved','划船收尾');
+    same('已完成',last.finished,true);
+    const finished={...short,completed:7,volume:1730,status:'done'};
+    await check('收尾不催促','20:04',finished,'silent');
+    const close=await check('重启仍已完成','20:05',finished,'restart');
+    same('训练原任务完成',close.tasks.find(t=>t.id===taskId)?.status,'完成');
     return checks;
   }finally{await pc.close()}
 }

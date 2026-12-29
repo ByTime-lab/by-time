@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from backend import activity_trends, daily_tasks, diary_auto, journal, meal_budget, next_meal, reminders, schedule
+from backend import (activity_trends, daily_tasks, day_agent, diary_auto, journal, meal_budget, next_meal,
+                     reminders, schedule, workout_sets)
 from backend.store import Store
 
 
@@ -104,10 +105,36 @@ def run(path):
         if op=="restart":
             store=Store(path)
         with closing(store.connect()) as db:
-            if op in ("sync","restart","snooze","claim","dismiss-old","silent"):
+            if op in ("sync","restart","snooze","claim","dismiss-old","silent","complete-bench","shorten"):
                 sync(store,db,now)
             if op in ("sync","restart"):
                 pass
+            elif op=="shorten":
+                state=store.state(db,2,day)
+                timeline=daily_tasks.timeline(db,2,state,now)
+                row=next(w for w in state["workouts"] if w["id"]==timeline["exercise"])
+                frame=dict(date=day,constraints=dict(minutes=12,remaining=True,keep=row["exerciseId"]))
+                options=day_agent.dispatch(store,db,2,"preview",frame,now=now)
+                primary=options["options"][0]
+                assert primary["seconds"]==step["seconds"]==620
+                assert primary["keptSets"]==2 and primary["removedSets"]==2
+                result=day_agent.dispatch(store,db,2,"apply",dict(frame,confirm=True,choice=primary["id"],
+                        requestId="desktop-remaining-bench",token=options["token"]),now=now)
+                assert result["applied"]
+                sync(store,db,now)
+            elif op=="complete-bench":
+                state=store.state(db,2,day)
+                timeline=daily_tasks.timeline(db,2,state,now)
+                row=next(w for w in state["workouts"] if w["id"]==timeline["exercise"])
+                assert row["weight"]==95 and row["reps"]==5 and not row["done"]
+                assert timeline["completed"]==5 and state["summary"]["volume"]==855
+                with db:
+                    payload=dict(date=day,id=row["id"],action="complete",reps=5,weight=95,
+                                 requestId="desktop-completes-bench",
+                                 revision=workout_sets.revision(db,2,state["workouts"]))
+                    workout_sets.step(store,db,2,payload)
+                    assert workout_sets.step(store,db,2,payload)["alreadySaved"]
+                sync(store,db,now)
             elif op=="snooze":
                 with db:
                     old=reminders.claim(store,db,2,now,"test")
