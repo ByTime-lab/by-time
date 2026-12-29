@@ -172,7 +172,9 @@ def advertised(reply):
                 assistant=flags.get("movementDescriptions") is True,
                 review=flags.get("reviewConfirmation") is True and flags.get("movementDescriptions") is True,
                 perMeal=flags.get("reviewMealRelease")=="per-meal-device",
-                confirmedPhotoMeal=flags.get("confirmedPhotoMeal")=="single-use/1")
+                confirmedPhotoMeal=flags.get("confirmedPhotoMeal")=="single-use/1",
+                **{name:True for name in ("reviewMealTask","photoMealTask")
+                   if flags.get(name)=="explicit/1"})
 
 
 def changed_policy(db, cfg, request):
@@ -540,6 +542,8 @@ class Cycle:
             if action=="upload" and params.get("args",{}).get("operation")=="confirmedPhotoMeal":
                 from . import diary_photo_dispatch
                 require(self.flags.get("confirmedPhotoMeal") is True)
+                if params["args"].get("completeMenu"):
+                    require(self.flags.get("photoMealTask") is True)
                 diary_photo_dispatch.before_send(db,params["args"])
         r = self.transport(dict(action=action, device=self.cfg["device"], account=self.cfg["account"], **params))
         self.guard()
@@ -719,6 +723,8 @@ class Cycle:
         extra={"assistant":1} if self.flags.get("assistant") and "reviews" in cfg["scopes"] else {}
         if extra and self.flags.get("perMeal") and "meals" in cfg["scopes"]:
             extra["reviewMeals"]=1
+            if self.flags.get("reviewMealTask"):
+                extra["menuLinks"]=1
         if probe:
             extra["checkBatch"]=probe
         reply=self.request("download",args=args,**extra)
@@ -731,7 +737,8 @@ class Cycle:
                     continue
                 require(extra.get("reviewMeals")==1 and len(data["days"])==1)
                 from . import diary_assistant
-                approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day)
+                approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day,
+                                                          menu_links=extra.get("menuLinks")==1)
         return data,approvals,applied
 
     def process(self, day):

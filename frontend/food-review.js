@@ -135,7 +135,7 @@
         canStart:()=>running||!ready?'请等这张照片准备完成。':
           invalidCrop||origin?'请重新框选餐食，或选择「恢复全图」。':
           input.value.trim()||grams.value?'请先清空本机识别的菜名和分量。':options.canStart(),
-        change:()=>options.change(plate)
+        editMeal:options.editMeal,change:()=>options.change(plate)
       });
     }
     const clear=()=>{clearTimeout(timer);revision++;draft=null;actions();summary.replaceChildren();q('size').replaceChildren()};

@@ -5,6 +5,7 @@ the food, model result, image or account. Ordinary auto-sync still excludes
 every photo estimate, including later changes to an acknowledged meal.
 """
 from datetime import date
+import json
 import re
 from unicodedata import normalize
 
@@ -86,6 +87,37 @@ def offer(db, uid, day):
     return unavailable_reason(db, uid, day) is None
 
 
+def menu_issue(db, uid, day, slot, *, review=False):
+    """Consent to complete a plan applies only to a previously matched menu."""
+    if not auto.features(db).get("reviewMealTask" if review else "photoMealTask"):
+        return "menuCapability"
+    row = db.execute("""SELECT fingerprint,server_hash FROM diary_base
+        WHERE user_id=? AND day=? AND kind='menu' AND local_id=? AND remote_id=? AND NOT protected""",
+        (uid, day, slot, slot)).fetchone()
+    plan = next((v for _, k, v in meal_plans.entries(db, uid, day, day) if k==slot), None)
+    if not row or not plan or row[0]!=row[1] or row[0]!=sync.digest(dict(plan, status="planned")):
+        return "menuPending"
+    return None
+
+
+def _menu(db, uid, day, meal_id):
+    return db.execute("""SELECT slot,identity,data FROM meal_plan_links JOIN planned_meals
+        USING(user_id,date,slot) WHERE user_id=? AND date=? AND meal_id=?
+        AND receipt LIKE 'photo:%' AND json_extract(data,'$.status')='done'""",
+        (uid, day, meal_id)).fetchone()
+
+
+def _disclosure(db, uid, day, meal_id):
+    # Preserve queued standalone grants. Bind a completion to the exact
+    # local plan identity, so removing and recreating cannot replay it.
+    actual = _actual_meals(db, uid, day)
+    menu = _menu(db, uid, day, meal_id)
+    if not menu:
+        return actual
+    require(menu_issue(db, uid, day, menu[0]) is None, STALE)
+    return sync.digest([actual, list(menu)])
+
+
 def _actual_meals(db, uid, day):
     # A completion checkmark or an unconsumed plan is not a change to this
     # disclosure. Bind the grant to every actual meal and its edit revision.
@@ -126,11 +158,15 @@ def _project(store, db, day, meal_id, key, version):
     totals = {k: row["totals"][k] for k in KEYS}
     for k, hi in zip(KEYS, (30000, 2000, 5000, 2000)):
         require(records.numeric(totals[k], 0, hi) == totals[k], UNAVAILABLE)
-    return dict(operation=OPERATION, confirm=True, date=day, id=key, version=version,
-                meal=meal, totals=totals), row["revision"]
+    args = dict(operation=OPERATION, confirm=True, date=day, id=key, version=version, meal=meal, totals=totals)
+    menu = _menu(db, UID, day, meal_id)
+    if menu:
+        require(meal_plans.SLOTS[menu[0]] == row["name"], STALE)
+        args["completeMenu"] = True
+    return args, row["revision"]
 
 
-def enqueue(store, db, uid, meal, day):
+def enqueue(store, db, uid, meal, day, *, plan=None):
     """Insert the reviewed meal in this transaction. Never take an existing ID.
 
     An ordinary sync can skip a private row without ever giving it an
@@ -139,8 +175,11 @@ def enqueue(store, db, uid, meal, day):
     require(db.in_transaction and isinstance(meal, dict) and meal.get("date") == day
             and meal.keys() <= {"date", "name", "dishes", "labelSource", "labelValues"}
             and offer(db, uid, day), UNAVAILABLE)
+    require(meal_plans.photo_candidate(db,uid,day,meal.get("name")) == plan, STALE)
     result = store.write(db, uid, "meals", "POST", None, meal)
     meal_id = result["id"]
+    if plan:
+        meal_plans.bind_photo(db, uid, day, plan, meal_id)
     require(not db.execute("""SELECT 1 FROM diary_identity
             WHERE user_id=? AND kind='meal' AND local_id=?""", (uid, str(meal_id))).fetchone(), STALE)
     version = _version(db, day)
@@ -148,7 +187,7 @@ def enqueue(store, db, uid, meal, day):
     key = args["id"] = records.local_key(db, uid, "meal", meal_id)
     db.execute("DELETE FROM diary_photo_dispatch WHERE user_id=? AND day=? AND state='stale'", (uid, day))
     db.execute("""INSERT INTO diary_photo_dispatch VALUES(?,?,?,?,?,?,?,?,?,'queued')""",
-               (uid, day, meal_id, key, revision, _actual_meals(db, uid, day),
+               (uid, day, meal_id, key, revision, _disclosure(db, uid, day, meal_id),
                 diary_guard.stamp(db, uid), version, sync.digest(args)))
     db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (uid, day))
     db.execute("UPDATE diary_auto SET revision=revision+1 WHERE user_id=?", (uid,))
@@ -159,7 +198,7 @@ def _current(db, row):
     day, key = row["day"], row["stable_id"]
     require(_grant_issue(db, UID, day) is None and row["grant_stamp"] == diary_guard.stamp(db, UID)
             and row["version"] == _version(db, day)
-            and row["day_revision"] == _actual_meals(db, UID, day)
+            and row["day_revision"] == _disclosure(db, UID, day, row["meal_id"])
             and re.fullmatch("[0-9a-f]{32}", key), STALE)
     require(db.execute("""SELECT 1 FROM meals m JOIN meal_revisions v ON m.id=v.meal_id
             JOIN diary_identity i ON i.user_id=m.user_id AND i.kind='meal' AND i.local_id=CAST(m.id AS TEXT)
@@ -226,15 +265,21 @@ def _remote(cycle, row, args):
     allowed = {kind for scope in cycle.cfg["scopes"] for kind in records.SCOPES[scope]}
     reviews = diary_reviews.validate(cloud.get("reviews", []))
     hidden, visible = set(), set()
+    menu_slot = next((k for k, name in meal_plans.SLOTS.items() if name == args["meal"]["slot"]), None)
+    menus = []
     for item in cloud.get("hidden", []):
         records.fields(item, ("kind", "id"), ("kind", "id"))
         require(item["kind"] in allowed and records.KEY_RE.fullmatch(item["id"]), STALE)
+        require(item["kind"] != "menu" or item["id"] != menu_slot, STALE)
         if item["kind"] == "meal":
             require(item["id"] not in hidden, STALE)
             hidden.add(item["id"])
     for record in cloud["records"]:
         records.fields(record, ("kind", "id", "value"), ("kind", "id", "value"))
         require(record["kind"] in allowed and records.KEY_RE.fullmatch(record["id"]), STALE)
+        if record["kind"]=="menu" and record["id"]==menu_slot:
+            records.check_value("menu", menu_slot, record["value"], day, False)
+            menus.append(record["value"])
         if record["kind"] == "meal":
             value = record["value"]
             records.check_value("meal", record["id"], value, day, False)
@@ -243,6 +288,14 @@ def _remote(cycle, row, args):
                     and record["id"] not in hidden and record["id"] != key
                     and slot not in (None, args["meal"]["slot"]), OCCUPIED)
             visible.add(record["id"])
+    if args.get("completeMenu"):
+        require(len(menus)==1 and menus[0]["status"]==("done" if retry else "planned"), STALE)
+        with cycle.locked() as db:
+            saved = _menu(db, UID, day, row["meal_id"])
+            require(saved and saved[0]==menu_slot and sync.digest(json.loads(saved[2]))==
+                    sync.digest(dict(menus[0], status="done")), STALE)
+    else:
+        require(not any(menu["status"]=="planned" for menu in menus), STALE)
     # Hidden rows expose no slot. The site must also reject a same-slot
     # insertion atomically. A lost reply may be replayed only for our ID.
     require(retry == (key in hidden), STALE)
@@ -255,6 +308,7 @@ def _send(cycle, row):
         require(cycle.flags.get(OPERATION) is True, UNAVAILABLE)
         _current(db, row)
         args, _ = _project(cycle.store, db, day, row["meal_id"], key, row["version"])
+        require(not args.get("completeMenu") or cycle.flags.get("photoMealTask") is True, STALE)
         require(row["request_digest"] == sync.digest(args), STALE)
     _remote(cycle, row, args)
     with cycle.locked() as db:
@@ -264,6 +318,7 @@ def _send(cycle, row):
     reply = cycle.request("upload", args=args)
     require(reply.get("operation") == OPERATION and reply.get("date") == day and reply.get("id") == key
             and reply.get("status") == "ok" and type(reply.get("version")) is int
+            and reply.get("menuCompleted") is args.get("completeMenu")
             and reply["version"] == row["version"] + 1, STALE)
     cycle.latest[day] = reply["version"]
     with cycle.locked() as db:
@@ -271,6 +326,12 @@ def _send(cycle, row):
         digest = sync.digest(args["meal"])
         db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,1)",
                    (UID, day, "meal", key, key, digest, digest))
+        if args.get("completeMenu"):
+            slot, _, raw = _menu(db, UID, day, row["meal_id"])
+            mark = sync.digest(json.loads(raw))
+            require(db.execute("""UPDATE diary_base SET protected=1,fingerprint=?,server_hash=?
+                WHERE user_id=? AND day=? AND kind='menu' AND local_id=? AND remote_id=?""",
+                (mark, mark, UID, day, slot, slot)).rowcount == 1, STALE)
         db.execute("DELETE FROM diary_photo_dispatch WHERE user_id=? AND day=?", (UID, day))
         db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(?,?)", (UID, day))
         db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))

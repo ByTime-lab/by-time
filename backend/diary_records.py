@@ -237,7 +237,13 @@ def collect(store, db, uid, first, last, scopes, analysis):
         ensure_safe_text(value)
         output.setdefault(day,{})[(kind,key)] = value
     if "meals" in scopes:
+        private_menus = set() if analysis else set(tuple(row) for row in db.execute("""
+            SELECT date,slot FROM meal_plan_links WHERE user_id=? AND date BETWEEN ? AND ?
+            AND meal_id IS NOT NULL AND receipt LIKE 'photo:%'""", (uid, first, last)))
         for day,key,plan in meal_plans.entries(db,uid,first,last):
+            if (day,key) in private_menus:
+                hidden.add((day,"menu",key))
+                continue
             add(day,"menu",key,plan)
         for row in store.records(db,uid,"meals",first,last):
             if not analysis and (row.get("labelSource")=="照片估算" or

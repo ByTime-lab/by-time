@@ -122,7 +122,7 @@ def training_preview(row, changes, day):
     return {"completed":completed,"warm":warm,"volume":round(total,2),"unknownLoad":unweighted}
 
 
-def checked_releases(cloud, approvals, day):
+def checked_releases(cloud, approvals, day, *, menu_links=False):
     """An analysis is never input to the ledger. Validate the separate approved ledger row."""
     require(isinstance(approvals,list) and 0<len(approvals)<=30)
     require(cloud["date"]==day and cloud["version"]>0 and not cloud.get("warnings"))
@@ -130,8 +130,9 @@ def checked_releases(cloud, approvals, day):
     require(("complete","all") in hidden)
     reviews_by_id={r["id"]:r for r in reviews.validate(cloud["reviews"])}
     seen=set()
+    bound=set()
     for entry in approvals:
-        fields(entry,("id","reviewId","value"),("id","reviewId","value"))
+        fields(entry,("id","reviewId","value","menu"),("id","reviewId","value"))
         mid,v=entry["id"],entry["value"]
         require(isinstance(mid,str) and ("meal",mid) in hidden and mid not in seen)
         seen.add(mid)
@@ -140,6 +141,14 @@ def checked_releases(cloud, approvals, day):
         records.ensure_safe_text(v)
         records.check_value("meal",mid,v,day,True)
         require(v["slot"]==r["slot"] and "mealName" not in v and v["dishes"])
+        if "menu" in entry:
+            slot=entry["menu"]
+            require(menu_links and isinstance(slot,str) and slot not in bound and
+                    meal_plans.SLOTS.get(slot)==v["slot"] and ("menu",slot) not in hidden)
+            bound.add(slot)
+            menus=[p["value"] for p in cloud["records"] if p["kind"]=="menu" and p["id"]==slot]
+            require(len(menus)==1 and menus[0].get("status")=="done")
+            records.check_value("menu",slot,menus[0],day,False)
         require(all(d.get("amountSource")=="photo" and "ingredients" not in d for d in v["dishes"]))
         if r["items"]:
             require("nutrients" not in v)
@@ -160,7 +169,11 @@ def checked_releases(cloud, approvals, day):
                     "两端食材库计算结果不一致，请在同步日记中核对。")
         else:
             require(v.get("source")=="照片估算" and v.get("nutrients")==r["totals"])
-    return approvals
+    # The comparison hash is internal. Never accept one from a client or
+    # assume a set of matching ingredients proves a plan association.
+    return [{**entry, "menuDigest":sync.digest(next(
+        p["value"] for p in cloud["records"] if p["kind"]=="menu" and p["id"]==entry["menu"]))}
+        if "menu" in entry else entry for entry in approvals]
 
 
 def receive_releases(store,db,day,releases):
@@ -186,6 +199,14 @@ def receive_releases(store,db,day,releases):
                 or records.local_id(db,UID,"meal",mid) is not None):
             held=True
             continue
+        if "menu" in row:
+            slot=row["menu"]
+            matched=db.execute("""SELECT data FROM planned_meals JOIN meal_plan_links
+                USING(user_id,date,slot) WHERE user_id=? AND date=? AND slot=? AND meal_id IS NULL""",
+                (UID,day,slot)).fetchone()
+            if not matched or sync.digest(json.loads(matched[0]))!=row["menuDigest"]:
+                held=True
+                continue
         records.apply_day(store,db,UID,day,[dict(kind="meal",id=key,value=v)],True)
         rid=int(records.local_id(db,UID,"meal",key))
         local=next(x for x in store.records(db,UID,"meals",day,day) if x["id"]==rid)
@@ -193,6 +214,11 @@ def receive_releases(store,db,day,releases):
         require(records.has_analysis("meal",saved))
         db.execute("INSERT INTO diary_base VALUES(?,?,?,?,?,?,?,1)",
                    (UID,day,"meal",key,mid,sync.digest(saved),sync.digest(v)))
+        if "menu" in row:
+            require(db.execute("""UPDATE diary_base SET protected=1 WHERE user_id=? AND day=?
+                AND kind='menu' AND local_id=? AND remote_id=? AND fingerprint=? AND server_hash=?""",
+                (UID,day,slot,slot,row["menuDigest"],row["menuDigest"])).rowcount==1,STALE)
+            meal_plans._complete(db,UID,day,slot,rid,"photo")
         slots.add(v["slot"])
         count+=1
     return count,held
@@ -234,7 +260,7 @@ def with_day(store, db, day, preview):
 
 def prepare(store, db, action, payload):
     from .store import day as valid_day
-    fields(payload, ("date","id","decision","edits","token","confirm"), ("date","id","decision"))
+    fields(payload, ("date","id","decision","edits","token","confirm","completeMenu"), ("date","id","decision"))
     day=valid_day(payload["date"])
     require(day<=date.today().isoformat(), "不能把未来计划记为实绩。")
     rid=reviews._key(payload["id"])
@@ -261,6 +287,14 @@ def prepare(store, db, action, payload):
         require(isinstance(edits,dict) and edits.get("kind")==row["kind"])
         preview=meal_preview(row,edits) if topic=="meals" else training_preview(row,edits,day)
         args["edits"]=edits
+        if topic=="meals":
+            from . import diary_photo_dispatch
+            plan=meal_plans.photo_candidate(db,UID,day,edits["slot"])
+            if plan:
+                issue=diary_photo_dispatch.menu_issue(db,UID,day,plan["key"],review=True)
+                require(not issue, "这餐已有计划，请先同步计划，或在对话中按实吃完成。")
+                preview["plan"]=plan
+                args["completeMenu"]=True
     else:
         require("edits" not in payload)
     if topic=="meals" and choice!=KEEP:
@@ -269,8 +303,10 @@ def prepare(store, db, action, payload):
     preview=with_day(store,db,day,preview)
     token=sync.digest([cfg, row, args, preview])
     if action=="review-preview":
-        require("confirm" not in payload and "token" not in payload)
+        require("confirm" not in payload and "token" not in payload and "completeMenu" not in payload)
         return {**preview,"token":token}
+    require(("completeMenu" in payload)==("completeMenu" in args)
+            and payload.get("completeMenu") is args.get("completeMenu"),STALE)
     require(flags.get("review") and (not args.get("syncMeal") or flags.get("perMeal")),
             "当前站点仅允许查看分析，请在对话中核对后确认记入。")
     require(payload.get("confirm") is True and token==payload.get("token"), STALE)
@@ -304,7 +340,8 @@ def deliver(cycle):
                 data["edits"]=args["edits"]
             result=prepare(cycle.store,db,"review-preview",data)
             require(args["version"]==snapshot(db,day,data["id"])[1] and result["token"]==saved)
-            prepare(cycle.store,db,"review-confirm",{**data,"confirm":True,"token":saved})
+            menu={"completeMenu":True} if "plan" in result else {}
+            prepare(cycle.store,db,"review-confirm",{**data,**menu,"confirm":True,"token":saved})
         except (ValueError,KeyError,TypeError):
             db.execute("UPDATE diary_decision SET state='stale', payload='{}' WHERE user_id=?",(UID,))
             db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?",(UID,))
@@ -314,7 +351,8 @@ def deliver(cycle):
             and reply.get("status") in ("ok","stale"))
     success=reply["status"]=="ok"
     if success:
-        require(type(reply.get("version")) is int and reply["version"]>args["version"])
+        require(type(reply.get("version")) is int and reply["version"]==args["version"]+1
+                and reply.get("menuCompleted") is args.get("completeMenu"))
         cycle.latest[day]=reply["version"]
     with cycle.locked() as db:
         if success:

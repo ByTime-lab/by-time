@@ -25,11 +25,19 @@ def _review(store, db, uid, data):
                                        nutrients=body["labelValues"], source=body["labelSource"]), chosen)
     calculated = dict(complete=True, totals=estimate["totals"])
     balance = meal_preview.with_balance(store, db, uid, body, calculated)["dayPreview"]
-    existing = db.execute("SELECT name FROM meals WHERE user_id=? AND date=?", (uid, chosen))
-    collision = any(meal_plans.canonical_slot(row[0], None) in (None, body["name"]) for row in existing)
+    existing = [dict(id=mid, name=name) for mid,name in db.execute(
+        "SELECT id,name FROM meals WHERE user_id=? AND date=? ORDER BY id", (uid, chosen))
+        if meal_plans.canonical_slot(name,None) in (None, body["name"])]
+    collision = bool(existing)
+    plan = None if collision else meal_plans.photo_candidate(db,uid,chosen,body["name"])
     eligible = not collision and body["name"] in diary_records.MEALS
     reason = diary_photo_dispatch.unavailable_reason(db, uid, chosen) if eligible else None
-    result = dict(**estimate, dayPreview=balance, collision=collision, canSync=eligible and reason is None)
+    if plan and not reason:
+        reason = diary_photo_dispatch.menu_issue(db,uid,chosen,plan["key"])
+    result = dict(**estimate, dayPreview=balance, existing=existing, collision=collision,
+                  canSync=eligible and reason is None)
+    if plan:
+        result["plan"] = plan
     if reason:
         result["localReason"] = reason
     # Invalidate edited inputs, a switched profile, changed day and superseded
@@ -42,13 +50,62 @@ def preview(store, db, uid, data):
     return _review(store, db, uid, data)[1]
 
 
+def keep(store, db, uid, packet):
+    """Keep a local note with no ledger, media, plan or sync side effects."""
+    from . import diary_reviews
+    fields = _FIELDS | {"requestId", "previewId", "journalVersion", "confirm"}
+    if (not isinstance(packet, dict) or packet.keys()!=fields or packet["confirm"] is not True
+            or not isinstance(packet["requestId"], str) or not meal_changes.REQUEST_ID.fullmatch(packet["requestId"])
+            or not diary_guard.current(db, uid, packet)):
+        raise ValueError("请先核对这份分析。")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    _, view = _review(store, db, uid, {k:packet[k] for k in _FIELDS})
+    if packet["previewId"]!=view["previewId"]:
+        raise meal_changes.StaleMeal("记录已变化，请重新核算。")
+    day = packet["date"]
+    rid = digest(["plate-note", uid, day, packet["requestId"]])
+    if db.execute("SELECT 1 FROM diary_video_tombstones WHERE user_id=? AND day=? AND review_id=?",
+                  (uid, day, rid)).fetchone():
+        raise ValueError("该分析已经删除，请重新核算。")
+    evidence = []
+    for part in view["dishes"]:
+        method = {"image":"图像估算","user":"自行估计","weighed":"单独实称"}[part["portionBasis"]]
+        if "eatenPercent" in part:
+            method += f" · 盛出约 {part['servedGrams']:g} 克，吃了 {part['eatenPercent']:g}%"
+        if part["source"]=="library":
+            method += " · 营养按资料库换算"
+        evidence.append(f"{part['name']} {part['grams']:g} 克（{method}）")
+    slot = packet["name"] if packet["name"] in diary_records.MEALS else "其他"
+    row = dict(id=rid,kind="餐食照片",state="仅分析",recordIds=[],items=[],slot=slot,basis=evidence,
+               summary=f"{packet['name']} · 共 {view['totalGrams']:g} 克",
+               description="分量与营养估算", totals=view["totals"],
+               limits="未计入饮食。照片不能确定用油量、完整配方或过敏原。")
+    diary_reviews.validate([row])
+    db.execute("INSERT OR IGNORE INTO diary_reviews VALUES(?,?,'local',?,?)",
+               (uid,day,rid,encode(row)))
+    saved = db.execute("SELECT data FROM diary_reviews WHERE user_id=? AND day=? AND source='local' AND review_id=?",
+                       (uid,day,rid)).fetchone()
+    if not saved or json.loads(saved[0])!=row:
+        raise meal_changes.StaleMeal("此前已保存不同的分析，请核对。")
+    # A later same-slot meal need not be the one in this photo.
+    db.execute("INSERT OR IGNORE INTO diary_review_links VALUES(?,?,'local',?,'meal',0)", (uid,day,rid))
+    return dict(ok=True, date=day, id=rid, state="仅分析")
+
+
 def verified(store, db, uid, packet):
-    if (packet.keys() != _FIELDS | {"previewId", "syncPhotoMeal"}
+    if (packet.keys()-{"planToken","extraMeal"} != _FIELDS | {"previewId", "syncPhotoMeal"}
             or type(packet["syncPhotoMeal"]) is not bool or not isinstance(packet["previewId"], str)):
         raise ValueError("请重新核对这餐的照片估算和同步选择。")
     body, view = _review(store, db, uid, {k: packet[k] for k in _FIELDS})
     if packet["previewId"] != view["previewId"]:
         raise meal_changes.StaleMeal("餐食或当日数据已变化，请重新核算再保存。")
+    plan = view.get("plan")
+    if (("planToken" in packet) != bool(plan) or plan and packet["planToken"] != plan["token"]):
+        raise meal_changes.StaleMeal("请核对待办，选择按实吃完成这餐。")
+    if (("extraMeal" in packet) != view["collision"] or
+            view["collision"] and packet.get("extraMeal") is not True):
+        raise meal_changes.StaleMeal("已有同餐次或未分类记录，请先核对，另吃一份需单独确认。")
     if packet["syncPhotoMeal"] and not view["canSync"]:
         raise meal_changes.StaleMeal(diary_photo_dispatch.UNAVAILABLE)
     # Store only the reviewed serving values. No raw model response, paths,
@@ -57,7 +114,7 @@ def verified(store, db, uid, packet):
     if view["mode"] == "combined":
         parts = encode([{key: row[key] for key in ("name","grams","totals","source")}
                         for row in view["dishes"]])
-    return body, parts
+    return body, parts, plan
 
 
 def unchanged_parts(db, uid, rec, body):

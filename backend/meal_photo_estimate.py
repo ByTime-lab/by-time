@@ -12,7 +12,7 @@ from .store import FOOD_MAP
 
 
 _REQUIRED = {"name", "grams", "per100"}
-_ROW = _REQUIRED | {"locked", "referenceId"}
+_ROW = _REQUIRED | {"locked", "referenceId", "portionBasis", "eatenPercent"}
 _FORMAT = "请核对菜名、分量和每百克营养值，或改用手动记录。"
 _NUTRIENTS = "每百克的热量与三大营养素不相符，请核对数值和单位。"
 _NAME = re.compile(r"[\u3400-\u9fff]+(?:[·、][\u3400-\u9fff]+)*(?:\([\u3400-\u9fff、·]+\))?")
@@ -174,9 +174,24 @@ def preview(data):
         locked = dish.get("locked", False)
         if type(locked) is not bool or ref is not None and (type(ref) is not int or not 1 <= ref <= MAX_FOOD_ID):
             raise ValueError(_FORMAT)
-        rows.append(dict(name=_name(dish["name"]), per100=_nutrients(dish["per100"]),
-                         locked=locked, referenceId=ref))
-        weights.append(_weight(dish["grams"]))
+        basis = dish.get("portionBasis", "user" if locked else "image")
+        if basis not in ("user","image","weighed") or (basis=="weighed" and not locked):
+            raise ValueError("单独称过的实吃量应固定，不参加整餐分摊。")
+        value = _weight(dish["grams"])
+        row = dict(name=_name(dish["name"]), per100=_nutrients(dish["per100"]),
+                   locked=locked, referenceId=ref, portionBasis=basis)
+        if "eatenPercent" in dish:
+            if locked:
+                raise ValueError("已固定实际吃下的克数，请移除盛出比例。")
+            percent = _amount(dish["eatenPercent"], .01, 100, "实吃比例应大于零且不超过百分之百。")
+            # Only unweighed portions are ratios. When the actual total is
+            # known it remains the sole target, regardless of the fractions.
+            row.update(servedGrams=value/100, eatenPercent=percent)
+            value = (value * round(percent*100) + 5000) // 10000
+            if value < 10:
+                raise ValueError("这道菜实际食用不足 0.1 克，请移除或核对比例。")
+        rows.append(row)
+        weights.append(value)
 
     allocated = _distribute(weights, [r["locked"] for r in rows], target)
     total = sum(allocated) / 100
@@ -207,6 +222,9 @@ def preview(data):
 
     if len(drafts) == len(rows):
         body, totals = _library(rows, drafts)
+        for row, draft in zip(rows, body["dishes"]):
+            if row["portionBasis"] == "weighed":
+                draft["weightBasis"] = "weighed"
         mode = "library"
     else:
         body, totals = _combined(rows, total)

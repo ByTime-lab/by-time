@@ -870,6 +870,12 @@
       const original=save.lastChild.textContent;
       attachment=window.ByTimeMealPhotos.attach(photoHost,ctx,m,mode==="photo",acceptSuggestions,{
         enabled:!existing&&!suggestion,
+        editMeal:(id,date)=>{
+          const item=ctx.state.meals.find(r=>r.id===id&&r.date===date);
+          if(!item)return m.error("餐食已变化，请刷新后再核对。");
+          if(!window.confirm("放下这份未保存的估算，打开原餐食？"))return;
+          mealDialog(ctx,"manual",item);
+        },
         canStart:()=>dishes.some(d=>d.name.trim()||d.items.length||d.ingredients?.length||d.portionGrams!=null)||
           hasPendingPrice()||hasPendingText()||qs(method,"textarea")?.value.trim()
           ?"已有餐食草稿。请先保存或清空，再分析整餐。":"",
@@ -877,7 +883,7 @@
           const reviewing=!!plate?.pending();
           form.classList.toggle("plate-reviewing",reviewing);
           if(reviewing)qs(photoHost,"details").open=true;
-          save.lastChild.textContent=reviewing?"确认并记录":original;
+          save.lastChild.textContent=reviewing?plate.saveLabel():original;
         }
       });
       const photoDetails=qs(photoHost,"details");
@@ -904,7 +910,8 @@
             v.name!==form.elements.name.value||v.date!==form.elements.date.value)
           throw Error("餐次、日期或分量有变化，请重新核对。");
         const saved=await send("meals/photo-confirm","POST",{...packet,name:v.name,date:v.date});
-        const result={saved,date:v.date,message:saved.photoQueued?"已记入本机，等待同步这餐的估值。":v.name+"已记入本机。"};
+        const result={saved,date:v.date,message:(saved.completedPlan?v.name+"已按实吃完成。":v.name+"已记入本机。")+
+          (saved.photoQueued?"等待核对同步回执。":"")};
         if(!saved.replayed){
           try{await attachment.save(v.date)}catch{
             result.message="餐食已保存，照片归档失败。可从饮食日历重新添加照片。";

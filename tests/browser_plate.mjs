@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {runBrowser} from './browser.mjs';
 
-await runBrowser(async ({js,send,view,click,wait,fill,language,url}) => {
+await runBrowser(async ({js,send,view,click,wait,fill,language,url,shot}) => {
   const state = () => js("fetch('/api/state?mode=personal').then(r=>r.json())");
   const visible = selector => js('!!document.querySelector('+JSON.stringify(selector)+')?.getClientRects().length');
   const see = selector => wait(()=>visible(selector),'未显示 '+selector);
@@ -284,6 +284,10 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url}) => {
   await sendCrop();
   assert.match(await js('document.querySelector("[data-plate-local]").textContent'),/重复.*本机/);
   assert.equal(await visible('[data-plate-sync]'),false);
+  await see('[data-plate-edit]');
+  await click('.dish-form button[type=submit]');
+  await see('dialog .fx-error:not([hidden])');
+  assert.equal((await state()).meals.length,1);
   await click('[data-plate-remove]');
   await settled();
   assert.deepEqual(await grams(),[300]);
@@ -323,6 +327,9 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url}) => {
   // A separate meal uses only food references after correction. Removing and restoring it leaves lunch untouched.
   await js('window.deferPlate=false');
   await view(1280,860);
+  const seed={date:initial.today,key:'dinner',action:'add',confirm:true,items:[{foodId:1,grams:150}]};
+  assert.ok(await js(`fetch('/api/meal-plans?mode=personal',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(${JSON.stringify(seed)})}).then(r=>r.ok)`));
   await click('[data-action=photo-review]');
   await fill('.dish-form [name=name]','晚餐');
   await choose();
@@ -349,10 +356,13 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url}) => {
   await wait(()=>js('Array.from(document.querySelectorAll("[data-plate-source]")).every(e=>e.innerText.includes("资料库"))'),'改为资料库菜品后未重新匹配');
   await click('[data-plate-row]:last-child [data-plate-expand]');
   assert.ok(await js('document.querySelector("[data-plate-row]:last-child [data-plate-density]").readOnly'));
+  assert.match(await js('document.querySelector(".dish-form button[type=submit]").textContent'),/按实吃完成晚餐/);
+  await see('[data-plate-note]');
   await fits();
   await click('.dish-form button[type=submit]');
   await wait(async()=>!await visible('dialog[open]'),'纯资料库餐食未能记入');
   const dinner = (await state()).meals.find(row=>row.name==='晚餐');
+  assert.ok(!(await state()).plannedMeals.some(r=>r.key==='dinner'));
   assert.ok(dinner);
   assert.deepEqual(dinner.dishes.map(x=>x.portionGrams),[120,180]);
   assert.ok(dinner.totals.kcal>0 && dinner.totalsKnown);
@@ -362,11 +372,34 @@ await runBrowser(async ({js,send,view,click,wait,fill,language,url}) => {
   const after = await state();
   assert.deepEqual(after.meals[0].totals,meal.totals);
   assert.equal(after.summary.known.kcal,418);
+  assert.ok(after.plannedMeals.some(r=>r.key==='dinner'));
   await click('[data-receipt=undo]');
   await wait(async()=>(await state()).meals.length===2,'撤销未能恢复晚餐');
   const restored = await state();
   assert.deepEqual(restored.meals.find(row=>row.name==='晚餐').totals,dinner.totals);
   assert.equal(restored.summary.known.kcal,Math.round((418+dinner.totals.kcal)*100)/100);
+  assert.ok(!restored.plannedMeals.some(r=>r.key==='dinner'));
+  await view(320,800);
+  await click('[data-action=photo-review]');
+  await fill('.dish-form [name=name]','早餐');
+  await choose();
+  await sendCrop('');
+  await fill('[data-plate-basis]','portion');
+  await settled();
+  assert.deepEqual(await grams(),[60,180]);
+  await fill('[data-plate-served]','300');
+  await settled();
+  assert.deepEqual(await grams(),[150,180]);
+  await fill('[data-plate-grams]','145');
+  await settled();
+  assert.deepEqual(await grams(),[145,180]);
+  await fits();
+  await click('[data-plate-note]');
+  await see('[data-rv-delete]');
+  assert.match(await js('document.querySelector(".rv-day").textContent'),/仅分析/);
+  assert.equal((await state()).meals.length,2);
+  await shot('v3-photo-note-320');
+  await cancel();
   const posts = await js('performance.getEntriesByType("resource").map(e=>new URL(e.name).pathname)');
   assert.equal(posts.filter(path=>path==='/api/meals/photo-confirm').length,2);
   assert.ok(posts.includes('/api/meals/photo-estimate'));

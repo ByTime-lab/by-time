@@ -8,6 +8,8 @@
     policy:'同步范围待确认，这餐仅记本机。',
     date:'早于同步起始日，这餐仅记本机。',
     scope:'未授权同步餐食，这餐仅记本机。',
+    menuCapability:'当前日记版本不能同时完成计划。可仅记本机，或在对话里完成这餐。',
+    menuPending:'请先同步这份计划，再重新计算。现在可仅记本机。',
     capability:'还没核对到单餐同步。请保留连接标签页，完成同步后点「重新计算」。',
     pending:'当天有同步记录待核对，这餐仅记本机。'
   };
@@ -33,7 +35,7 @@
     return {width,height,rgb:btoa(parts.join(''))};
   }
 
-  function attach(host,ctx,m,{getCrop,canStart,change}) {
+  function attach(host,ctx,m,{getCrop,canStart,change,editMeal}) {
     const form = host.closest('form');
     const date = form.elements.namedItem('date'), slot = form.elements.namedItem('name');
     const q = key => host.querySelector('[data-plate-'+key+']');
@@ -43,7 +45,7 @@
     host.innerHTML = '<p data-plate-unavailable hidden>直接发图需要桌面版。这里可用本机识别、手动填写或复制分析指令。</p>'+
       '<div data-plate-panel hidden>'+
         '<div class="plate-head">'+
-          '<label>整餐净重（克）<input data-plate-net type="number" inputmode="decimal" min="0.1" max="10000" step="0.01" placeholder="未称可留空" autocomplete="off"></label>'+
+          '<label>整餐实吃净重（克）<input data-plate-net type="number" inputmode="decimal" min="0.1" max="10000" step="0.01" placeholder="未称可留空" autocomplete="off"></label>'+
           '<button type="button" class="fx-btn fx-primary" data-plate-start>用 GPT 分析</button>'+
           '<button type="button" class="fx-btn fx-secondary" data-plate-discard hidden>改为手填</button>'+
         '</div>'+
@@ -84,7 +86,12 @@
             '<span data-plate-mode></span>'+
             '<button type="button" class="fx-btn fx-secondary" data-plate-recalc>重新计算</button>'+
           '</div>'+
-          '<label class="plate-choice" data-plate-permission hidden><input type="checkbox" data-plate-sync autocomplete="off">仅本次同步到步时私有日记，发送日期、餐次、菜品、分量和营养估值，不含照片</label>'+
+          '<section class="plate-actions" data-plate-record hidden>'+
+            '<strong data-plate-intent></strong><button type="button" data-plate-note class="fx-btn fx-secondary">仅保存分析</button>'+
+            '<div data-plate-existing></div>'+
+            '<label class="plate-choice" data-plate-more hidden><input type="checkbox" data-plate-second autocomplete="off">这是另外吃的一份</label>'+
+          '</section>'+
+          '<label class="plate-choice" data-plate-permission hidden><input type="checkbox" data-plate-sync autocomplete="off">仅本次同步到步时私有日记，发送日期、餐次、菜品、分量和营养估值，不含照片<span data-plate-also></span></label>'+
           '<p data-plate-local></p>'+
         '</section>'+
       '</div>';
@@ -92,6 +99,8 @@
     const extra = q('extra'), search = q('search'), food = q('food'), portion = q('extra-grams');
     let phase = 'idle', selection = '', approvedNet, crop, rows = [], checked = null;
     let ticket = 0, timer = null, controller = null, handoffId = 0, transfer = null;
+    const noteId = crypto.randomUUID();
+    let savingNote = false;
     const busy = () => phase === 'sending' || timer !== null || controller !== null;
     const active = () => phase === 'review';
     const pending = () => phase !== 'idle';
@@ -194,6 +203,9 @@
       sync.checked = false;
       sync.disabled = true;
       q('permission').hidden = true;
+      q('record').hidden = true;
+      q('existing').replaceChildren();
+      q('second').checked = false;
       q('local').textContent = '';
       q('mode').textContent = '';
       // Preserve the position of the dish currently being edited, but never show obsolete totals.
@@ -303,7 +315,14 @@
         '<label class="plate-choice"><input type="checkbox" data-plate-lock autocomplete="off">固定</label>'+
         '<button type="button" data-plate-remove>移除</button></div>'+
         '<div class="plate-actions"><span data-plate-source></span>'+
+        '<select data-plate-basis aria-label="分量依据"><option value="image">看图估计</option>'+
+        '<option value="user">自己估计</option><option value="weighed">实吃称重</option>'+
+        '<option value="portion">只吃部分</option></select>'+
         '<button type="button" data-plate-expand aria-expanded="false">每百克 ▾</button></div>'+
+        '<div data-plate-portion hidden>'+
+          '<label>盛出（克）<input type="number" data-plate-served step="0.01" min="0.1" max="10000" inputmode="decimal"></label>'+
+          '<label>吃了（%）<input type="number" data-plate-percent step="0.01" min="0.01" max="100" inputmode="decimal"></label>'+
+        '</div>'+
         '<label data-plate-matches hidden>同名做法 · 每百克<select data-plate-reference></select></label>'+
         '<div class="plate-nutrients" data-plate-values hidden></div>'+
         '<label data-plate-verify class="plate-choice" hidden><input type="checkbox" autocomplete="off">菜名已改，已核对每百克营养值</label>';
@@ -311,6 +330,8 @@
       const name = el('name'), grams = el('grams'), fixed = el('lock'), expand = el('expand');
       const verify = el('verify').querySelector('input');
       const reference = el('reference');
+      const method = el('basis'), served = el('served'), percent = el('percent');
+      method.value = data.portionBasis || (data.locked?'user':'image');
       let modelChoice = null;
       const density = {};
       // A rounded intermediate preview must not become the next ratio. Otherwise
@@ -366,7 +387,18 @@
             throw Error('请核对每百克的热量和三大营养素，最多保留两位小数。');
           }
         }
-        return {name:name.value.trim(),grams:fixed.checked?number(grams):basis,per100,locked:fixed.checked,referenceId};
+        const common = {name:name.value.trim(),per100,locked:fixed.checked,referenceId};
+        if (method.value === 'portion') {
+          if (!number(served)||!number(percent)) throw Error('请核对盛出量和实际吃下的比例。');
+          return {...common,grams:number(served),eatenPercent:number(percent),portionBasis:'user'};
+        }
+        return {...common,grams:fixed.checked?number(grams):basis,portionBasis:method.value};
+      }
+      function endFraction() {
+        el('portion').hidden = true;
+        served.disabled = percent.disabled = false;
+        served.value = percent.value = '';
+        basis = number(grams);
       }
       root.addEventListener('input',event => {
         if (event.target === verify) return;
@@ -380,7 +412,23 @@
         }
         if (event.target === grams) {
           fixed.checked = true;
-          basis = number(grams);
+          if (method.value!=='weighed') method.value='user';
+          endFraction();
+        }
+        if (event.target === method) {
+          const partial = method.value === 'portion';
+          fixed.checked = method.value === 'weighed';
+          if (partial) {
+            served.value = grams.value;
+            percent.value = 50;
+            el('portion').hidden = false;
+          } else {
+            endFraction();
+          }
+        }
+        if (event.target === fixed) {
+          if (method.value==='weighed'||method.value==='portion') method.value='user';
+          endFraction();
         }
         if (event.target === fixed && !fixed.checked) rows.forEach(row=>row.remember());
         if (event.target.hasAttribute('data-plate-density')) edited = true;
@@ -457,6 +505,7 @@
       if (checked) checked.sync = false;
       sync.checked = false;
       q('permission').hidden = true;
+      q('record').hidden = true;
       if (number(net)!==null && rows.every(row=>row.locked() && row.visibleGrams()!==null)) {
         const remaining = Math.round(100*number(net))-rows.reduce((n,row)=>n+Math.round(100*row.visibleGrams()),0);
         if (remaining>=10) portion.value = remaining/100;
@@ -500,6 +549,23 @@
       q('mode').textContent = data.mode === 'combined' ? '含估算项，按整餐合计记入' : '按菜品记入';
       sync.disabled = data.canSync !== true || data.collision !== false;
       q('permission').hidden = sync.disabled || !extra.hidden;
+      q('record').hidden = !extra.hidden;
+      q('intent').textContent = data.plan ? (data.plan.start?data.plan.start+' · ':'')+data.plan.name+'待办' :
+        data.collision ? '核对已有餐食' : '保存到'+slot.value;
+      q('also').textContent = data.plan ? '，同时完成该计划' : '';
+      q('more').hidden = !data.collision;
+      q('existing').replaceChildren(...(data.existing||[]).map((item,i,list)=>{
+        const button=document.createElement('button');
+        button.type='button';
+        button.className='fx-btn fx-secondary';
+        button.dataset.plateEdit=item.id;
+        button.textContent='更正这餐'+(list.length>1?' · '+item.name+' '+(i+1):'');
+        button.onclick=()=>{
+          if(!current()||savingNote||!checked||selection!==scope())return;
+          editMeal?.(item.id,date.value);
+        };
+        return button;
+      }));
       q('local').textContent = data.collision ? '当天已有相同或未分类的餐次。请核对是否重复，新增只记本机。' :
         slot.value==='早午餐' ? '早午餐暂不支持单餐同步，仅记入本机。' :
         sync.disabled ? (localHints[data.localReason]||'仅记入本机。') : '之后的修改或删除需要另行同步。';
@@ -526,7 +592,8 @@
               typeof data.previewId !== 'string' || !data.previewId) throw Error(failed);
           rows.forEach((row,i)=>row.apply(data.dishes[i]));
           summary(data);
-          checked = {photoEstimate,shown:displayed(),previewId:data.previewId,dayPreview:data.dayPreview,sync:false};
+          checked = {photoEstimate,shown:displayed(),previewId:data.previewId,dayPreview:data.dayPreview,
+                     plan:data.plan,collision:data.collision,sync:false};
           controller = null;
           render();
         } catch (e) {
@@ -542,7 +609,7 @@
         render();
       }
     }
-    function ready() {
+    function ready(note=false) {
       if (!pending()) return null;
       if (!current() || selection !== scope()) throw Error('餐次或日期已变，请重新分析。');
       if (!extra.hidden) throw Error('请先加入补充的菜品或取消补菜。');
@@ -551,8 +618,13 @@
       if (!checked || checked.shown !== displayed())
         throw Error(status.textContent || '请先重新计算。');
       if (rows.some(row => !row.verified())) throw Error('请先核对改名菜品的每百克营养值。');
+      if (savingNote) throw Error('正在保存分析。');
+      if (note) return {photoEstimate:checked.photoEstimate,previewId:checked.previewId};
+      if (checked.collision&&!q('second').checked) throw Error('请先更正已有记录，另吃一份请勾选确认。');
       // Reuse the exact input that produced this preview. Rounded portions are presentation only.
-      return {photoEstimate:checked.photoEstimate,syncPhotoMeal:checked.sync && !sync.disabled && sync.checked,previewId:checked.previewId};
+      return {photoEstimate:checked.photoEstimate,syncPhotoMeal:checked.sync && !sync.disabled && sync.checked,
+        previewId:checked.previewId,...(checked.plan?{planToken:checked.plan.token}:{}),
+        ...(checked.collision?{extraMeal:true}:{})};
     }
     function packet() {
       try { return ready() } catch { return null }
@@ -562,6 +634,28 @@
     q('cancel').onclick = () => {reset(true);q('start').focus()};
     q('discard').onclick = () => reset(false,phase === 'sending'?'已停止等待，已发送的餐图无法撤回。':'');
     q('recalc').onclick = () => recalculate(true);
+    q('second').onchange = () => change();
+    q('note').onclick = async () => {
+      if(savingNote||!current()||form.querySelector('[type=submit]').disabled)return;
+      try {
+        const value=ready(true);
+        savingNote=true;
+        q('note').disabled=true;
+        const day=date.value;
+        const result=await ctx.api('meals/photo-note',{method:'POST',body:JSON.stringify({
+          ...value,confirm:true,journalVersion:ctx.state.journalVersion,requestId:noteId,date:day,name:slot.value})});
+        if(!result.ok||result.state!=='仅分析')throw Error('请核对本机分析。');
+        if(!current())return;
+        m.finish();
+        ctx.toast?.('仅保存在本机分析，未计入饮食。');
+        if(ctx.isCurrent?.()!==false)await window.ByTimeReviews?.open(ctx,day,'meal');
+      } catch(error) {
+        if(current())m.error(error.message||'保存失败，请核对本机分析。');
+      } finally {
+        savingNote=false;
+        q('note').disabled=false;
+      }
+    };
     sync.onchange = () => {
       if (checked) checked.sync = !sync.disabled && sync.checked;
       change();
@@ -597,7 +691,8 @@
       window.removeEventListener('pywebviewready',available);
       reset();
     },{once:true});
-    return {reset:(keepNet=false)=>reset(keepNet),busy,pending,active,ready,packet,dayPreview:()=>checked?.dayPreview};
+    const saveLabel=()=>checked?.plan?'按实吃完成'+checked.plan.name:checked?.collision?'另记一份':'确认并记录';
+    return {reset:(keepNet=false)=>reset(keepNet),busy,pending,active,ready,packet,saveLabel,dayPreview:()=>checked?.dayPreview};
   }
   window.ByTimePlateAssistant = Object.freeze({attach});
 })();

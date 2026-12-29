@@ -182,7 +182,7 @@
       }
       if(b.hasAttribute('data-rv-replay'))window.ByTimeBench.open(ctx,data.date,r);
       if(b.hasAttribute('data-rv-link'))load('review-link',{source:r.source,id:r.id,rowId:Number(box.querySelector('select').value)||null});
-      if(b.hasAttribute('data-rv-delete')&&window.confirm('删除这份标点？训练记录和原片都会保留。'))load('review-delete',{source:r.source,id:r.id});
+      if(b.hasAttribute('data-rv-delete')&&window.confirm(r.kind==='餐食照片'?'删除这份分析？饮食记录不变。':'删除这份标点？训练记录和原片都会保留。'))load('review-delete',{source:r.source,id:r.id});
     };
     await load();
   }

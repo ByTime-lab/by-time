@@ -572,6 +572,11 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN IMMEDIATE")
                     result=meal_changes.change(self.store,db,uid,"POST",None,data,photo=True)
                     db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="meals/photo-note":
+                    from backend import meal_photo_review
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_photo_review.keep(self.store,db,uid,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="metrics/change":
                     if set(data)!={"method","rec","data"}:
                         raise Problem(400,"请重新打开身体记录。")

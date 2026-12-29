@@ -124,7 +124,11 @@ def restore_anchor(db, uid, anchor, meal_id):
         return
     if not row or row[0] is not None or row[1] != "planned" or undo_anchor(db,uid,meal_id):
         raise ValueError("用餐计划已更改，请重新核对。")
-    _complete(db,uid,day,key,meal_id,None)
+    # A prior explicit photo association stays private after undo, even when
+    # SQLite had to allocate a different meal id.
+    photo = db.execute("SELECT 1 FROM meal_dishes WHERE meal_id=? AND amount_source='photo'",
+                       (meal_id,)).fetchone()
+    _complete(db,uid,day,key,meal_id,"photo" if photo else None)
 
 
 def _meal_revision(db,uid,meal_id):
@@ -142,6 +146,32 @@ def _complete(db,uid,day,key,meal_id,receipt):
                   WHERE user_id=? AND date=? AND slot=?""", (uid,day,key))
     db.execute("""UPDATE meal_plan_links SET meal_id=?,receipt=?
                   WHERE user_id=? AND date=? AND slot=?""", (meal_id,receipt,uid,day,key))
+
+
+def photo_candidate(db, uid, day, name):
+    """A slot is unique locally. The token binds the exact plan and day."""
+    key = _ALIASES.get(name)
+    row = db.execute("""SELECT identity,data FROM planned_meals
+        JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=? AND date=? AND slot=?
+        AND meal_id IS NULL AND json_extract(data,'$.status')='planned'""", (uid,day,key)).fetchone()
+    if row:
+        return dict(key=key, name=SLOTS[key], start=json.loads(row[1]).get("start"),
+                    token=_token(db,uid,day,key,row[0]))
+
+
+def bind_photo(db, uid, day, plan, meal_id):
+    """Called within the verified write. The meal insert itself changes the day token."""
+    if not plan:
+        return
+    key = plan["key"]
+    row = db.execute("""SELECT m.name FROM meals m JOIN meal_plan_links l
+        ON l.user_id=m.user_id AND l.date=m.date JOIN planned_meals p
+        ON p.user_id=l.user_id AND p.date=l.date AND p.slot=l.slot
+        WHERE m.user_id=? AND m.date=? AND m.id=? AND l.slot=? AND l.meal_id IS NULL
+        AND json_extract(p.data,'$.status')='planned'""", (uid,day,meal_id,key)).fetchone()
+    if not db.in_transaction or not row or canonical_slot(row[0])!=SLOTS[key]:
+        raise ValueError(_STALE)
+    _complete(db,uid,day,key,meal_id,"photo")
 
 
 def entries(db,uid,first,last):
@@ -187,11 +217,15 @@ def _matching(meals, key, plan):
 def recheck_link(db,uid,meal_id):
     """Keep portion corrections linked, detach substitutions and private results."""
     from .store import Store
-    row=db.execute("""SELECT date,slot,data FROM meal_plan_links JOIN planned_meals
+    row=db.execute("""SELECT date,slot,data,receipt FROM meal_plan_links JOIN planned_meals
                       USING(user_id,date,slot) WHERE user_id=? AND meal_id=?""",(uid,meal_id)).fetchone()
     if not row:
         return
-    day,key,raw=row
+    day,key,raw,receipt=row
+    if (receipt or "").startswith("photo:"):
+        # A correction of the serving is still the same actual meal. The
+        # date/slot triggers above already release moves and deletions.
+        return
     matches,blocked=_matching((m for m in Store.records(db,uid,"meals",day,day) if m["id"]==meal_id),
                               key,json.loads(raw))
     if matches and not blocked:

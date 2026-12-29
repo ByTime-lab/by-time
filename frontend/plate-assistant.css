@@ -166,6 +166,15 @@
   .plate-assist .plate-extra label:nth-child(-n+2) {grid-column:auto}
 }
 .plate-assist [data-plate-permission] {border-top:1px solid var(--line);padding-top:7px}
+.plate-assist [data-plate-record] {border-top:1px solid var(--line);padding-top:10px}
+.plate-assist [data-plate-record] strong {color:var(--lime)}
+.plate-assist [data-plate-existing]:not(:empty) {display:flex;flex-wrap:wrap;gap:6px}
+.plate-assist [data-plate-existing]:empty {display:none}
+.plate-assist select[data-plate-basis] {width:auto;min-height:32px;font-size:12px;padding:4px}
+.plate-assist [data-plate-portion]:not([hidden]) {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.plate-assist [data-plate-portion] label {min-width:0}
+.plate-assist [data-plate-permission] {display:block}
+.plate-assist [data-plate-permission] input {margin-right:5px;vertical-align:middle}
 @container plate (max-width:402px) {
   .plate-assist .plate-nutrients {grid-template-columns:repeat(2,minmax(0,1fr))}
   .plate-assist input[type=number] {appearance:textfield}

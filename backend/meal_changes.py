@@ -350,13 +350,13 @@ def change(store, db, uid, method, rec, data, *, photo=False):
         if receipt["signature"] != signature:
             raise StaleMeal("这次操作已处理，内容发生了变化，请刷新后核对。")
         return _replay(db, uid, receipt)
-    undo = parts = None
+    undo = parts = plan = None
     if method == "UNDO":
         result = _undo(store, db, uid, body)
     else:
         if photo:
             from . import meal_photo_review
-            body, parts = meal_photo_review.verified(store, db, uid, body)
+            body, parts, plan = meal_photo_review.verified(store, db, uid, body)
         if rec is not None:
             current = _meal(db, uid, rec)
             if not current or body.pop("revision", None) != current["revision"]:
@@ -376,9 +376,13 @@ def change(store, db, uid, method, rec, data, *, photo=False):
             parts = meal_photo_review.unchanged_parts(db, uid, rec, body)
         if photo and data["syncPhotoMeal"]:
             from . import diary_photo_dispatch
-            result = diary_photo_dispatch.enqueue(store, db, uid, body, body["date"])
+            result = diary_photo_dispatch.enqueue(store, db, uid, body, body["date"], plan=plan)
         else:
             result = store.write(db, uid, "meals", method, rec, body)
+            if plan:
+                meal_plans.bind_photo(db, uid, body["date"], plan, result["id"])
+        if plan:
+            result["completedPlan"] = plan["key"]
         if parts:
             db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (result["id"], parts))
         if undo:
