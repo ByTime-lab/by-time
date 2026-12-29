@@ -47,7 +47,7 @@ const object = v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const success=new Set(['ok','success','200','201','202','204']);
 const domainStatus={
   step:new Set(['待办','完成']),
-  diet_plan:new Set(['ready','completed','unknown_allergen','target_missing','intake_missing','target_reached','no_match'])
+  diet_plan:new Set(['ready','completed','unknown_allergen','target_missing','intake_missing','target_reached','no_match','reserved','reservation_missing'])
 };
 function accepted(response,name) {
   requireValid(object(response));

@@ -11,8 +11,12 @@ const names = new Set(exercises.map(r=>r[1]));
 const aliases = new Map(Object.entries({深蹲:'杠铃深蹲',卧推:'平板卧推',杠铃卧推:'平板卧推',
   硬拉:'传统硬拉',引体:'引体向上',前蹲:'杠铃前蹲',坐姿绳索划船:'坐姿划船',窄握卧推:'窄距卧推'}));
 const knownFood = new Map(foods.map(([id,name])=>[id,name]));
+const densities=new Map(foods.map(([id,,kcal,protein,carbs,fat])=>[id,{kcal,protein,carbs,fat}]));
 for (const [catalogue,base] of [[dishes,2_000_000_000],[research,2_050_000_000]])
-  for (const item of catalogue.dishes) knownFood.set(base+item.id,item.name);
+  for (const item of catalogue.dishes){
+    knownFood.set(base+item.id,item.name);
+    densities.set(base+item.id,item);
+  }
 const slots = ['早餐','午餐','晚餐','加餐','其他'];
 const phases = ['正式','热身','活动度'];
 // The log tool has no expected-version field. Serialize local writes sharing
@@ -243,7 +247,7 @@ const vocabulary={
   readiness:new Set('资料不足 数据不足 待补充 恢复良好 恢复不足 注意恢复 适当减量 正常训练 正常 减量 休息 暂停训练'.split(' ')),
   reason:new Set(['参考已记组数','参考近期训练','参考近期表现','沿用原计划','保持原计划',
     '睡眠不足','近期睡眠不足','主观疲劳较高','近期训练强度较高','疲劳较高','缺少训练记录','缺少睡眠记录','缺少训练感受']),
-  target:new Set('手动 手动设置 固定 固定目标 自动 自动估算 个人档案 当日目标 个人目标 用户设置'.split(' ')),
+  target:new Set('手动 手动设置 固定 固定目标 自动 自动估算 个人档案 当日目标 个人目标 用户设置 当日生效目标 本次临时目标 个人信息估算 个人信息待补 无历史目标'.split(' ')),
 };
 const label=(value,domain)=>vocabulary[domain].has(value)?value:null;
 const selected=(values,domain)=>terms(values,vocabulary[domain]);
@@ -348,8 +352,9 @@ function planQuery(kind,q,date){
     if(q.focus!==undefined)require(Boolean(focus));
     return {...pick(q,['minutes','fatigue','availableFrom','availableTo']),date,...(focus?{focus}:{})};
   }
-  require(exact(q,['date','slot','slots','diet','avoid','allergens','targets','kitchen','includeRice','exclude']));
+  require(exact(q,['date','slot','slots','replace','diet','avoid','allergens','targets','kitchen','includeRice','exclude']));
   if('slot' in q)require(slots.includes(q.slot)&&!('slots' in q));
+  if('replace' in q)require(slots.includes(q.replace)&&q.replace===q.slot);
   if('diet' in q)require(['均衡中式','地中海','得舒','植物性','不限'].includes(q.diet));
   if('includeRice' in q)require(typeof q.includeRice==='boolean');
   const list=(values,check,max=20)=>require(Array.isArray(values)&&integer(values.length,1,max)&&
@@ -373,7 +378,7 @@ function planQuery(kind,q,date){
   }
   // "slot" alone only changes alternative dishes on the host. Constrain
   // the generated menu as well, so a request for lunch cannot stage dinner.
-  return {...pick(q,['slot','slots','diet','avoid','allergens','targets','kitchen','includeRice','exclude']),
+  return {...pick(q,['slot','slots','replace','diet','avoid','allergens','targets','kitchen','includeRice','exclude']),
     ...(q.slot?{slots:[q.slot]}:{}),date,details:false};
 }
 function trainingDate(r,date){
@@ -429,40 +434,130 @@ function trainingPlan(r,date){
     movements:movements.map((m,i)=>({...m,reason:selected(t.movements[i].reason,'reason')})),canAdopt};
   return {info,tasks:canAdopt?[{type:'训练',title:'训练',movements}]:[]};
 }
+const macroKeys=['kcal','protein','carbs','fat'];
+const slotKeys=['breakfast','lunch','dinner','snack','other'];
+const byNutrient=fn=>Object.fromEntries(macroKeys.map(k=>[k,fn(k)]));
+const mapChecked=(row,signed=false)=>{
+  require(object(row)&&macroKeys.every(k=>row[k]===null||
+    within(row[k],signed?-10000000:0,10000000)&&rounded(row[k])===row[k]),'conflict');
+  return macros(row);
+};
+const difference=(left,right)=>byNutrient(k=>left[k]==null||right[k]==null?null:rounded(left[k]-right[k]));
+const aggregate=rows=>byNutrient(k=>rows.every(row=>row[k]!=null)?rounded(rows.reduce((n,row)=>n+row[k],0)):null);
+const validPortions=items=>Array.isArray(items)&&integer(items.length,1,30)&&
+  items.every(i=>exact(i,['foodId','name','grams'])&&knownFood.has(i.foodId)&&knownFood.get(i.foodId)===i.name&&
+    within(i.grams,.01,10000)&&rounded(i.grams)===i.grams);
+const menuTitle=(slot,items)=>slot+' · '+items.map(i=>i.name).join('、');
+// Use hundredths of a gram and of the per-100g value, rounding only the full dish.
+const mealValues=items=>byNutrient(k=>Math.floor((items.reduce((sum,i)=>
+  sum+Math.round(i.grams*100)*Math.round(densities.get(i.foodId)[k]*100),0)+5000)/10000)/100);
+const sameDate=(row,date)=>object(row)&&(!Object.hasOwn(row,'date')||row.date===date);
+function reservation(row,date){
+  const index=slots.indexOf(row?.name);
+  require(sameDate(row,date)&&index>=0&&slotKeys[index]===row.key&&(row.start===null||clock(row.start))&&
+    (row.end===null||clock(row.start)&&clock(row.end)&&row.start<row.end),'conflict');
+  return {name:row.name,key:row.key,start:row.start,end:row.end,totals:mapChecked(row.totals)};
+}
+// Only return checked numeric amounts and fixed labels, never the owner's plan titles, ids or notes.
+function mealLedger(raw,date,replace){
+  require(raw?.date===date&&integer(raw.mealCount,0,10000)&&typeof raw.estimated==='boolean'&&
+    typeof raw.completed==='boolean'&&[null,'固定','自动'].includes(raw.targetMode)&&
+    Array.isArray(raw.plans)&&raw.plans.length<=slots.length,'conflict');
+  const {mealCount,estimated,completed,targetMode}=raw;
+  const targets=mapChecked(raw.targets),actual=mapChecked(raw.actual);
+  const completeByNutrient=byNutrient(k=>raw.completeByNutrient?.[k]);
+  require(macroKeys.every(k=>typeof completeByNutrient[k]==='boolean'&&
+    (!completeByNutrient[k]||actual[k]!=null)&&(mealCount>0||actual[k]===null)),'conflict');
+  const status=!mealCount?'empty':macroKeys.every(k=>actual[k]===null)?'unknown':
+    macroKeys.some(k=>!completeByNutrient[k])?'partial':estimated?'estimated':'complete';
+  const plans=raw.plans.map(p=>reservation(p,date));
+  const released=raw.released===null?null:reservation(raw.released,date);
+  const all=released?[...plans,released]:plans;
+  require(status===raw.status&&released?.name===replace&&
+    new Set(all.map(p=>p.name)).size===all.length,'conflict');
+  const reserved=aggregate(plans.map(p=>p.totals));
+  const knownRemaining=difference(targets,actual),knownAvailable=difference(knownRemaining,reserved);
+  const remaining=byNutrient(k=>completeByNutrient[k]?knownRemaining[k]:null);
+  const available=difference(mealCount?remaining:targets,reserved);
+  for(const [key,value] of Object.entries({reserved,knownRemaining,knownAvailable,remaining,available}))
+    require(equal(mapChecked(raw[key],true),value),'conflict');
+  return {date,targets,targetMode,actual,remaining,reserved,available,knownRemaining,knownAvailable,
+    completeByNutrient,plans,released,mealCount,estimated,completed,status};
+}
+function verifyReservations(budget,rows){
+  const all=budget.released?[...budget.plans,budget.released]:budget.plans;
+  require(Array.isArray(rows)&&all.length===rows.length&&new Set(rows.map(r=>r?.id)).size===rows.length,'conflict');
+  for(const plan of all){
+    const row=rows.find(r=>r?.slot===plan.name);
+    require(sameDate(row,budget.date)&&id(row.id)&&(row.start??null)===plan.start&&(row.end??null)===plan.end&&
+      Array.isArray(row.items)&&row.items.every(i=>sameDate(i,budget.date))&&
+      equal(plan.totals,macros(row.totals)),'conflict');
+    if(validPortions(row.items))require(equal(plan.totals,mealValues(row.items)),'conflict');
+  }
+}
 function mealPlan(r,date,q){
   require(r.date===date&&version(r.version)&&Array.isArray(r.plans)&&r.plans.length<=slots.length,'conflict');
+  if(q.replace)require(r.budget!==undefined,'unsupported');
+  const budget=r.budget===undefined?null:mealLedger(r.budget,date,q.replace);
+  let replacement;
+  if(budget){
+    verifyReservations(budget,r.scheduled);
+    require(equal(budget.reserved,mapChecked(r.reserved))&&equal(budget.available,mapChecked(r.available,true))&&
+      budget.mealCount===r.info?.meals&&(r.info.completed===undefined||budget.completed===r.info.completed)&&
+      equal(macros(r.info.remaining),budget.mealCount?budget.remaining:budget.targets)&&
+      (!q.targets||equal(q.targets,budget.targets))&&macroKeys.every(k=>
+        (r.info.totals?.[k]??null)===(budget.completeByNutrient[k]?budget.actual[k]:null)),'conflict');
+    if(q.replace){
+      const row=r.scheduled.find(s=>s.slot===q.replace);
+      require(!budget.completed&&row&&validPortions(row.items),'conflict');
+      // Never copy a free-form title or note back through an assistant-mediated replacement.
+      require(row.note===undefined&&row.title===menuTitle(q.replace,row.items),'handoff');
+      replacement={id:row.id,items:row.items};
+    }
+  }
   const blocked=r.preferences?.allergens??[],avoid=r.preferences?.dislikes??[];
   require(Array.isArray(blocked)&&Array.isArray(avoid)&&(!r.plans.length||r.status==='ready'&&
     blocked.every(x=>allergyGroups.has(x))&&(!q.allergens||q.allergens.every(x=>blocked.includes(x)))&&
     (!q.avoid||q.avoid.every(x=>avoid.includes(x)))),'conflict');
   const tasks=[],plans=[];
   for(const p of r.plans){
+    require(sameDate(p,date),'conflict');
     if(!p.task)continue;
     const {meal}=p.task;
     require(slots.includes(p.slot)&&(!q.slots||q.slots.includes(p.slot))&&!plans.some(x=>x.slot===p.slot)&&p.task.type==='用餐'&&
       exact(p.task,['type','meal','title'])&&exact(meal,['slot','items'])&&meal.slot===p.slot&&
       Array.isArray(p.items)&&integer(p.items.length,1,30)&&Array.isArray(meal.items),'conflict');
     const items=p.items.map(item=>pick(item,['name','foodId','grams']));
-    require(items.every(i=>knownFood.has(i.foodId)&&knownFood.get(i.foodId)===i.name&&within(i.grams,.01,10000)&&
-      rounded(i.grams)===i.grams&&!q.exclude?.includes(i.foodId)&&!avoid.includes(i.name))
-      &&equal(items,meal.items)&&p.task.title===p.slot+' · '+items.map(i=>i.name).join('、'),'conflict');
-    require(p.items.every(i=>Array.isArray(i.possibleAllergens)&&
+    require(validPortions(items)&&items.every(i=>!q.exclude?.includes(i.foodId)&&!avoid.includes(i.name))
+      &&equal(items,meal.items)&&p.task.title===menuTitle(p.slot,items),'conflict');
+    require(p.items.every(i=>sameDate(i,date)&&Array.isArray(i.possibleAllergens)&&
       i.possibleAllergens.every(x=>allergyGroups.has(x)&&!blocked.includes(x))),'conflict');
     const nutrients=macros(p.nutrients);
+    if(budget)require(equal(nutrients,mealValues(items))&&items.every((item,i)=>
+      equal(macros(p.items[i].nutrients),mealValues([item]))),'conflict');
     for(const [key,total] of Object.entries(nutrients)){
       const amounts=p.items.map(item=>item.nutrients?.[key]);
       // Individual dishes and the aggregate are each rounded to two decimals.
       require(within(total,0,100000)&&amounts.every(n=>within(n,0,100000))&&
         Math.abs(total-amounts.reduce((a,b)=>a+b,0))<=(items.length+1)*.005+.00001,'conflict');
     }
-    tasks.push({type:'用餐',title:p.slot+' · '+items.map(i=>i.name).join('、'),meal:{slot:p.slot,items}});
+    tasks.push({type:'用餐',title:menuTitle(p.slot,items),meal:{slot:p.slot,items}});
     plans.push({slot:p.slot,nutrients,items:items.map((item,i)=>({...item,nutrients:macros(p.items[i].nutrients),
       possibleAllergens:terms(p.items[i].possibleAllergens,allergyGroups)}))});
   }
+  if(budget&&plans.length){
+    const used=aggregate(plans.map(p=>p.nutrients));
+    require(!budget.completed&&!plans.some(p=>budget.plans.some(s=>s.name===p.slot))&&
+      macroKeys.every(k=>used[k]===0||used[k]<=(budget.available[k]??budget.knownAvailable[k]??-1)),'conflict');
+  }
   const statusMessages=new Map([['unknown_allergen','过敏原信息不完整，暂停配餐。'],['target_missing','请先核对营养目标。'],
+    ['completed','当天饮食已记完。'],['reserved','剩余额度已留给用餐计划。'],['reservation_missing','请先核对已安排餐食。'],
     ['intake_missing','当日摄入记录不完整。'],['target_reached','当日目标已达到。'],['no_match','暂未找到符合条件的餐食。']]);
-  return {tasks,info:{date,version:r.version,plans,remaining:macros(r.info?.remaining),missing:selected(r.missing,'missing'),
-    notice:'配方和份量为估算，请核对实际配料与交叉接触。计划不计入已吃。',
+  return {tasks,...(replacement?{replacement}:{}),info:{date,version:r.version,plans,budget,
+    remaining:budget?.remaining??macros(r.info?.remaining),reserved:budget?.reserved??macros(),available:budget?.available??macros(),
+    provisional:r.provisional===true,missing:selected(r.missing,'missing'),
+    notice:'配方和份量为估算，请核对实际配料与交叉接触。计划不计入已吃。'+
+      (replacement?'已释放原餐预留，确认后才替换。':budget?'负数表示超出。':'当前连接未提供可核对的用餐预留。'),
     note:statusMessages.get(r.status)??null,
     targetSource:label(r.targetSource,'target'),canAdopt:tasks.length>0}};
 }
@@ -623,6 +718,33 @@ function prepareAdoption(d,q,plan){
   const chosen=plan.tasks.filter(t=>t.type==='训练'?q.slot===undefined:t.meal.slot===q.slot);
   require(chosen.length===1);
   const task={...chosen[0],...timeFields(q)};
+  if(task.type==='用餐'&&plan.info.budget){
+    const snapshot=dayLedger(d),basis=plan.info.budget;
+    const pending=basis.released?[...basis.plans,basis.released]:basis.plans;
+    require(!d.nutrition?.completed&&d.meals.length===basis.mealCount&&
+      (snapshot?.plans.length??0)===pending.length&&pending.every(p=>snapshot.plans.some(s=>equal(p,s))),'conflict');
+    if(snapshot){
+      const fields=['actual','completeByNutrient','estimated','status'];
+      // Temporary targets and a profile estimate are not saved historical targets.
+      if(!plan.args.targets&&basis.targetMode==='固定')fields.push('targets');
+      require(equal(pick(snapshot,fields),pick(basis,fields)),'conflict');
+    }
+  }
+  if(plan.replacement){
+    require(!q.start&&!q.end&&task.type==='用餐'&&plan.info.budget.released.name===q.slot);
+    const previous=d.tasks.find(t=>t.id===plan.replacement.id);
+    const old=plan.replacement.items;
+    const original={type:'用餐',title:menuTitle(q.slot,old),meal:{slot:q.slot,items:old},
+      ...(previous?timeFields(previous):{})};
+    const release=plan.info.budget.released;
+    require(previous&&equal(previous,{...original,id:previous.id,status:'待办'})&&
+      (previous.start??null)===release.start&&(previous.end??null)===release.end&&
+      !hasPendingMeal(d.tasks.filter(t=>t!==previous),q.slot),'conflict');
+    Object.assign(task,timeFields(previous));
+    require(!equal(task,original),'clarify');
+    return {tool:'correct',task:previous,args:{date:d.date,version:d.version,id:previous.id,action:'替换',task},
+      preview:{original,task},plan};
+  }
   require(!collision(d,task),'conflict');
   if(task.type==='训练'){
     require(!d.tasks.some(t=>t.status==='待办'&&['训练','休息'].includes(t.type)&&!sameReminderClock(t,task)),'conflict');
@@ -636,6 +758,55 @@ function prepareAdoption(d,q,plan){
     require(!hasPendingMeal(d.tasks,task.meal.slot),'conflict');
   }
   return {tool:'schedule',args:{date:d.date,version:d.version,tasks:[task]},preview:{task},plan};
+}
+
+// Reconcile the independent history projection with its meal rows before it can authorize a menu change.
+function dayLedger(d){
+  const entries=d.tasks.filter(t=>t.status==='待办'&&t.meal);
+  if(!d.nutrition){
+    require(!entries.length&&!d.meals.length,'conflict');
+    return null;
+  }
+  const b=mealLedger(d.nutrition.budget,d.date);
+  require(b.mealCount===d.meals.length&&b.completed===d.nutrition.completed&&
+    b.plans.length===entries.length&&b.plans.every(p=>{
+      const t=entries.find(t=>t.meal.slot===p.name);
+      return t&&(t.start??null)===p.start&&(t.end??null)===p.end&&
+        (!validPortions(t.meal.items)||equal(p.totals,mealValues(t.meal.items)));
+    }),'conflict');
+  for(const key of macroKeys){
+    const values=d.meals.map(m=>m.totals?.[key]??m.partialTotals?.[key]).filter(n=>n!=null);
+    const known=values.length?rounded(values.reduce((n,v)=>n+v,0)):null;
+    const full=d.meals.length>0&&d.meals.every(m=>m.totals?.[key]!=null);
+    require(values.every(v=>within(v,0,10000000))&&known===b.actual[key]&&full===b.completeByNutrient[key],'conflict');
+  }
+  if(d.breakdown)require(equal(d.nutrition.budget,d.breakdown.budget),'conflict');
+  return b;
+}
+// Updating a menu changes exactly one reservation, not the eaten meals or their nutritional totals.
+// Old servers may omit budgets. A new server may omit nutrition on days with no meals or plans.
+function verifyMealChange(before,after,op,slot){
+  const previous=before.nutrition?.budget,next=after.nutrition?.budget;
+  const usesBudget=previous||next||op.plan?.info.budget;
+  if(!usesBudget){
+    require(equal(before.nutrition,after.nutrition),'conflict');
+    return null;
+  }
+  const was=dayLedger(before),now=dayLedger(after);
+  if(was&&now){
+    require(equal({...before.nutrition,budget:null},{...after.nutrition,budget:null})&&
+      equal(pick(was,['targets','targetMode','actual','completeByNutrient','completed','estimated']),
+      pick(now,['targets','targetMode','actual','completeByNutrient','completed','estimated'])),'conflict');
+  }
+  const other=b=>b?.plans.filter(p=>p.name!==slot)??[];
+  require(equal(other(was),other(now)),'conflict');
+  if(op.plan?.info.budget){
+    const expected=op.plan.info.budget,newMeal=op.plan.info.plans.find(p=>p.slot===slot);
+    const updated=now?.plans.find(p=>p.name===slot);
+    require(updated&&newMeal&&equal(updated.totals,newMeal.nutrients)&&equal(other(was),expected.plans)&&
+      equal(was?.plans.find(p=>p.name===slot)??null,expected.released),'conflict');
+  }
+  return now;
 }
 const unchanged=(before,after,exclude)=>equal(before.filter(x=>x.id!==exclude),after.filter(x=>x.id!==exclude));
 async function checkSyncIds(op,nextTask,ids,progress){
@@ -664,8 +835,11 @@ async function checkReceipt(before,after,op,ack){
   require(date===before.date&&version===before.version+1,'conflict');
   if(ack)require(ack.date===date&&ack.version===version&&Array.isArray(ack.ids)&&ack.ids.every(id)&&
     typeof ack.duplicate==='boolean'&&(ack.currentVersion===undefined||ack.currentVersion===version),'conflict');
-  for(const k of ['meals','benchmarks','recovery','targets','reportedSessions','nutrition'])
+  for(const k of ['meals','benchmarks','recovery','targets','reportedSessions'])
     require(equal(before[k],after[k]),'conflict');
+  const mealSlot=args.tasks?.[0]?.meal?.slot??op.task?.meal?.slot;
+  if(!mealSlot)require(equal(before.nutrition,after.nutrition),'conflict');
+  const budget=mealSlot?verifyMealChange(before,after,op,mealSlot):null;
   let ids,progress;
   const taskId=op.task?.id;
   if(tool==='schedule'){
@@ -716,7 +890,7 @@ async function checkReceipt(before,after,op,ack){
   require(!ack||equal(ack.ids,ids),'conflict');
   const unknownLoadSets=after.workouts.reduce((total,w)=>total+((!w.phase||w.phase==='正式')&&w.reps&&
     w.kg===undefined?w.completedSets:0),0);
-  return {date,version,ids,progress:progress?.map(m=>({...m,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'})),
+  return {date,version,ids,...(budget?{budget}:{}),progress:progress?.map(m=>({...m,name:names.has(canonicalName(m.name))?canonicalName(m.name):'自定义动作'})),
     completedSets:after.training?.completedSets??0,volumeKg:after.training?.volumeKg??0,unknownLoadSets,notification:'unverified'};
 }
 
@@ -796,7 +970,7 @@ export function createTraining(host){
       raw=await s.call(kind,args);
     }
     const p=shape(raw,args.date,args);
-    const writable=canWrite(s,'schedule');
+    const writable=canWrite(s,p.replacement?'correct':'schedule');
     return remember(plans,result('preview',{...p.info,canAdopt:writable&&p.info.canAdopt}),s,
       {...p,kind,args,today,shape,original,writable});
   });
@@ -811,7 +985,7 @@ export function createTraining(host){
       verify(s,plan);
       require(!plan.expired,'conflict');
       require(plan.writable,'authorization');
-      if(!canWrite(s,'schedule')){
+      if(!canWrite(s,plan.replacement?'correct':'schedule')){
         plan.expired=true;
         require(false,'authorization');
       }
@@ -901,14 +1075,14 @@ export function createTraining(host){
         }
       }
       if(op.plan){
-        const {kind,shape,args,info,tasks,original}=op.plan;
+        const {kind,shape,args,info,tasks,original,replacement}=op.plan;
         if(original){
           const basis=await s.call(kind,original.args);
           require(trainingDate(basis,original.args.date)===before.date&&!basis.readiness.pain&&
             basis.profile.version===original.version,'conflict');
         }
         const fresh=shape(await s.call(kind,args),before.date,args);
-        require(equal(fresh,{info,tasks}),'conflict');
+        require(equal(fresh,{info,tasks,...(replacement?{replacement}:{})}),'conflict');
         current=null;
       }
       current??=await readDay(s,before.date);
