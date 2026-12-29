@@ -398,6 +398,23 @@
       }else return;
       changed();
     };
+    async function submit(action,changes){
+      const body=JSON.stringify({date:plan.date,key:plan.key,token:plan.token,action,...changes,confirm:true});
+      const post=async()=>{
+        const result=await ctx.api('meal-plans',{method:'POST',body});
+        if(result.ok!==true)throw Error('操作结果待核对。');
+        return result;
+      };
+      try{return await post()}
+      catch(e){
+        if(!current()||e.status>=400&&e.status<500)throw e;
+        // Only eat and link have replay receipts. Never generate a second intent or re-preview.
+        if(action!=='skip'){
+          try{return await post()}catch{}
+        }
+        throw Error('操作结果待核对，请刷新当天记录。');
+      }
+    }
     card.onclick=async e=>{
       const b=e.target.closest('[data-menu-action]');
       if(!b||saving||!current())return;
@@ -417,11 +434,15 @@
           '跳过 '+plan.date+' 的'+plan.name+'计划？已记录的饮食不受影响。';
         if(!confirm(message))return;
         const changes=action==='link'?{mealId:Number(b.dataset.mealId)}:action==='eat'?{items,extra,previewId:data.previewId}:{};
-        const result=await ctx.api('meal-plans',{method:'POST',body:JSON.stringify({date:plan.date,key:plan.key,token:plan.token,action,...changes,confirm:true})});
-        p.menus.delete(key);
+        const result=await submit(action,changes);
         if(!ctx.isCurrent())return;
-        await ctx.refresh();
-        ctx.toast?.(result.changed?'已处理，记录有变动，请核对当天。':action==='link'?'已关联，无新增摄入。':action==='eat'?'已记入当天饮食。':'已跳过这餐计划。');
+        const next=await ctx.refresh().catch(()=>null);
+        if(!ctx.isCurrent())return;
+        if(!next)throw Error('已收到回执，未读到当天记录。请刷新核对。');
+        p.menus.delete(key);
+        const reopened=next.plannedMeals.some(m=>m.key===plan.key&&m.date===plan.date);
+        const verified=action==='skip'||next.meals.some(m=>m.id===result.id&&m.date===plan.date&&m.revision===result.revision);
+        ctx.toast?.(result.changed||reopened||!verified?'记录已有变化，请核对当天。':action==='link'?'已关联，无新增摄入。':action==='eat'?'已记入当天饮食。':'已跳过这餐计划。');
       }catch(err){
         if(current()){
           if(err.status===409)request=null;

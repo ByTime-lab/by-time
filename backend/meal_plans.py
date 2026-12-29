@@ -140,12 +140,15 @@ def _meal_revision(db,uid,meal_id):
 
 
 def _complete(db,uid,day,key,meal_id,receipt):
+    revision=None
     if receipt:
-        receipt+=":"+_meal_revision(db,uid,meal_id)
+        revision=_meal_revision(db,uid,meal_id)
+        receipt+=":"+revision
     db.execute("""UPDATE planned_meals SET data=json_set(data,'$.status','done')
                   WHERE user_id=? AND date=? AND slot=?""", (uid,day,key))
     db.execute("""UPDATE meal_plan_links SET meal_id=?,receipt=?
                   WHERE user_id=? AND date=? AND slot=?""", (meal_id,receipt,uid,day,key))
+    return revision
 
 
 def photo_candidate(db, uid, day, name):
@@ -303,10 +306,10 @@ def flag_overlaps(day, fresh):
                 p["group"]=key
 
 
-def _token(db,uid,day,key,identity):
+def _token(db,uid,day,key,identity,*,revision=None):
     from .diary_sync import digest
     from .meal_changes import day_revision
-    return digest([uid,day,key,identity,day_revision(db,uid,day)])
+    return digest([uid,day,key,identity,revision or day_revision(db,uid,day)])
 
 
 def exclusions(plan, excluded):
@@ -323,6 +326,7 @@ def exclusions(plan, excluded):
 
 def display(db,uid,meals=None):
     from .store import FOOD_MAP,Store
+    from .meal_changes import day_revisions
     from .next_meal import preferences
     plans = db.execute("""SELECT date,slot,data,identity FROM planned_meals
                           JOIN meal_plan_links USING(user_id,date,slot) WHERE user_id=?
@@ -330,6 +334,7 @@ def display(db,uid,meals=None):
                           ORDER BY date,slot""",(uid,)).fetchall()
     if not plans:
         return []
+    revisions=day_revisions(db,uid,{row[0] for row in plans})
     excluded = preferences(db, uid)["allergens"]
     if meals is None:
         meals = Store.records(db,uid,"meals",plans[0][0],plans[-1][0])
@@ -343,7 +348,7 @@ def display(db,uid,meals=None):
         conflict = exclusions(p, excluded)
         result.append({"date":day,"key":key,"name":SLOTS[key],"start":p.get("start"),
                        **({"planExclusions":conflict} if conflict else {}),
-                       "token":_token(db,uid,day,key,identity),
+                       "token":_token(db,uid,day,key,identity,revision=revisions[day]),
                        "matchedMealIds":matches,"blockedMealIds":blocked,
                        "items":[{**v,"name":FOOD_MAP[v["foodId"]]["name"]} for v in p["items"]],
                        "totals":meal_totals(p["items"],FOOD_MAP)})
@@ -503,7 +508,7 @@ def change(store,db,uid,data):
         # portion is still current once an edit may have taken place.
         if not revision or revision!=_meal_revision(db,uid,previous[2]):
             return {"ok":True,"replayed":True,"changed":True}
-        return {"ok":True,"id":previous[2],"linked":action=="link","replayed":True}
+        return {"ok":True,"id":previous[2],"revision":revision,"linked":action=="link","replayed":True}
     if plan["status"]!="planned" or token!=_token(db,uid,selected,key,previous[1]):
         raise ValueError(_STALE)
     if action=="skip":
@@ -518,13 +523,13 @@ def change(store,db,uid,data):
             raise ValueError("照片分析记录暂不关联用餐计划。")
         if mid not in matches or undo_anchor(db,uid,mid):
             raise ValueError(_STALE)
-        _complete(db,uid,selected,key,mid,receipt)
-        return {"ok":True,"id":mid,"linked":True}
+        revision=_complete(db,uid,selected,key,mid,receipt)
+        return {"ok":True,"id":mid,"revision":revision,"linked":True}
     extra=data.get("extra",False)
     meal=_serving(selected,key,items,extra,matches)
     if "previewId" in data and data["previewId"]!=_preview_id(db,uid,selected,key,token,meal,extra):
         from .meal_changes import StaleMeal
         raise StaleMeal("份量、目标或偏好有变化，请重新核对。")
     result=store.write(db,uid,"meals","POST",None,meal)
-    _complete(db,uid,selected,key,result["id"],receipt)
+    result["revision"]=_complete(db,uid,selected,key,result["id"],receipt)
     return result

@@ -59,7 +59,22 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   await press(dinnerCard+'summary');
   await fill(fish,130);
   await wait(async()=>/436\.5 千卡/.test(await read(dinnerCard+'[data-menu-preview]')),'晚餐试算未更新');
+  // Drop the reply only after the real local server has persisted the food.
+  await js(`(()=>{
+    const native=window.fetch;let first;
+    window.mealRetry=false;
+    window.fetch=async(...args)=>{
+      const result=await native(...args);
+      if(new URL(args[0],location.href).pathname==='/api/meal-plans'&&args[1].method==='POST'){
+        if(!first){first=args[1].body;throw Error('合成响应丢失')}
+        window.mealRetry=args[1].body===first&&(await result.clone().json()).replayed===true;
+        window.fetch=native;
+      }
+      return result;
+    };
+  })()`);
   await press(card+' [data-menu-action=eat]');
+  await wait(()=>js('window.mealRetry'),'未核对已提交但响应丢失的午餐',3200);
   const actual=async grams=>{
     const corrected=grams===150;
     await wait(async()=>await read('.nut-kcal b')===(corrected?'918.4':'860.4'),'今日能量没有更新');
@@ -133,5 +148,34 @@ await runBrowser(async({js,send,url,wait,view,shot,language,fill})=>{
   assert.equal(await read('dialog [data-nm-plan]'),undefined);
   await press('dialog [data-close]');
   assert.equal(await actual(150),id);
+  // Between a successful response and read-back, a different tab may correct
+  // the same record. A receipt is not evidence that its original weight still holds.
+  await js(`(()=>{
+    const native=window.fetch;
+    window.fetch=async(...args)=>{
+      const result=await native(...args);
+      if(new URL(args[0],location.href).pathname==='/api/meal-plans'&&args[1].method==='POST'){
+        window.fetch=native;
+        const {id,revision}=await result.clone().json();
+        const state=await native('/api/state?mode=demo').then(r=>r.json());
+        const dishes=state.meals.find(m=>m.id===id).dishes.map((d,i)=>{
+          const grams=i===1?130:d.portionGrams;
+          return {name:d.name,portionGrams:grams,items:[{foodId:d.items[0].foodId,grams}]};
+        });
+        const other=await native('/api/meals/'+id+'?mode=demo',{method:'PUT',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({name:'晚餐',date:state.today,revision,journalVersion:state.journalVersion,requestId:crypto.randomUUID(),dishes})});
+        window.otherMealChanged=other.ok;
+      }
+      return result;
+    };
+  })()`);
+  await press(dinnerCard+'[data-menu-action=eat]');
+  await wait(async()=>/记录已有变化/.test(await read('#shell-toast')),'回执之后的改动没有读回');
+  assert.equal(await js('window.otherMealChanged'),true);
+  await wait(async()=>await read('.nut-kcal b')==='1,354.9','没有按最新份量刷新晚餐');
+  const final=await api('state');
+  assert.equal(final.meals.filter(m=>m.date===day&&m.name==='晚餐').length,1);
+  assert.equal(final.energyDay.budget.actual.kcal,1354.9);
+  assert.equal(final.energyDay.budget.reserved.kcal,0);
   console.log('演示午餐从日程到半份米饭、更正、撤销、刷新、晚餐预留与日周月回读通过。');
 },{agentDemo:true});
