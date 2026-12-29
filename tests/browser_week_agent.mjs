@@ -34,6 +34,7 @@ await runBrowser(async ({js,send,view,wait,click,fill,language,shot,url})=>{
   await click('[data-action=week-agent]');
   await idle();
   assert.match(await text(root),/1,950 公斤/);
+  assert.match(await text(root),/锁定留在本机，训练与时段按原授权同步/);
   assert.ok(await visible(updated('move')));
   await click(locked);
   await wait(async()=>!await visible(pending)&&await visible(locked),'锁定后仍在调整漏练');

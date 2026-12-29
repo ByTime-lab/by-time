@@ -143,7 +143,7 @@
       root.innerHTML='<div data-wa-ready>'+savedMarkup(receipt)+changesMarkup(data)+
         '<section class="wa-load">'+loadMarkup(data,period)+'</section>'+
         (data.recovery.length?'<p class="fx-note">'+esc(data.recovery.join('。'))+'。</p>':'')+
-        localOptions(data)+calendar(data)+'<p class="fx-note">只改选中事项。训练与日程沿用已有同步范围，锁定与时长留在本机。</p>'+
+        localOptions(data)+calendar(data)+'<p class="fx-note">只改选中事项。锁定留在本机，训练与时段按原授权同步。</p>'+
         button('重新读取','data-wa-reload')+'</div>';
       const form=root.querySelector('form');
       const {day,minutes,missing,sport}=form.elements;
