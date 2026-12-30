@@ -29,6 +29,13 @@ const writable = new Set(['log_day','update_meals','correct','schedule','step','
 const readable = new Set(['connect','history','profile','nutrition','next_plan','diet_plan','estimate_meal','analyses']);
 const macros = ['kcal','protein','carbs','fat'];
 const nutrients = [...macros,'fiber'];
+// Older desktop imports contain one aggregate, not another dish. Keep the
+// original row visible for manual reconciliation, even on pre-V3 services.
+export const hasDailyMealTotal=d=>d.meals.some(m=>m.slot==='其他'&&typeof m.description==='string'&&
+  /^桌面版当天合计（\d+ 餐）$/.test(m.description));
+export const dailyTotalNotice=date=>date+' 有旧版当天合计。请先核对原记录，避免和餐食明细重复计算。';
+export const unresolvedMeals=d=>d.nutrition?.legacyOverlap===true&&d.meals.length>1&&hasDailyMealTotal(d);
+const checkMeals=d=>result('clarify',{date:d.date,question:dailyTotalNotice(d.date)});
 const nutrient = value => value===null || Number.isFinite(value)&&value>=0&&value<=10000000;
 const summary = day => Object.fromEntries(macros.map(k=>{
   const value=day.nutrition?.totals?.[k];
@@ -438,7 +445,13 @@ export function diarySession({getAccess,invoke,beforeWrite}) {
     }
     requireValid((copy.nutrition?.meals??0)===copy.meals.length&&
       (!copy.meals.length||Number.isFinite(copy.nutrition?.totals?.kcal)||copy.nutrition?.totals?.kcal===null));
-    if(copy.meals.length) {
+    if(copy.meals.length>1&&hasDailyMealTotal(copy)){
+      // Both imports may describe the same intake. An older endpoint may
+      // sum them anyway. Never propagate that sum or use it for planning.
+      const totals=Object.fromEntries(nutrients.map(k=>[k,null]));
+      copy.nutrition={meals:copy.meals.length,totals,completed:false,legacyOverlap:true};
+      delete copy.breakdown;
+    }else if(copy.meals.length) {
       requireValid(nutrients.every(k=>!Object.hasOwn(copy.nutrition.totals,k)||nutrient(copy.nutrition.totals[k])));
       for(const k of nutrients){
         const amounts=copy.meals.map(x=>x.totals?.[k]);
@@ -776,6 +789,7 @@ export function createDiary(host,{projectDay}={}) {
   }
   async function prepare(s,d,edit,extra) {
     if(edit.status)return edit;
+    if(['change','add'].includes(edit.op)&&hasDailyMealTotal(d))return checkMeals(d);
     if(['change','add'].includes(edit.op)) {
       s.allow(edit.op==='change'?'update_meals':'log_day',true);
       await estimateItems(s,edit);
@@ -844,6 +858,7 @@ export function createDiary(host,{projectDay}={}) {
       requireValid(q.date<=today,'clarify');
       const d=snapshot??await s.day(q.date);
       requireValid(d.date===q.date&&d.version===q.version,'conflict');
+      if(hasDailyMealTotal(d))return checkMeals(d);
       const m=d.meals.filter(m=>m.slot===q.slot)[q.mealNumber-1];
       requireValid(Array.isArray(m?.items),'clarify');
       const matches=m.items.filter(it=>it.foodId===q.foodId);
@@ -897,6 +912,7 @@ export function createDiary(host,{projectDay}={}) {
           return result(Object.keys(input).every(k=>input[k]===d.recovery[k])?'same':'clarify');
         return prepare(s,d,{op:'sleep',input});
       }
+      if(hasDailyMealTotal(d))return checkMeals(d);
       return prepare(s,d,mealIntent(d,intent,event?.id),event?.id);
     });
   });

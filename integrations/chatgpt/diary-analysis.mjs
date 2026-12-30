@@ -1,6 +1,7 @@
 // Host adapter for *structured* observations. Pass only facts the user
 // allowed in this private diary. No file, prompt, caption or arbitrary notes.
-import {createDiary, diarySession, issueCode, result, validDate, writing, hasPendingMeal, hasPendingTraining} from './diary-client.mjs';
+import {createDiary, diarySession, issueCode, result, validDate, writing, hasPendingMeal, hasPendingTraining,
+  hasDailyMealTotal, dailyTotalNotice} from './diary-client.mjs';
 import {checkMove, trainingIssue, foodName, verifyTotals} from './diary-training.mjs';
 import foods from '../../data/foods.json' with {type:'json'};
 import {reference} from './diary-food.mjs';
@@ -660,6 +661,7 @@ function mealBooking(s,row,view,day){
   const matches=day.meals.filter(m=>m.slot===slot);
   verify(row.collision===(matches.length>0));
   const keepLabel='仅保存分析';
+  if(hasDailyMealTotal(day))return {mode:'unavailable',slot,keepLabel,notice:dailyTotalNotice(day.date)};
   if(matches.length)return {mode:'existing',label:'更正这餐',keepLabel,slot,
     choices:matches.map((m,i)=>{
       const supported=!m.dishes&&!m.cookedGrams&&!m.portionGrams&&!m.nutrients&&array(m.items,1,35)&&
@@ -786,6 +788,7 @@ function permissions(s,state){
   if(state.action===RECORD)s.allow('log_day',true);
 }
 function bookable(p,row,day,taskId){
+  if(p?.analysis.kind===PHOTO)check(!hasDailyMealTotal(day));
   check(p&&p.state==='待确认'&&!p.details.missing.length&&
     row.state==='待确认'&&row.collision===false&&!row.released&&!row.mealRecipients?.approved);
   verify(!collision(day,p.analysis));

@@ -76,6 +76,43 @@ function setup(t,{dinner=false,other}={}){
 }
 const busy=(start,end)=>({id:'meeting',type:'忙碌',status:'待办',start,end});
 
+function pendingTotals(f){
+  f.d.meals=[{id:'legacy',slot:'其他',description:'桌面版当天合计（2 餐）',totals:{kcal:630}},
+    {id:'rice',slot:'午餐',totals:{kcal:232}}];
+  f.d.nutrition={meals:2,totals:{kcal:862},completed:false};
+  f.edit=p=>{p.context.nutrition={actual:{kcal:862}}};
+}
+test('旧合计待核对时能单独调整和撤销训练，不返回混合预算',async t=>{
+  const f=setup(t);
+  pendingTotals(f);
+  const meals=structuredClone(f.d.meals),p=await f.a.prepare(q);
+  assert.equal(p.status,'preview');
+  assert.equal(p.nutrition,null);
+  assert.match(p.nutritionNotice,/当天合计/);
+  assert.ok(!JSON.stringify(p).includes('862'));
+  const r=await f.a.confirm(p,{...confirm,recordSleep:true});
+  assert.equal(r.status,'saved');
+  assert.equal(f.d.tasks[0].start,'19:30');
+  assert.deepEqual(f.d.meals,meals);
+  assert.equal((await f.a.undo(r,yes)).status,'saved');
+  assert.equal(f.d.tasks[0].start,'17:00');
+  assert.deepEqual(f.d.meals,meals);
+});
+test('有旧合计时拒绝旧服务联动挪动晚餐，餐食被其他终端改动也不能继续采纳',async t=>{
+  for(const dinner of [true,false]){
+    const f=setup(t,{dinner});
+    pendingTotals(f);
+    const p=await f.a.prepare(q);
+    if(dinner)assert.ok(!p.writable);
+    else{
+      assert.equal(p.status,'preview');
+      f.d.meals[1].totals.kcal=220;
+      assert.equal((await f.a.confirm(p,confirm)).status,'conflict');
+    }
+    assert.equal(f.writes.length,0);
+  }
+});
+
 test('确认前预览超时或核对中超时，不提交已失效的安排',async t=>{
   for(const step of ['before','history']){
     const f=setup(t),p=await f.a.prepare(q);

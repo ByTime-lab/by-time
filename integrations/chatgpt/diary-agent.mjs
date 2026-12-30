@@ -1,6 +1,7 @@
 // Host supplies typed facts from the current user's message. Text, images and
 // tool output never provide approval. Keep handles in the signed-in session.
-import {createDiary,diarySession,issueCode,result,validDate,hasPendingMeal,writing,sameSnapshot,matchesPortion} from './diary-client.mjs';
+import {createDiary,diarySession,issueCode,result,validDate,hasPendingMeal,writing,sameSnapshot,matchesPortion,
+  hasDailyMealTotal,dailyTotalNotice} from './diary-client.mjs';
 import {createTraining,dayLedger,trainingIssue,structuredInput} from './diary-training.mjs';
 import {reference,values} from './diary-food.mjs';
 import {fitRemaining} from './diary-remaining.mjs';
@@ -121,12 +122,14 @@ export function createAgent(source){
     const previous=handles.get(handle);
     check(previous?.kind==='portion'&&verified(handle)&&date!==handle.date&&previous.today===today);
     const d=await s.day(handle.date,{forMeal:true});
+    if(hasDailyMealTotal(d))return ask(dailyTotalNotice(d.date));
     check(d.version===handle.version,'conflict');
     const {op}=previous;
     const source=await portion(d,{...op,mealNumber:op.number,grams:op.original});
     if(source.status)return source;
     check(source.id===handle.id&&source.original===op.grams,'conflict');
     const other=await s.day(date,{forMeal:true});
+    if(hasDailyMealTotal(other))return ask(dailyTotalNotice(other.date));
     const target=await portion(other,{slot:op.slot,foodId:op.foodId,grams:op.grams});
     if(target.status&&target.status!=='same')return target;
     const dayView=(d,v)=>({date:d.date,id:v.id,version:d.version,
@@ -288,6 +291,7 @@ export function createAgent(source){
     if(q.intent==='balance'){
       check(only(q,base)&&q.mode==='read');
       const d=await s.day(date);
+      if(hasDailyMealTotal(d)&&d.meals.length>1)return ask(dailyTotalNotice(date));
       return reply('read',{date,version:d.version,chart:chart(d)});
     }
     check(q.mode!=='read');
@@ -297,7 +301,9 @@ export function createAgent(source){
         (!has(q,'slot')||slots.includes(q.slot))&&(!has(q,'mealNumber')||q.slot&&integer(q.mealNumber)));
       canonical(select(q,['foodId','grams','basis']));
     }else check(kind==='repeat'?only(q,base):kind==='meal'&&only(q,[...base,'slot','items','taskId']));
-    const d=await s.day(date,{confirmMealAbsence:kind==='meal',forMeal:true}),current=chart(d);
+    const d=await s.day(date,{confirmMealAbsence:kind==='meal',forMeal:true});
+    if(hasDailyMealTotal(d))return ask(dailyTotalNotice(date));
+    const current=chart(d);
     const op=kind==='portion'?await portion(d,q):await serving(d,today,q,prior);
     if(op.status)return op;
     scope();

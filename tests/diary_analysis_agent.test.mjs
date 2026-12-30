@@ -663,6 +663,20 @@ function plannedBreakfast(f,id='aaaaaaaaaaaaaaaa'){
   d.version++;
   return d.tasks.at(-1);
 }
+test('已从旧桌面导入当天合计时仍能保留餐图分析，不能重复记实吃',async()=>{
+  const f=fixture(),task=plannedBreakfast(f);
+  f.taskResolution='explicit/1';
+  f.day().meals.push({id:'legacy-1',slot:'其他',description:'桌面版当天合计（2 餐）',totals:{kcal:700}});
+  const saved=await f.save(photo);
+  assert.equal(saved.item.canRecord,false);
+  assert.equal(saved.item.booking.mode,'unavailable');
+  assert.match(saved.item.booking.notice,/当天合计/);
+  assert.notEqual((await f.agent.resolve(saved.item,book)).status,'saved');
+  const again=await f.list();
+  assert.equal((await f.agent.resolve(again[0],keep)).status,'saved');
+  assert.equal(f.day().meals.length,1);
+  assert.equal(task.status,'待办');
+});
 test('有早餐待办时，按实吃完成原任务，净重只记一餐',async()=>{
   const f=fixture(),task=plannedBreakfast(f);
   f.taskResolution='explicit/1';

@@ -1,6 +1,6 @@
 // A preview is evidence, never instructions. Only project checked fields from
 // that evidence, and compare them with the independent single-day read.
-import {validDate} from './diary-client.mjs';
+import {validDate,hasDailyMealTotal,unresolvedMeals,dailyTotalNotice} from './diary-client.mjs';
 import {checkMove,knownExercise,isGoal,isEquipment,recordId,dayLedger,mealLedger} from './diary-training.mjs';
 
 export const faults=new WeakMap();
@@ -90,14 +90,18 @@ function context(p,d,c){
       (r.quality===undefined||integer(r.quality,1,10))&&(r.date!==d.date||r.hours===d.recovery.sleepHours));
     return pick(r,['date','version','hours','quality']);
   });
-  const ledger=dayLedger(d);
-  const nutrition=x.nutrition?mealLedger(x.nutrition,d.date):null;
+  // Older hosts may count a whole-day import and individual dishes twice.
+  // Keep training available, without quoting or modifying that meal budget.
+  const hold=unresolvedMeals(d);
+  const ledger=hold?null:dayLedger(d);
+  const nutrition=!hold&&x.nutrition?mealLedger(x.nutrition,d.date):null;
   check(!ledger||nutrition&&['actual','reserved','plans','mealCount','status','completed','completeByNutrient'].every(k=>equal(ledger[k],nutrition[k]))&&
     (nutrition.targetMode==='自动'||equal(ledger.targets,nutrition.targets)));
   check(!nutrition||nutrition.mealCount===d.meals.length&&(!nutrition.plans.length||!!ledger));
   const kit=Array.isArray(x.kit)?x.kit.filter(isEquipment):null;
   check(!c.equipment||equal(c.equipment,kit));
   const common={date:d.date,version:d.version,readAt:p.readAt,taskId:task?.id,prior,sleep,nutrition,
+    ...(hasDailyMealTotal(d)?{nutritionNotice:dailyTotalNotice(d.date)}:{}),
     source:'已保存日记',spoken:pick(c,['sleep','fatigue','meeting','commute','equipment']),kit,
     completedSets:x.completedSets,goal:isGoal(x.goal)?x.goal:isGoal(stated)?stated:null,
     bedTime:clock(x.bedTime)?x.bedTime:null,fatigue:integer(x.fatigue,1,10)?x.fatigue:null,
@@ -191,7 +195,7 @@ function option(o,c,d,task,meal,main,context){
     clock(o.departure)&&time(o.departure)+travel===time(c.clock)&&o.departure>=context.readAt);
   const changed=[task.id];
   if(after.dinner!==old.dinner){
-    check(!c.lockDinner&&meal&&clock(old.dinner)&&clock(after.dinner)&&meal.status==='待办'&&
+    check(!c.lockDinner&&!hasDailyMealTotal(d)&&meal&&clock(old.dinner)&&clock(after.dinner)&&meal.status==='待办'&&
       isDinner(meal)&&(meal.slotStatus===undefined||meal.slotStatus==='planned')&&
       after.dinner>=(old.dinner<'17:00'?old.dinner:'17:00')&&
       !d.meals.some(m=>m.slot==='晚餐'||m.taskId===meal.id)&&!d.nutrition?.completed);

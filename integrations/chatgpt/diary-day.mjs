@@ -1,6 +1,6 @@
 // Handles live only for the life of the authorized host. A preview and a
 // receipt are separate capabilities; neither is a user approval.
-import {diarySession,result,issueCode,writing} from './diary-client.mjs';
+import {diarySession,result,issueCode,writing,unresolvedMeals} from './diary-client.mjs';
 import {readTrainingDay,dayLedger,structuredInput,trainingIssue,remainingState} from './diary-training.mjs';
 import {trimInput,checkedTrim} from './diary-remaining.mjs';
 import {check,equal,faults,integer,only,parseAdjust,verified,planned} from './diary-day-check.mjs';
@@ -23,6 +23,10 @@ const basis=d=>({date:d.date,tasks:d.tasks,workouts:d.workouts,meals:d.meals,rec
   benchmarks:d.benchmarks,reportedSessions:d.reportedSessions,complete:d.nutrition?.completed});
 function checkState(actual,expected,version){
   check(actual.version===version&&equal(basis(actual),basis(expected)));
+  if(unresolvedMeals(actual)||unresolvedMeals(expected)){
+    check(unresolvedMeals(actual)&&unresolvedMeals(expected));
+    return;
+  }
   const ledger=dayLedger(actual),old=expected.nutrition?.budget;
   if(old)check(ledger&&['actual','remaining','reserved','available'].every(k=>equal(old[k],ledger[k])));
 }

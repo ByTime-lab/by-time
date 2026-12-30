@@ -10,7 +10,7 @@ const tools=JSON.parse(readFileSync(new URL('../integrations/chatgpt/tools.json'
 const schema=tools.find(t=>t.name==='bytime_update_meals').inputSchema;
 const yes={confirm:true},move={intent:'retarget',mode:'preview',date:yesterday};
 const change={intent:'portion',mode:'apply',slot:'午餐',foodId:1,grams:150};
-const fixture=async()=>{
+const fixture=async(legacyDay)=>{
   const f=scenario(),{invoke}=f.host;
   f.schema=structuredClone(schema);
   f.access().inputSchemas.bytime_update_meals=f.schema;
@@ -47,8 +47,34 @@ const fixture=async()=>{
   const a=createAgent(f.host);
   const recent=await a.execute(change,yes);
   assert.equal(recent.status,'saved');
+  if(legacyDay)f.log([part(1,300)],'其他',legacyDay,{description:'桌面版当天合计（2 餐）'});
   return {f,a,recent,preview:()=>a.execute(move,yes,recent)};
 };
+
+test('混有旧版全天合计时先核对，不显示可能重复相加的两日差额',async()=>{
+  const {a,f,preview}=await fixture(yesterday);
+  const before=[today,yesterday].map(d=>structuredClone(f.day(d)));
+  const result=await preview();
+  assert.equal(result.status,'clarify');
+  assert.match(result.question,/当天合计/);
+  assert.ok(result.question.includes(yesterday));
+  assert.equal(result.days,undefined);
+  assert.notEqual((await a.confirm(result,yes)).status,'saved');
+  assert.equal(f.requests.length,0);
+  assert.deepEqual([today,yesterday].map(d=>f.day(d)),before);
+});
+
+test('今日旧合计和明细并存时不报价、不追加、也不直接改份量',async()=>{
+  const {a,f}=await fixture(today);
+  const before=structuredClone(f.day());
+  for(const q of [{intent:'balance',mode:'read'},change,{intent:'meal',mode:'apply',slot:'早餐',items:[{foodId:1,grams:125}]}]){
+    const r=await a.execute(q,yes);
+    assert.equal(r.status,'clarify');
+    assert.match(r.question,/当天合计/);
+    assert.equal(r.chart,undefined);
+  }
+  assert.deepEqual(f.day(),before);
+});
 
 test('确认两天各一次，餐次、任务和其余食材不变，不能重用预览或撤销两次',async()=>{
   const {f,a,preview}=await fixture();
