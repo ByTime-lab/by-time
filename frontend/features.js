@@ -989,9 +989,15 @@
       drawOptions();showActive();
       requestAnimationFrame(()=>{
         const d=dishes[active];
-        const target=d.items.length&&!d.yieldGrams&&!isRatio(d)&&!d.referenceDishId
+        // Only a linked, single-food dish keeps portion and ingredient weight in sync.
+        // For a recipe the user is editing one ingredient, not the whole serving.
+        const target=!d.linked&&d.items.length&&!d.yieldGrams&&!isRatio(d)&&!d.referenceDishId
           ?items.querySelectorAll("[data-grams]")[portion.item||0]:qs(list,'[data-dish-portion="'+active+'"]');
-        if(target){target.focus();target.select();target.scrollIntoView({block:"center"});}
+        if(target){
+          target.focus({preventScroll:true});
+          target.select();
+          target.scrollIntoView({block:"center",behavior:"instant"});
+        }
       });
     }
   }

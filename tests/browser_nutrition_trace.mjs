@@ -72,8 +72,9 @@ await runBrowser(async({js,send,url,wait,view,shot,language,click,fill,submit})=
   const correct=async(record,before,after)=>{
     await openSource(record);
     await click(article(record)+' [data-n-portion]');
-    await wait(()=>js('document.activeElement.hasAttribute("data-grams")'),'未定位至原食材');
+    await wait(()=>js('document.activeElement.dataset.dishPortion==="0"'),'未定位至已关联的米饭分量');
     await fill('dialog [data-items] [data-grams]',150);
+    assert.equal(await read('dialog [data-dish-portion="0"]','value'),'150');
     await wait(async()=>(await read('.meal-day-preview summary'))?.includes(before+' → '+after+' 千卡'),'原记录更正预览不符');
     if(record.id===now.id){
       assert.match(await read('.meal-day-preview summary'),/晚餐预留 700 千卡.*可安排 757\.88 千卡/s);
@@ -251,4 +252,21 @@ await runBrowser(async({js,send,url,wait,view,shot,language,click,fill,submit})=
   await click('[data-receipt=undo]');
   await summary(today,742.12);
   await checkView('未知与实测零');
+  // Multi-ingredient corrections must target the selected row, not the whole serving.
+  const bowl=await call('meals','POST',{name:'晚餐',date:today,dishes:[{
+    name:'鸡肉盖饭',portionGrams:300,items:[{foodId:1,grams:180},{foodId:15,grams:120}]
+  }]});
+  await send('Page.reload');
+  await ready();
+  await openSource(bowl);
+  await click(article(bowl)+' [data-n-portion][data-item="1"]');
+  const second='dialog [data-items] [data-grams="1"]';
+  await wait(()=>js('document.activeElement?.dataset.grams==="1"'),'复合菜品未定位至所选食材');
+  await wait(async()=>!!await read('.meal-day-preview summary'),'未读到复合菜品预览');
+  await hit(second);
+  await fill(second,105);
+  assert.equal(await read('dialog [data-items] [data-grams="0"]','value'),'180');
+  assert.equal(await read('dialog [data-dish-portion="0"]','value'),'300');
+  await click('dialog [data-close]');
+  assert.equal((await state()).meals.find(m=>m.id===bowl.id).dishes[0].items[1].grams,120);
 });

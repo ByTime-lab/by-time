@@ -100,9 +100,18 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
     await press('[data-n-source="'+id+'"]');
     await press('[data-rv-row="'+id+'"] [data-n-portion="0"]');
     await shown('dialog [data-items] [data-grams]');
-    await fill('dialog [data-items] [data-grams]',150);
+    const grams='dialog [data-dish-portion="0"]';
+    await wait(()=>js(`document.activeElement===document.querySelector('${grams}')`),'单食材菜品应直接定位分量与来源');
+    const clear=()=>js(`['${grams}','dialog [data-dish-amount-source="0"]'].every(q=>{
+      const e=document.querySelector(q),r=e.getBoundingClientRect();
+      return r.width>0&&[r.top+2,r.bottom-2].every(y=>e.contains(document.elementFromPoint(r.x+r.width/2,y)));
+    })`);
+    assert.ok(await clear(),'分量和称重来源必须都可点');
+    await fill(grams,150);
     await fill('dialog [data-dish-amount-source="0"]','weighed');
     await match('.meal-day-preview summary',/918\.4 千卡/);
+    assert.equal(await value('dialog [data-items] [data-grams]'),'150');
+    assert.ok(await clear(),'汇总出现后不应挡住分量');
     if(capture)await shot('agent-route-weigh-390');
     await press('dialog button[type=submit]');
     await match('.nut-kcal',/918\.4/);
