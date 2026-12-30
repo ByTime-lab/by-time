@@ -1,6 +1,9 @@
 .da-dialog{width:min(612px,calc(100vw - 28px));font-variant-numeric:tabular-nums}
 .day-sandbox{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 1em;padding:7px 4%;background:var(--olive);color:var(--muted);font-size:12px}
 .day-sandbox b{color:var(--lime)}
+.day-sandbox button[hidden]{display:none}
+.day-sandbox .fx-btn{min-height:36px;font-size:12px;padding:5px 12px}
+@media(max-width:540px){.day-sandbox{display:grid;grid-template-columns:1fr auto;gap:0 6px}.day-sandbox .fx-btn{grid-area:1/2/3}.day-sandbox span{font-size:11px}}
 html[data-disposable] :is(.local-status,.fx-setting:has([data-fx="switch-mode"]),[data-ra-chat],[data-fx="tutorial"]){display:none}
 .da-dialog .fx-dialog-body,.da-dialog .fx-sheet,.da-dialog [data-day-adjust]{min-width:0}
 .da-dialog :where([data-day-adjust],.da-plan,.da-edit,.da-receipt){display:grid;gap:14px;overflow-wrap:anywhere}

@@ -40,6 +40,10 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   assert.equal(await js("localStorage.getItem('bytime-training-intro-v1')"),null);
   const before=await state();
   assert.deepEqual([before.mode,before.clock,before.minutes,before.sleep],['demo','18:00',90,null]);
+  const banner='[data-disposable-label]';
+  await match(banner,/09:10/);
+  assert.equal(await js("fetch('/api/demo/time?mode=demo').then(r=>r.status)"),403);
+  await match(banner+' button',/跳到开练.*18:00/);
   const initialDay=await js(`fetch('/api/week-agent/preview?mode=demo',{
     method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
   }).then(r=>r.json()).then(w=>w.days[0])`);
@@ -115,6 +119,27 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   }
   await send('Page.navigate',{url:url+'/#home'});
   await shown(pick);
+  await match(banner+' button',/跳到开练.*19:30/);
+  const jump=clock=>js(`fetch('/api/demo/time?mode=demo',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({date:${JSON.stringify(before.day)},clock:${JSON.stringify(clock)}})}).then(r=>r.status)`);
+  assert.equal(await jump('18:00'),409,'旧窗口不能跳到失效时段');
+  await match(banner,/09:10/);
+  await view(320,780);
+  await language('跳到开练窄屏');
+  await view(390,844);
+  await shot('agent-route-jump-390');
+  await press(banner+' button');
+  await match(banner+' b',/19:30/);
+  const now=await state();
+  assert.equal(now.agenda.current,'training');
+  assert.equal(now.agenda.completed,0);
+  assert.deepEqual(now.rows,arranged.rows);
+  assert.deepEqual(now.lunch,lunch.lunch);
+  assert.equal(await see(banner+' button'),false);
+  assert.equal(await jump('19:30'),409,'只可向前跳到今天未开始的训练');
+  await send('Page.reload');
+  await match(banner+' b',/19:30/);
+  await shown(pick);
   await press(pick);
   const start='[data-current-task=training] [data-task-do=execute]';
   const done='[data-focus-complete]',skip='[data-focus-do=skip]';
@@ -140,6 +165,7 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   await match('[data-da-cuts]',/保留 2 组.*移走 2 组/);
   await press('[data-da-cuts]');
   const kept='.da-detail[open] ul:first-of-type';
+  await match('.da-change',/19:30[\s\S]*19:42/);
   await match(kept,/平板卧推[\s\S]*95 公斤 · 1 组 · 5 次/);
   await match(kept,/坐姿划船[\s\S]*40 公斤 · 1 组 · 10 次/);
   await shot('agent-route-trim');

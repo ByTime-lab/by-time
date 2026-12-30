@@ -231,8 +231,27 @@
       '<div class="daily-tools">'+window.ByTimeCompanion.card(s)+'<div><div class="quick-grid">'+quick('photo','拍照记饮食','','camera')+quick('recipe','识别菜谱','','nutrition')+
         quick('motion','深蹲分析','','video')+quick('review','训练复盘','','chat')+quick('meal-photo-gallery','饮食相册','','camera')+quick('fitness-gallery','健身相册','','profile')+'</div>'+journalTools()+'</div></div>';
   }
+  function demoClock(){
+    const bar=$('[data-disposable-label]'),clock=state.simulation;
+    if(!bar||!clock)return;
+    bar.querySelector('b').textContent='临时演示 · '+clock.clock;
+    const button=bar.querySelector('button');
+    button.hidden=!clock.training||route()!=='home';
+    if(button.hidden)return;
+    const body=JSON.stringify({date:state.today,clock:clock.training});
+    button.textContent='跳到开练 · '+clock.training;
+    button.onclick=async()=>{
+      button.disabled=true;
+      try{
+        await api('demo/time',{method:'POST',body});
+        await refresh();
+      }catch(error){toast(error.message)}
+      finally{button.disabled=false}
+    };
+  }
   function render(){
     nav();if(!state)return;const ctx=context(),name=state.profile.name||(mode==='demo'?'演示用户':'本地用户');
+    if(disposable)demoClock();
     $('#identity-name').textContent=name;$('#identity-mode').textContent=mode==='demo'?'演示空间':'个人空间';$('#avatar').textContent=Array.from(name)[0];
     document.querySelectorAll('[data-view-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.viewMode===ctx.viewMode)));
     const oldList=$('.training-card .work-list'),lastOffset=oldList?.scrollTop;

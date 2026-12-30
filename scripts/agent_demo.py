@@ -13,7 +13,7 @@ BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE))
 from backend import daily_tasks, day_agent, meal_plans, schedule, week_agent
 from backend.store import Store
-from server import Handler, LocalHTTPServer
+from server import Handler, LocalHTTPServer, Problem
 
 
 class ExampleStore(Store):
@@ -23,10 +23,22 @@ class ExampleStore(Store):
         pass
 
 
-class Morning(datetime):
+class DemoTime(datetime):
+    """Only this disposable server advances schedule time. Rest uses real elapsed time."""
+    clock="09:10"
+
     @classmethod
     def now(cls,tz=None):
-        return super().now(tz).replace(hour=9,minute=10,second=0,microsecond=0)
+        hour,minute=map(int,cls.clock.split(":"))
+        return super().now(tz).replace(hour=hour,minute=minute,second=0,microsecond=0)
+
+
+def training_time(state):
+    task=next((t for t in state["agenda"]["items"] if t["key"]=="training"),None)
+    if (task and task["status"]=="planned" and not task.get("timeHeld")
+            and state["agenda"]["total"] and task["time"]>DemoTime.clock):
+        return task["time"]
+    return None
 
 
 def populate(store):
@@ -62,15 +74,44 @@ def populate(store):
 
 
 class LocalExample(Handler):
+    def json_out(self,status,obj,extra=None):
+        if status==200 and isinstance(obj,dict) and obj.get("mode")=="demo" and "agenda" in obj:
+            obj={**obj,"simulation":{"clock":DemoTime.clock,"training":training_time(obj)}}
+        super().json_out(status,obj,extra)
+
     def bytes_out(self,status,body,kind,extra=None):
         # Only this disposable server marks its HTML. Do not persist preferences
         # or skip the first-run tour for a regular desktop installation.
         if status==200 and kind.startswith("text/html"):
             body=body.replace(b'<html lang="zh-CN">',b'<html lang="zh-CN" data-disposable>',1)
             body=body.replace(b'<main id="content"',(
-                '<div class="day-sandbox" data-disposable-label><b>临时演示 · 上午 9:10</b>'
-                '<span>使用样例数据，退出演示服务即清空</span></div><main id="content"').encode(),1)
+                '<div class="day-sandbox" data-disposable-label><b>临时演示</b>'
+                '<span>样例数据 · 关闭服务即清空</span>'
+                '<button class="fx-btn fx-secondary" type="button" hidden>跳到开练</button></div>'
+                '<main id="content"').encode(),1)
         super().bytes_out(status,body,kind,extra)
+
+    def jump(self):
+        host=self.headers.get("Host")
+        self.close_connection=True
+        if (self.command!="POST" or host!=f"127.0.0.1:{self.server.server_port}"
+                or self.headers.get("Origin")!="http://"+host):
+            return self.json_out(403,{"error":"请从本机临时演示打开。"})
+        try:
+            request=self.data(limit=128)
+            with closing(self.store.connect()) as db,db:
+                # Compare the selected time while edits from other tabs are excluded.
+                db.execute("BEGIN IMMEDIATE")
+                day=date.today().isoformat()
+                state=self.store.state(db,1,day)
+                state["agenda"]=daily_tasks.timeline(db,1,state)
+                clock=training_time(state)
+                if not clock or request!={"date":day,"clock":clock}:
+                    return self.json_out(409,{"error":"开练时间已变化，请刷新后重新选择。"})
+                DemoTime.clock=clock
+        except Problem as error:
+            return self.json_out(error.status,{"error":error.message})
+        return self.json_out(200,{"clock":clock})
 
     def demo(self):
         url=urlsplit(self.path)
@@ -82,6 +123,8 @@ class LocalExample(Handler):
             self.close_connection=True
             self.json_out(403,{"error":"临时演示只使用样例档案，不连接外部服务。"})
             return
+        if path=="/api/demo/time":
+            return self.jump()
         # Guard the example even if a browser profile already has app permissions.
         if path=="/api/reminders/claim":
             self.close_connection=True
@@ -107,8 +150,8 @@ def main():
     with TemporaryDirectory(dir=root,prefix="day-") as folder:
         store=populate(ExampleStore(Path(folder)/"demo.sqlite3"))
         with (LocalHTTPServer(("127.0.0.1",options.port),partial(LocalExample,store=store,cache_dir=Path(folder))) as service,
-              patch.object(day_agent,"datetime",Morning),patch.object(daily_tasks,"datetime",Morning),
-              patch.object(schedule,"datetime",Morning),patch.object(week_agent,"datetime",Morning)):
+              patch.object(day_agent,"datetime",DemoTime),patch.object(daily_tasks,"datetime",DemoTime),
+              patch.object(schedule,"datetime",DemoTime),patch.object(week_agent,"datetime",DemoTime)):
             print(f"临时演示 http://127.0.0.1:{service.server_port}/  模拟上午 9 点 10 分，无系统提醒。",flush=True)
             try:
                 service.serve_forever()
