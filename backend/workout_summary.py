@@ -26,13 +26,23 @@ def load_totals(rows):
     return dict(volume=None if unknown else known, knownVolume=known, unknownSets=unknown)
 
 
+def _calendar_day(rows):
+    # Warm-up and working rows share one exercise identity. A failed attempt
+    # remains visible without making the day a completed training day.
+    completed = [r for r in rows if performed(r)]
+    pending = {r["exerciseId"] for r in rows if not r.get("failed") and performed(r) < r["sets"]}
+    return dict(exerciseCount=len({r["exerciseId"] for r in completed}),
+                completedSets=sum(map(performed, completed)), pendingExercises=len(pending),
+                attempts=sum(1 for r in rows if r.get("failed")), **load_totals(completed))
+
+
 def calendar_totals(state):
     """One pass over the ledger. Calendar drill-down must agree with review and exports."""
     from . import nutrition_totals
     days, months, meals = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in state["workouts"]:
+        days[row["date"]].append(row)
         if performed(row):
-            days[row["date"]].append(row)
             months[row["date"][:7]].append(row)
     for row in state["meals"]:
         meals[row["date"]].append(row)
@@ -41,7 +51,7 @@ def calendar_totals(state):
         data = nutrition_totals.summarize(rows)
         intake[day] = dict(kcal=data["known"]["kcal"], complete=data["completeByNutrient"]["kcal"],
                            estimated=data["estimated"], count=data["mealCount"])
-    return dict(days={day:load_totals(rows) for day, rows in days.items()},
+    return dict(days={day:_calendar_day(rows) for day, rows in days.items()},
                 months={month:load_totals(rows) for month, rows in months.items()}, intake=intake)
 
 

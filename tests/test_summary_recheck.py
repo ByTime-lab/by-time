@@ -175,6 +175,27 @@ class SummaryRecheck(unittest.TestCase):
         self.lift(weight=0)
         self.assertEqual(self.load(journal.review(self.state())), (0, 0, 0))
 
+    def test_calendar_counts_actions_not_rows_and_distinguishes_attempts(self):
+        from backend.workout_summary import calendar_totals
+        self.lift(weight=55,phase="warmup",sets=3,completedSets=3)
+        self.lift(weight=95,reps=5)
+        self.lift(weight=95,reps=4,failedReps=1)
+        self.lift(weight=95,reps=5)
+        self.lift(weight=40,reps=10,exerciseId=7)
+        self.lift(weight=20,completedSets=0,exerciseId=1)
+        self.lift(weight=20,completedSets=0,exerciseId=1)
+        self.lift(when=self.prior,weight=90,completedSets=0,failed=True)
+        self.lift(weight=115,uid=1)
+        days=calendar_totals(self.state())["days"]
+        self.assertEqual(days[self.day],dict(exerciseCount=2,completedSets=7,attempts=0,pendingExercises=1,
+                                             volume=1730,knownVolume=1730,unknownSets=0))
+        self.assertEqual(days[self.prior],dict(exerciseCount=0,completedSets=0,attempts=1,pendingExercises=0,
+                                               volume=None,knownVolume=None,unknownSets=0))
+        self.lift(exerciseId=1,sets=2,completedSets=1,weight=0,weightUnknown=True)
+        updated=calendar_totals(self.state())["days"][self.day]
+        self.assertEqual([updated[k] for k in ("exerciseCount","completedSets","pendingExercises")],[3,8,1])
+        self.assertEqual(self.load(updated),(None,1730,1))
+
     def test_week_preserves_decimal_precision_and_counts_real_sets_across_profiles(self):
         self.lift(sets=3, completedSets=2, reps=3, weight=10.11, perSide=True)
         self.lift(phase="warmup", weight=16)

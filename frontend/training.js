@@ -245,9 +245,11 @@
     const weights=focus.filter(w=>!w.weightUnknown&&w.weight!=null).flatMap(w=>!recorded(w)&&w.targets?.weight?w.targets.weight:[w.weight||0]);
     const max=Math.max(...weights),min=Math.min(...weights);
     const load=weights.length&&max?(min===max?'':fmt(min,2)+'–')+fmt(max,2)+' 公斤':'';
+    const misses=focus.filter(w=>done(w)&&w.failedReps).reduce((n,w)=>n+w.failedReps,0);
     const line=[showDate?short(first.date):'',fmt(count)+'／'+fmt(rows.length-failed)+' 组',
       warmups?'热身 '+fmt(warmups)+' 组':first.phase==='mobility'?'活动度':'',
-      uniform?setDose(focus[0]):load,!uniform&&focus.some(w=>w.weightUnknown)?'部分负重待补':'',failed?fmt(failed)+' 组未完成':''].filter(Boolean).join(' · ');
+      uniform?setDose(focus[0]):load,!uniform&&focus.some(w=>w.weightUnknown)?'部分负重待补':'',
+      !uniform&&misses?'未完成 '+fmt(misses)+' 次':'',failed?fmt(failed)+' 组未完成':''].filter(Boolean).join(' · ');
     return '<div class="bt-record bt-set-group'+(pending?' has-next':'')+'" data-bt-set-group="'+first.setGroup+'" data-rv-row="'+rows.map(w=>w.id).join(",")+'">'
       +'<details class="bt-set-details"><summary>'+motion(first)+'<span class="bt-rec-main"><strong>'+esc(first.name)+'</strong>'
       +'<small>'+esc(line)+'</small></span><span class="bt-set-chevron"><span class="sr-only">组次明细</span>'+icon('chevron',16)+'</span></summary>'
@@ -311,7 +313,10 @@
   }
   const totalSets=records=>records.reduce((total,w)=>total+completed(w),0);
   const weightRecords=records=>records.filter(w=>done(w)&&!w.failed&&!w.weightUnknown&&(!w.phase||w.phase==='work')&&(!w.measure||w.measure==='reps')&&Number(w.weight)>0);
-  const dayText=(date,names,count,pending)=>short(date)+'，'+(count?('训练记录 '+count+' 项，'+names.join('、')+'。'):'无训练记录。')+(pending?'待完成 '+pending+' 项。':'');
+  function dailyStats(load,today=false){
+    return stats([[today?'今日实做动作':'实际动作',load?.exerciseCount??0,'项'],
+      [today?'实际完成组数':'完成组数',load?.completedSets??0,'组'],volumeTile(load,today?'实际训练量':'负重训练量')]);
+  }
   const diaryPreferences=new Map();
   let trainingTab='',tabKey='';
   const trainingKey=ctx=>ctx.mode+'-'+ctx.viewMode;
@@ -329,33 +334,37 @@
     return '<div class="bt-numbers">'+items.map(([label,value,unit,note])=>
       '<div><small>'+label+'</small><b>'+fmt(value,2)+'</b><span>'+unit+'</span>'+(note?'<small class="bt-partial">'+note+'</small>':'')+'</div>').join('')+'</div>';
   }
-  function dayCell(date,pref,byDay,today){
+  function dayCell(date,pref,byDay,today,load){
     const records=byDay.get(date)||[];
-    const actual=records.filter(recorded);
-    const count=groupSets(actual).length,pending=groupSets(records.filter(w=>!recorded(w))).length;
-    const names=[...new Set(actual.map(w=>w.name))];
-    const mark=count?'已记 '+count+' 项':pending?'计划 '+pending+' 项':'';
-    return '<button type="button" class="bt-calendar-day'+(names.length?' is-logged':pending?' is-pending':'')+'" data-bt-day="'+date+'" aria-pressed="'+String(date===pref.selected)+'"'+(date===today?' aria-current="date"':'')+' aria-label="'+esc(dayText(date,names,count,pending))+'">'
+    const count=load?.exerciseCount,pending=load?.pendingExercises,failed=load?.attempts;
+    const names=[...new Set(records.filter(count?done:recorded).map(w=>w.name))];
+    const mark=count?'已练 '+count+' 项':failed?'尝试未成':pending?'计划 '+pending+' 项':'';
+    const label=[short(date),count?'已练 '+count+' 项':!failed?'无训练记录':'',names.join('、'),
+      failed?failed+' 组尝试未完成':'',pending?'待完成 '+pending+' 项':''].filter(Boolean).join('，');
+    return '<button type="button" class="bt-calendar-day'+(count?' is-logged':failed?' is-attempt':pending?' is-pending':'')+'" data-bt-day="'+date+'" aria-pressed="'+String(date===pref.selected)+'"'+(date===today?' aria-current="date"':'')+' aria-label="'+esc(label)+'">'
       +'<span class="bt-day-number">'+dayNumber(date)+(date===today?'<small>今</small>':'')+'</span>'
       +(mark?'<small class="bt-day-count">'+mark+'</small>':'')
       +(names.length?'<span class="bt-day-names">'+names.slice(0,2).map(name=>'<span>'+esc(name)+'</span>').join('')+(names.length>2?'<small>另有 '+(names.length-2)+' 项</small>':'')+'</span>':'')
       +'</button>';
   }
-  function weekAgenda(pref,byDay){
+  function weekAgenda(pref,byDay,loads){
     const week=weekStart(pref.selected);
     const days=Array.from({length:7},(_,i)=>offsetDays(week,i));
     const chips=days.filter(date=>byDay.has(date)).map(date=>{
-      const records=byDay.get(date),actual=records.filter(recorded);
-      const names=[...new Set(actual.map(w=>w.name))];
+      const records=byDay.get(date),load=loads[date];
+      const names=[...new Set(records.filter(done).map(w=>w.name))];
+      const line=[names.join('、'),load?.attempts?load.attempts+' 组尝试未完成':'',
+        load?.pendingExercises?load.pendingExercises+' 项待完成':''].filter(Boolean).join(' · ');
       return '<button type="button" data-bt-week-day="'+date+'" aria-pressed="'+String(date===pref.selected)+'">'
         +'<time datetime="'+date+'">'+short(date)+'</time><span>'
-        +(names.length?names.map(name=>esc(name)).join('、'):'含 '+groupSets(records).length+' 项待完成计划')+'</span></button>';
+        +esc(line)+'</span></button>';
     }).join('');
     return '<div class="bt-week-agenda"><h3>本周训练</h3>'+ (chips||'<p class="fx-note">本周暂无训练或计划。</p>')+'</div>';
   }
   function calendar(ctx,pref,days,byDay){
+    const loads=ctx.state.trainingCalendar?.days||{};
     const today=ctx.state.today,month=pref.selected.slice(0,7),prev=Number(month.slice(0,4))>1900||Number(month.slice(5,7))>1;
-    const trainingDays=days.filter(date=>byDay.get(date)?.some(done)).length;
+    const trainingDays=days.filter(date=>loads[date]?.completedSets).length;
     const pads='<span aria-hidden="true" class="bt-calendar-pad"></span>'.repeat((dateStamp(days[0]).getUTCDay()+6)%7);
     const recordedMonths=[...new Set([month,today.slice(0,7),...[...byDay.keys()].map(d=>d.slice(0,7))])].sort().reverse();
     const options=recordedMonths.map(m=>'<option value="'+m+'"'+(m===month?' selected':'')+'>'+yearMonth(m)+'</option>').join('');
@@ -365,8 +374,9 @@
       +'<div class="bt-month-nav"><label class="fx-field"><span class="bt-sr-only">查看有记录的月份</span><select data-bt-month aria-label="查看有记录的月份">'+options+'</select></label>'
       +'<div><button type="button" class="fx-iconbtn" data-bt-month-shift="-1" aria-label="上个月"'+(prev?'':' disabled')+'>‹</button><button type="button" class="fx-iconbtn" data-bt-month-shift="1" aria-label="下个月">›</button></div></div>'
       +'<div class="bt-calendar-grid"><div class="bt-weekdays" aria-hidden="true">'+weekdayNames.map(d=>'<span>'+d+'</span>').join('')+'</div>'
-      +pads+days.map(date=>dayCell(date,pref,byDay,today)).join('')+'</div><div class="bt-calendar-legend" aria-hidden="true"><span>已练</span><span>待完成</span></div>'
-      +weekAgenda(pref,byDay)+'</section>';
+      +pads+days.map(date=>dayCell(date,pref,byDay,today,loads[date])).join('')+'</div><div class="bt-calendar-legend" aria-hidden="true"><span>已练</span><span>待完成</span>'
+      +(days.some(d=>loads[d]?.attempts&&!loads[d].completedSets)?'<span class="attempt-key">尝试未成</span>':'')+'</div>'
+      +weekAgenda(pref,byDay,loads)+'</section>';
   }
   function selectedDay(ctx,date,records){
     const ordered=[...records].sort((a,b)=>a.id-b.id);
@@ -378,12 +388,12 @@
     const intake=ctx.state.trainingCalendar?.intake[date];
     let mealText='当天暂无餐食记录';
     if(intake){
-      const energy=intake.kcal==null?'':(intake.complete?'':'已知 ')+(intake.estimated?'约 ':'')+fmt(intake.kcal,0)+' 千卡';
+      const energy=intake.kcal==null?'':(intake.complete?'':'已知 ')+(intake.estimated?'约 ':'')+fmt(intake.kcal,1)+' 千卡';
       mealText=[energy,fmt(intake.count,0)+' 餐',intake.complete?'':'部分餐食缺热量'].filter(Boolean).join(' · ');
     }
     const shared='<button type="button" class="fx-btn fx-secondary" data-share-period="day" data-share-focus="training" data-share-date="'+date+'">分享当日</button>'
       +'<button type="button" class="fx-btn fx-secondary" data-notebook-export="'+date+'">导出文本</button>';
-    const daily=actual.length?stats([['实际动作',new Set(actual.filter(done).map(w=>w.exerciseId)).size,'项'],['完成组数',totalSets(actual),'组'],volumeTile(ctx.state.trainingCalendar?.days[date])]) :'';
+    const daily=actual.length?dailyStats(ctx.state.trainingCalendar?.days[date]):'';
     const actions=button('添加训练','day-library','primary','plus',date)+importButton(date,'actual')+(actual.length?button('训练复盘','review','secondary','spark',date):'')+shared;
     const pendingBlock=pending.length?'<div class="bt-diary-list"><h3>待完成计划</h3>'+exerciseRows(ctx,pending)+'</div>':'';
     return '<section class="fx-card bt-selected-day" tabindex="-1" aria-label="当日训练"><header class="fx-card-head"><div><h2>'+short(date)+'的训练</h2></div>'
@@ -406,7 +416,7 @@
       if(value===null&&date>today)return '<div><span aria-hidden="true"></span>'+tick+'</div>';
       const point=loads[date],unknown=point?.unknownSets;
       const caption=unknown?((point.knownVolume==null?'':'已知 '+fmt(point.knownVolume,2)+' 公斤，')+unknown+' 组未填负重')
-        :value===null?(point?'无按次数记录的正式组':'暂无记录'):fmt(value,2)+' 公斤';
+        :value===null?(point?.completedSets?'无按次数记录的正式组':point?.attempts?'尝试未完成':'暂无记录'):fmt(value,2)+' 公斤';
       const label=short(date)+'，'+caption;
       return '<div><button type="button" data-bt-chart-day="'+date+'" aria-pressed="'+String(date===chosen)+'" aria-label="'+label+'" title="'+label+'">'
         +'<span class="bt-chart-bar'+(unknown?' is-unknown':value===null?' is-missing':value===0?' is-zero':'')+'" style="--bt-bar:'+((value||0)/ceiling*100).toFixed(2)+'%"></span></button>'+tick+'</div>';
@@ -453,7 +463,7 @@
     const sorted=[...s.workouts].sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
     const byDay=groupDays(sorted),days=monthDays(pref.selected);
     const today=byDay.get(s.today)||[],completedToday=today.filter(done);
-    const summary=stats([['今日实做动作',new Set(completedToday.map(w=>w.exerciseId)).size,'项'],['实际完成组数',totalSets(completedToday),'组'],volumeTile(s.trainingCalendar?.days[s.today],'实际训练量')]);
+    const summary=dailyStats(s.trainingCalendar?.days[s.today],true);
     const nav='<div class="bt-tabs" aria-label="训练视图">'+[['records','训练日记'],['plans','训练计划']].map(([k,t])=>'<button type="button" data-bt-tab="'+k+'" aria-pressed="'+(trainingTab===k)+'">'+t+'</button>').join('')+
       (window.ByTimeWeekAgent?'<button type="button" data-action="week-agent">未来七天</button>':'')+
       (window.ByTimeNextTraining?.openHistory?'<button type="button" data-bt-open-history>动作历史</button>':'')+

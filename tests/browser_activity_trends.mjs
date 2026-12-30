@@ -229,6 +229,11 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await shown('.bt-selected-day .bt-numbers','2 组未填负重');
   assert.doesNotMatch(await inner('.bt-selected-day .bt-numbers'),/0\s*公斤/);
   assert.equal(await js("document.activeElement?.classList.contains('bt-selected-day')"),true);
+  await click('.bt-selected-day [data-journal-route=nutrition]');
+  await shown('.nut-details .nut-linked-training','2 组未填负重');
+  assert.doesNotMatch(await inner('.nut-details .nut-linked-training'),/0\s*公斤/);
+  await click('.nut-details [data-journal-route=training]');
+  await shown('.bt-selected-day .bt-numbers','2 组未填负重');
   await click('.bt-selected-day [data-bt=review]');
   await shown('dialog .bt-review-stats','2 组未填负重');
   await js("document.querySelector('dialog[open]').close()");
@@ -237,6 +242,10 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await click(loadBar(date(-2)));
   assert.match(await inner('.bt-selected-day .bt-numbers'),/0\s*公斤/);
   assert.doesNotMatch(await inner('.bt-selected-day .bt-numbers'),/未填负重/);
+  await click('.bt-selected-day [data-journal-route=nutrition]');
+  await shown('.nut-details .nut-linked-training','负重训练量 0 公斤');
+  await click('.nut-details [data-journal-route=training]');
+  await see(`[data-bt-day="${date(-2)}"][aria-pressed=true]`);
   if(date(-2).slice(0,7)!==date(-1).slice(0,7))await click('[data-bt-month-shift="1"]');
   await click('[data-bt-day="'+date(-1)+'"]');
   await js("location.hash='#insights'");await stable();

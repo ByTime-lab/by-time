@@ -133,6 +133,19 @@
   background: transparent;
   border: 1px solid var(--muted);
 }
+.bt-calendar-legend .attempt-key::before,
+.bt-calendar-day.is-attempt .bt-day-number::after {
+  content:"";
+  display:inline-block;
+  width:6px;
+  height:6px;
+  border-radius:1px;
+  transform:rotate(45deg);
+  border:1px solid currentColor;
+  color:var(--muted);
+}
+.bt-calendar-day.is-attempt .bt-day-names>span { border-color:var(--muted); }
+.bt-calendar-day.is-attempt .bt-day-number::after { margin-left:2px; }
 .bt-selected-day {
   scroll-margin-top: 70px;
 }

@@ -271,16 +271,25 @@
       +'<div class="nut-calendar-legend" role="group" aria-label="日历摄入状态">'+['below','within','above','partial'].map(s=>'<span>'+dot(s)+(s==='partial'?'未判定':names[s])+'</span>').join('')+'</div>'
       +'<div class="nut-week-menu"><h3>'+sm(weekStart)+'至'+sm(mins(weekEnd,today))+' 的菜品</h3><div class="nut-week-grid">'+dayCards.join('')+'</div></div></section>';
   }
+  function linkedTraining(load){
+    if(!load)return '当天暂无训练记录';
+    const labels=[];
+    if(load.exerciseCount)labels.push('已练 '+fmt(load.exerciseCount)+' 项',fmt(load.completedSets)+' 组');
+    if(load.knownVolume!=null)labels.push((load.unknownSets?'已知训练量 ':'负重训练量 ')+fmt(load.knownVolume,2)+' 公斤');
+    if(load.unknownSets)labels.push(fmt(load.unknownSets)+' 组未填负重');
+    if(load.attempts)labels.push(fmt(load.attempts)+' 组尝试未完成');
+    if(load.pendingExercises)labels.push(fmt(load.pendingExercises)+' 项待完成');
+    return labels.join(' · ')||'当天暂无训练记录';
+  }
   function links(d,ctx){
-    const workouts=ctx.state.workouts.filter(w=>w.date===d.date&&(w.completedSets>0||w.done));
-    const volume=workouts.reduce((t,w)=>t+(w.volume||0),0);
+    const training=linkedTraining(ctx.state.trainingCalendar?.days[d.date]);
     const photos=(ctx.state.mealPhotos||[]).filter(p=>p.date===d.date);
     const thumbs=photos.slice(0,6).map(p=>{
       const source='/api/meal-photos/'+encodeURIComponent(p.id)+'?mode='+encodeURIComponent(ctx.mode);
       return '<img loading="lazy" decoding="async" src="'+source+'" alt="当日餐食照片">';
     }).join('');
     return '<div class="nut-day-links">'
-      +'<div class="nut-linked-training"><div><b>当天训练</b><p>'+(workouts.length?'已练 '+workouts.length+' 项'+(volume>0?' · 负重训练量 '+fmt(volume,1)+' 公斤':''):'当天暂无训练记录')+'</p></div>'
+      +'<div class="nut-linked-training"><div><b>当天训练</b><p>'+training+'</p></div>'
       +'<button type="button" class="nut-small" data-journal-route="training" data-journal-date="'+d.date+'">查看训练</button></div>'
       +'<div class="nut-linked-training"><div><b>饮食照片'+(photos.length?' · '+photos.length+' 张':'')+'</b>'+(thumbs?'<div class="nut-thumbs">'+thumbs+'</div>':'')+'</div>'
       +'<button type="button" class="nut-small" data-photo-day="'+d.date+'">'+(photos.length?'打开相册':'添加照片')+'</button></div></div>';
