@@ -208,8 +208,11 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await js('location.hash="nutrition"');
   await wait(()=>js('!!document.querySelector("[data-n-retry]")'),'连续变化时未暂停自动重读');
   assert.equal(await js('window.races'),2);
+  assert.equal(await js("document.querySelector('[data-n-status]')?.dataset.nStatus"),'unavailable');
+  assert.equal(await js("!!document.querySelector('[data-n-confirm]')"),false);
   await js('window.endRaces()');
   await click('[data-n-retry]');await waitReady();await waitValue(475.6);
+  assert.equal(await js("!!document.querySelector('[data-n-confirm]')"),true);
   // Hold a real state response during navigation. The active profile remains
   // coherent while loading, then changes atomically after the response.
   await js('location.hash="profile"');

@@ -91,7 +91,28 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url})=>{
   await click('[data-n-span="14"]');assert.equal(await js('document.querySelectorAll("[data-n-point]").length'),14);
   await click('[data-n-point="'+ageDate(1)+'"]');await wait(()=>exists('[data-n-status=above]'),'高于目标的日明细未显示');
   assert.ok(await visibleText('超出目标上限'),'可阅读的超限差额');
-  await click('[data-n-confirm=false]');await wait(()=>exists('[data-n-status=partial]'),'撤销后应为未记完');assert.ok(await visibleText('超出目标上限'),'已超过上限的未完成日仍有差额');
+  // Hold the real day response. Loading must not claim that the day's log is incomplete.
+  await js(`(()=>{
+    const fetchDay=window.fetch;
+    window.fetch=async(input,...args)=>{
+      const url=new URL(input,location.href);
+      if(url.pathname==='/api/energy'&&url.searchParams.has('trend')){
+        window.fetch=fetchDay;
+        const response=await fetchDay(input,...args);
+        await new Promise(resolve=>window.releaseDay=resolve);
+        return response;
+      }
+      return fetchDay(input,...args);
+    };
+  })()`);
+  await click('[data-n-confirm=false]');
+  await wait(()=>js("typeof window.releaseDay==='function'"),'尚未重新读取更正后的当天汇总');
+  assert.equal(await js("document.querySelector('[data-n-status]')?.dataset.nStatus"),'loading');
+  assert.equal(await exists('[data-n-confirm]'),false);
+  assert.ok(await visibleText('正在读取汇总'));
+  await js('window.releaseDay()');
+  await wait(()=>exists('[data-n-status=partial]'),'撤销后应为未记完');
+  assert.ok(await visibleText('超出目标上限'),'已超过上限的未完成日仍有差额');
   await click('[data-n-confirm=true]');await wait(()=>exists('[data-n-status=above]'),'重新确认后应按实际目标分类');
   await click('.nut-details [data-fx=meal]');assert.equal(await js('document.querySelector("dialog input[name=date]").value'),ageDate(1),'从历史日添加餐食默认选择该日');await close();
   await click('[data-n-shift="-1"]');await click('[data-n-today]');await wait(()=>js('document.querySelector("[data-n-day][aria-pressed=true]").dataset.nDay==='+JSON.stringify(date)),'回到今天');

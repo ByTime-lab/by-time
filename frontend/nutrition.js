@@ -12,7 +12,8 @@
   const first=m=>m+'-01', nextMonth=(m,n)=>{const d=new Date(epoch(first(m)));d.setUTCMonth(d.getUTCMonth()+n);return monthOf(iso(d))};
   const last=m=>shift(first(nextMonth(m,1)),-1);
   const sm=d=>Number(d.slice(5,7))+'月'+num(d)+'日', monthLabel=m=>m.slice(0,4)+'年'+Number(m.slice(5))+'月';
-  const names={below:'低于范围',within:'范围内',above:'高于范围',empty:'未记录',partial:'未记完',unknown:'目标未知'};
+  const names={below:'低于范围',within:'范围内',above:'高于范围',empty:'未记录',partial:'未记完',unknown:'目标未知',
+    loading:'读取中',unavailable:'汇总不可用'};
   const knownStatus=s=>Object.hasOwn(names,s)?s:'unknown';
   const statusLabel=d=>d.pending?'读取中':d.failed?'汇总不可用':
     d.status==='unknown'&&d.completeByNutrient?.kcal===false?'营养待补':names[knownStatus(d.status)];
@@ -193,12 +194,13 @@
       const status=knownStatus(d.status),rate=d.value==null?0:Math.min(100,d.value/ceiling*100);
       const amount=d.value==null?(d.mealCount?'待补':'未记录'):(d.complete?'':'已知 ')+fmt(d.value,2)+' '+suffix;
       const delta=d.remaining?.[key];
-      const desc=d.date.slice(0,4)+'年'+sm(d.date)+'，'+title+' '+amount+(d.estimated?'，含估算':'')+
+      const label=d.date.slice(0,4)+'年'+sm(d.date)+'，'+title+' ';
+      const desc=d.pending||d.failed?label+statusLabel(d):label+amount+(d.estimated?'，含估算':'')+
         (d.target==null?'，无目标':'，目标 '+fmt(d.target,2)+' '+suffix)+
         (delta!=null&&d.complete?(delta<0?'，超出 ':'，余 ')+fmt(Math.abs(delta),2)+' '+suffix:'')+
         (d.reserved==null?'':'，计划预留 '+fmt(d.reserved,2)+' '+suffix)+
         (d.mealCount?'，'+(d.completed?'已记完':'未记完'):'');
-      const state=d.value==null?(d.mealCount?'missing':'empty'):d.value===0?'zero':'known';
+      const state=d.pending||d.failed?knownStatus(d.status):d.value==null?(d.mealCount?'missing':'empty'):d.value===0?'zero':'known';
       const plan=d.reserved==null?'':'<span class="nut-hatch" data-n-reserved="'+d.reserved+
         '" aria-hidden="true" style="height:'+(d.reserved/ceiling*100).toFixed(3)+'%"></span>';
       return '<button type="button" data-n-point="'+d.date+'" data-n-state="'+state+'" aria-pressed="'+(d.date===p.selected)+
@@ -590,7 +592,7 @@
         const complete=d.completeByNutrient?.[k],amount=totals[k];
         const percentage=amount!=null&&target>0?Math.min(100,100*amount/target):null;
         const left=d.budget?.remaining[k]??d.remaining?.[k];
-        const help=amount==null?list.length?'待补':'未记':!complete?'已知小计':left==null?'无目标':
+        const help=d.pending||d.failed?statusLabel(d):amount==null?list.length?'待补':'未记':!complete?'已知小计':left==null?'无目标':
           (left<0?'超出 ':'余 ')+fmt(Math.abs(left),2)+' 克';
         return '<button type="button" data-n-jump-metric="'+k+'" title="查看'+l+'趋势"><small>'+l+' ↗</small><span>'+fmt(amount,2)+' <em>克</em></span>'
           +(percentage!==null?'<div class="nut-macro-track"><span style="width:'+percentage+'%"></span></div>':'')
@@ -621,7 +623,7 @@
       const list=groups.get(date)||[];
       // Keep original meals operable while totals are loading; never approximate them in the browser.
       return {date,target:null,low:null,high:null,completed:false,mealCount:list.length,known:{},kcal:null,
-        status:list.length?'partial':'empty',pending:!failed,failed};
+        status:failed?'unavailable':'loading',pending:!failed,failed};
     }
     function draw(focus){
       const d=gets(p.selected),mode=ctx.viewMode||ctx.state.profile.viewMode;
