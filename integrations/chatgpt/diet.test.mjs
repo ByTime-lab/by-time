@@ -1,12 +1,24 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {energyKeys,energySplit,matching,rankMeals,makeMenu,remaining,portion} from "./diet.ts"
+import {canonical,energyKeys,energySplit,matching,rankMeals,makeMenu,remaining,portion} from "./diet.ts"
 const targets={kcal:2100,protein:120,carbs:260,fat:70}
 const recipe={id:11,name:"样例菜",nutrients:{kcal:120,protein:8,carbs:14,fat:4,fiber:1},
   yieldGrams:234,keys:["样例菜"],ingredients:[["番茄"]],ingredientNames:["番茄"],patterns:{balanced:["蔬菜"]},
   category:"蔬菜豆制品",cooking:[10,15,"stove"],allergens:["大豆"],variety:[.001],snack:false}
 const recipes=[recipe,{...recipe,id:12,name:"样例面",category:"米饭面食",allergens:[],ingredients:[["面粉"]],ingredientNames:["面粉"]}]
 const synonyms={"西红柿":"番茄"}
+test("同一食材的别名只替换一次，忌口与现有食材在新旧索引中口径一致",()=>{
+  const dish={...recipe,ingredients:[["芝麻油"]],ingredientNames:["芝麻油"]}
+  for(const index of [{香油:"芝麻油"},{麻油:"芝麻油",香油:"芝麻油"}]){
+    for(const name of ["芝麻油","香油","麻油","芝 麻 油"]){
+      assert.equal(canonical(name,index),"芝麻油")
+      assert.equal(canonical("凉拌"+name+"鸡",index),"凉拌芝麻油鸡")
+      assert.deepEqual(matching([dish],{dislikes:[name]},index),[])
+      assert.deepEqual(matching([dish],{pantry:[name]},index)[0].pantryMatches,["芝麻油"])
+    }
+    assert.equal(canonical("芝麻油和香油、麻油",index),"芝麻油和芝麻油芝麻油")
+  }
+})
 test("供能比不更改标签热量，缺失营养值不补零",()=>{
   assert.deepEqual(energySplit({protein:10,carbs:30,fat:10}),{protein:16,carbs:48,fat:36})
   assert.equal(energySplit({protein:10,carbs:30}),null)

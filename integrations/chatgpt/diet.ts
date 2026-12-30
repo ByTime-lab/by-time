@@ -61,8 +61,12 @@ export function bestPortion(d:Recipe,t:Goals,r:Goals,desired:number[],price?:num
 }
 export function canonical(text:string,synonyms:Record<string,string>){
   let v=text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"")
-  for(const [alias,name] of Object.entries(synonyms))v=v.replaceAll(alias,name)
-  return v
+  // Older indexes included the suffix 麻油. Replacing it in the canonical
+  // name would add another 芝 on each lookup. Match desktop next_meal._key.
+  for(const [alias,name] of Object.entries(synonyms)){
+    if(alias!=="麻油"||name!=="芝麻油")v=v.replaceAll(alias,name)
+  }
+  return v.replace(/(?<!芝)麻油/g,"芝麻油")
 }
 export function matching(recipes:Recipe[],prefs:Preferences,synonyms:Record<string,string>){
   const terms=(a?:string[])=>a?.map(s=>canonical(s,synonyms)).filter(Boolean)??[]
