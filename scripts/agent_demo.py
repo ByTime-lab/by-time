@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE))
-from backend import daily_tasks, day_agent, meal_plans, schedule
+from backend import daily_tasks, day_agent, meal_plans, schedule, week_agent
 from backend.store import Store
 from server import Handler, LocalHTTPServer
 
@@ -108,7 +108,7 @@ def main():
         store=populate(ExampleStore(Path(folder)/"demo.sqlite3"))
         with (LocalHTTPServer(("127.0.0.1",options.port),partial(LocalExample,store=store,cache_dir=Path(folder))) as service,
               patch.object(day_agent,"datetime",Morning),patch.object(daily_tasks,"datetime",Morning),
-              patch.object(schedule,"datetime",Morning)):
+              patch.object(schedule,"datetime",Morning),patch.object(week_agent,"datetime",Morning)):
             print(f"临时演示 http://127.0.0.1:{service.server_port}/  模拟上午 9 点 10 分，无系统提醒。",flush=True)
             try:
                 service.serve_forever()

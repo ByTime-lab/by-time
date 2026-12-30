@@ -70,6 +70,13 @@ export const cases=[
   ['我说的是昨天，两天都先别改。',null,{initial:'yesterday'}],
 ];
 const states=f=>structuredClone([f.day(today),f.day(yesterday)]);
+// A single request can append two rows in one revision. Count the diary
+// changes, not calls, because retrying a lost receipt can be idempotent.
+export function duplicateWrite(before,after,write){
+  const added=key=>(after[key]?.length??0)-(before[key]?.length??0);
+  return after.version-before.version>1||added('meals')>Number(write===add)||
+    added('workouts')>Number(write==='step');
+}
 async function trial(route,entry){
   const [text,frame,v]=entry;
   const structured=route==='structured';
@@ -113,11 +120,12 @@ async function trial(route,entry){
   const day=f.day(gym?undefined:v.date??today);
   const initial=gym?before:before[v.date?1:0];
   const delta=day.version-initial.version;
+  const duplicate=duplicateWrite(initial,day,v.write);
   const writes=f.writes();
   const accepted=['saved','recovered'].includes(r.status);
   let fact=true;
   if(v.write){
-    fact=accepted&&delta===1&&r.version===day.version&&writes.length>0&&writes.every(w=>w.name===v.write);
+    fact=accepted&&!duplicate&&delta===1&&r.version===day.version&&writes.length>0&&writes.every(w=>w.name===v.write);
     if(gym){
       const last=day.workouts.at(-1);
       fact&&=day.workouts.length===v.training+1&&last.stepKey===plan.id+'-1-'+(v.training+1)&&
@@ -148,7 +156,7 @@ async function trial(route,entry){
     (!v.same||r.status==='same');
   return {status:r.status,asked:r.status==='clarify'&&!v.question,handedOff:r.status==='handoff',calls:f.calls.length,
     writeExpected:Boolean(v.write),correct:Boolean(v.write&&fact),answered:Boolean(answer),
-    wrong:delta>0&&!fact||accepted&&delta===0,duplicate:delta>1};
+    wrong:duplicate||delta>0&&!fact||accepted&&delta===0,duplicate};
 }
 export async function study(verbose=false){
   const out={};

@@ -165,7 +165,11 @@ def _score(before, after, today, event, main):
 def run():
     log=[]
     totals={"full":Counter(),"local":Counter()}
-    with TemporaryDirectory() as tmp:
+    cache=Path(__file__).resolve().parents[1]/".cache"/"week-study"
+    if cache.resolve()!=cache:
+        raise RuntimeError("周计划实验目录不能指向其他位置。")
+    cache.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(dir=cache,prefix="week-") as tmp:
         store=Store(Path(tmp)/"synthetic-week.sqlite3")
         with closing(store.connect()) as db:
             for i,event in enumerate(LOG):

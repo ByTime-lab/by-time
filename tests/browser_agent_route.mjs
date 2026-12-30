@@ -40,6 +40,11 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   assert.equal(await js("localStorage.getItem('bytime-training-intro-v1')"),null);
   const before=await state();
   assert.deepEqual([before.mode,before.clock,before.minutes,before.sleep],['demo','18:00',90,null]);
+  const initialDay=await js(`fetch('/api/week-agent/preview?mode=demo',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
+  }).then(r=>r.json()).then(w=>w.days[0])`);
+  assert.deepEqual([initialDay.date,initialDay.clock,initialDay.minutes,initialDay.conflict],
+    [before.day,before.clock,before.minutes,false],'周计划应与今日计划共用演示时间');
   await press(pick);
   await press('[data-task-do=shorten]');
   await press('[data-da-note] summary');
@@ -162,6 +167,15 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   await language('完整演示结束');
   await shot('agent-route-done');
   await press('#desktop-nav a[href="#training"]');
+  await press('[data-bt-tab=records]');
+  const diary='.bt-selected-day .bt-numbers';
+  await shown(diary);
+  await shown(`[data-bt-day="${end.day}"][aria-pressed=true]`);
+  await match(diary,/完成组数\s*7\s*组/);
+  await match(diary,/负重训练量\s*1,730\s*公斤/);
+  await js(`document.querySelector('.bt-selected-day').scrollIntoView({block:'center',behavior:'instant'})`);
+  await language('当日训练日记');
+  await shot('agent-route-diary');
   await press('[data-bt-open-history]');
   const result='[data-nt-history-result]';
   await shown(result+' [data-nt-query-done=last]');
