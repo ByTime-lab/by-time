@@ -194,8 +194,17 @@
   }
   async function receipt(packet){
     const done=await api('receipt',packet);clearPreview();manual=null;await refresh();
-    message(done.stale.length?'以下日期有新变化，请重新比对　'+done.stale.join('、'):
-      done.done.length?'已核对 '+done.done.length+' 天，两端同步完成。':'回执已处理，没有重复写入。',!!done.stale.length);
+    const review=done.review??{},notes=[];
+    for(const [days,label] of [
+      [done.stale,'有新变化，请重新比对'],
+      [review.training,'请再比对一次，核对逐组记录和余组'],
+      [review.trainingTime,'请核对训练时段，相关提醒已暂停'],
+      [review.legacyMeals,'旧版当天合计待核对，餐食已跳过'],
+      [review.remaining,'部分记录仍需核对，请重新比对']
+    ])if(days?.length)notes.push(days.join('、')+' '+label+'。');
+    if(done.pending?.some(row=>row.batch===packet.batch))notes.push('另有日期等待本批回执。');
+    if(notes.length)return message(notes.join(' '),true);
+    message(done.done.length?'已核对 '+done.done.length+' 天，两端同步完成。':'回执已处理，没有重复写入。');
   }
   window.addEventListener('message',e=>{
     const m=e.data;

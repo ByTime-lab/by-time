@@ -279,6 +279,45 @@ class Pair(TestCase):
         self.assertEqual(self.grams(),[150,100])
         self.assertEqual(set(result["waitPairs"]),set(self.days))
         self.assertEqual(result["incoming"],0)
+        self.assertFalse(result["legacy"])
+
+    def test_missing_both_hints_explains_legacy_on_either_side_without_writing(self):
+        tags=self.tags
+        self.tags={}
+        for held in self.days[::-1]:
+            with self.subTest(held=held):
+                self.site.calls.clear()
+                row=self.site.records(held)
+                meal=row["records"].pop(("meal","rice"))
+                row.update(warnings=["legacy-meals"],hidden=[dict(kind="meal",id="rice"),dict(kind="complete",id="all")])
+                result=self.cycle()
+                row.pop("warnings")
+                row.pop("hidden")
+                row["records"]["meal","rice"]=meal
+                self.assertEqual(set(result["waitPairs"]),set(self.days))
+                self.assertEqual(self.grams(),[150,100])
+                self.assertEqual(result["legacy"],[held])
+                self.assertEqual((result["incoming"],result["outgoing"]),(0,0))
+                self.assertNotIn("upload",[q["action"] for q in self.site.calls])
+        self.tags=tags
+        self.assertEqual(self.cycle()["incoming"],2)
+        self.assertEqual(self.grams(),[200,150])
+        self.assertFalse(self.cycle()["legacy"])
+
+    def test_warning_only_read_rejects_a_stale_peer_without_exposing_a_date(self):
+        self.tags.clear()
+        def stale(q):
+            result=self.exchange(q)
+            if q["action"]=="download" and q["args"]["first"]==EARLIER:
+                result["result"]["days"][0].update(warnings=["legacy-meals"],date=BEFORE)
+            return result
+        r=auto.Cycle(self.store,self.cfg,stale).run()
+        self.assertEqual(r["invalid"],[EARLIER])
+        self.assertEqual(set(r["waitPairs"]),set(self.days))
+        self.assertFalse(r["legacy"])
+        self.assertEqual(self.grams(),[150,100])
+        self.assertEqual([q["args"]["first"] for q in self.site.calls if q["action"]=="download"],self.days)
+        self.assertNotIn("upload",[q["action"] for q in self.site.calls])
 
     def test_reject_wrong_slot_and_mismatched_food_without_one_sided_pulls(self):
         for invalid in [dict(rice(150),slot="晚餐"),

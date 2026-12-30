@@ -67,6 +67,8 @@ class Journal:
             other = {"reviews":row.get("reviews", [])} if "reviews" in args["scopes"] else {}
             if "hidden" in row:
                 other["hidden"]=row["hidden"]
+            if "warnings" in row:
+                other["warnings"]=row["warnings"]
             return {**self.policy, "result":{**args, **SITE, "days":[dict(date=day,version=version,records=values,**other)]}}
         packet, = args["days"]
         batch = args["batch"]
@@ -121,6 +123,88 @@ class Automatic(TestCase):
         state=self.store.state(self.db,2,TODAY)
         agenda=daily_tasks.timeline(self.db,2,state)
         return next(t for t in agenda["items"] if t["key"]=="training")
+
+    def test_legacy_summary_remains_unverified_on_unchanged_index_after_restart(self):
+        from types import SimpleNamespace
+        self.bind("meals","recovery")
+        self.server.records(EARLIER).update(version=1,warnings=["legacy-meals"],
+                                             hidden=[dict(kind="meal",id="old"),dict(kind="complete",id="all")])
+        self.write("meals",day=EARLIER,name="午餐",items=[dict(foodId=1,grams=100)])
+        self.write(day=EARLIER,weight=75)
+        first=self.cycle()
+        self.assertEqual(first["legacy"],[EARLIER])
+        self.assertEqual(self.server.records(EARLIER)["records"],{("metric","weightKg"):75})
+        self.store=Store(self.store.path)
+        self.server.calls.clear()
+        self.pc.report=self.cycle()
+        self.pc.reload_grant()
+        self.pc.link=SimpleNamespace(ready=True,close=lambda:None)
+        self.pc.checked_epoch=self.pc.epoch
+        self.assertEqual([q["action"] for q in self.server.calls],["index"])
+        self.assertEqual(self.pc.snapshot(True)["legacy"],[EARLIER])
+        self.assertEqual(self.pc.snapshot()["legacy"],1)
+        self.assertFalse(self.pc.snapshot()["verified"])
+        self.assertEqual(len(self.store.records(self.db,2,"meals",EARLIER,EARLIER)),1)
+        # An ordinary remote edit on a different day does not lift the hold.
+        self.server.change("metric","weightKg",76)
+        self.assertEqual(self.cycle()["legacy"],[EARLIER])
+        self.server.records(EARLIER).update(warnings=[],hidden=[])
+        self.server.change("metric","weightKg",77,EARLIER)
+        result=self.cycle()
+        self.assertFalse(result["legacy"])
+        self.assertEqual((result["incoming"],result["outgoing"]),(1,1))
+        self.assertEqual(self.cycle()["outgoing"],0)
+
+    def test_legacy_notice_obeys_new_grant_and_empty_days(self):
+        self.bind("meals","recovery")
+        self.server.records(EARLIER).update(version=1,warnings=["legacy-meals"])
+        self.assertEqual(self.cycle()["legacy"],[EARLIER])
+        self.assertEqual(self.cycle()["legacy"],[EARLIER])
+        self.policy(TODAY)
+        self.finish_policy()
+        self.server.calls.clear()
+        self.assertEqual(self.cycle()["legacy"],[])
+        self.assertEqual([q["action"] for q in self.server.calls],["index"])
+        self.policy(EARLIER,scopes=["recovery"])
+        self.finish_policy()
+        self.server.records(EARLIER).pop("warnings")
+        self.assertEqual(self.cycle()["legacy"],[])
+        with self.db:
+            auto.disable(self.db)
+        self.bind("meals")
+        self.server.records(EARLIER).update(version=2)
+        self.assertEqual(self.cycle()["legacy"],[])
+        self.assertEqual(self.cycle()["legacy"],[])
+
+    def test_legacy_notice_recovered_after_lost_receipt_and_no_data_today(self):
+        self.bind("meals")
+        self.server.records(EARLIER).update(version=1,warnings=["legacy-meals"])
+        def drop_receipt(q):
+            result=self.server(q)
+            if q["action"]=="upload":
+                self.assertFalse(q["args"]["days"][0]["changes"])
+                self.assertNotIn("legacyMeals",str(q["args"]))
+                raise auto.LinkError("offline")
+            return result
+        with self.assertRaises(auto.LinkError):
+            self.cycle(drop_receipt)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM diary_head").fetchone())
+        self.store=Store(self.store.path)
+        self.assertEqual(self.cycle()["legacy"],[EARLIER])
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO diary_dirty VALUES(2,?)",(TODAY,))
+        self.server.calls.clear()
+        self.assertEqual(self.cycle()["legacy"],[EARLIER])
+        self.assertEqual([q["action"] for q in self.server.calls],["index","download"])
+        self.assertEqual(self.server.calls[-1]["args"]["first"],TODAY)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM diary_head WHERE day=?",(TODAY,)).fetchone())
+        self.assertFalse(self.dirty())
+        with self.db:
+            sync.dispatch(self.store,self.db,2,"revoke",{"confirm":True})
+        self.assertIsNone(self.db.execute("SELECT 1 FROM diary_head").fetchone())
+        self.bind("meals")
+        self.server.records(EARLIER).update(version=1)
+        self.assertFalse(self.cycle()["legacy"])
 
     def test_ambiguous_clock_is_not_an_executable_schedule(self):
         from backend import reminders, schedule, local_agenda, activity_trends

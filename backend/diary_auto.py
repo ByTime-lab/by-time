@@ -660,7 +660,7 @@ class Cycle:
         self.store, self.cfg, self.transport = store, config, transport
         self.active = active
         self.choices = choices or {}
-        self.conflicts, self.legacy, self.invalid, self.holds = [], [], [], []
+        self.conflicts, self.legacy, self.invalid, self.holds = [], set(), [], []
         self.check_meals = []
         self.wait_pairs = []
         self.meal_pairs = {}
@@ -746,6 +746,12 @@ class Cycle:
             existing = {r["day"]:r for r in db.execute(
                 "SELECT * FROM diary_head WHERE user_id=? AND day>=?", (UID,first))}
             profile = sync.sync_scope(one(self.cfg,first),assistant=self.flags.get("assistant"))
+            # An unchanged version skips download. A prior warning still
+            # prevents the desktop from reporting all entries as verified.
+            if "meals" in self.cfg["scopes"]:
+                self.legacy.update(day for day,row in existing.items() if row["scope"]==profile and
+                                   row["version"]==versions.get(day) and
+                                   row["fingerprint"].startswith(sync.LEGACY_MEALS))
             subset = {k for s in self.cfg["scopes"] for k in records.SCOPES[s]}
             dates = set(versions) | dates_with_records(db,self.cfg) | dirty
             dates.update(day for day,kind in db.execute(
@@ -1020,6 +1026,17 @@ class Cycle:
                 approvals=diary_assistant.checked_releases(cloud,cloud.pop("releasedMeals"),day,
                                                           menu_links=extra.get("menuLinks")==1,
                                                           correction_grant=permission)
+        # A paired correction can stop before the normal comparison. Report
+        # a warning only for the requested, indexed day of this exact grant.
+        if (extra.get("mealPairs") and day in self.pair_index and isinstance(data,dict)
+                and isinstance(data.get("days"),list) and len(data["days"])==1):
+            row=data["days"][0]
+            if isinstance(row,dict) and row.get("warnings")==["legacy-meals"]:
+                sync.require_site(data)
+                require(data["account"]==self.cfg["account"] and data["origin"]==self.cfg["origin"]
+                        and sync.parse_config(data)==cfg and row.get("date")==day
+                        and type(row.get("version")) is int and row["version"]==self.latest[day])
+                self.legacy.add(day)
         return data,approvals,applied
 
     def process(self, day):
@@ -1031,8 +1048,14 @@ class Cycle:
             with self.locked() as db:
                 pending = db.execute("SELECT 1 FROM diary_outbox WHERE user_id=? AND day=?",
                                      (UID,day)).fetchone()
-            if pending and not self.resume(day):
-                self.again=True
+            if pending:
+                if not self.resume(day):
+                    self.again=True
+            elif day in self.pair_index and self.pair_index[day] not in self.meal_pairs:
+                # The reciprocal index is validated in index(). An old daily
+                # total suppresses *both* hints. Inspect this in-scope candidate
+                # for its warning only, never commit either side of the pair.
+                self.download(day)
             return
         cfg = one(self.cfg,day)
         if self.resume(day):
@@ -1099,8 +1122,8 @@ class Cycle:
                 db.execute("UPDATE diary_auto SET generation=generation+1 WHERE user_id=?", (UID,))
             if plan.get("trainingTimeHeld") and not capability_only:
                 db.execute("DELETE FROM diary_auto_window_wait WHERE user_id=? AND day=?",(UID,day))
-            if "legacy-meals" in plan["warnings"]:
-                self.legacy.append(day)
+            if "meals" in config["scopes"] and plan["version"] and "legacy-meals" in plan["warnings"]:
+                self.legacy.add(day)
             if "check-meals" in plan["warnings"] and day not in self.check_meals:
                 self.check_meals.append(day)
             if ((issues or waiting and not releases or "check-meals" in plan["warnings"])
@@ -1161,7 +1184,7 @@ class Cycle:
             checked = sync.stamp()
             db.execute("UPDATE diary_auto SET checked=? WHERE user_id=?", (checked,UID))
         return dict(checked=checked,incoming=self.incoming,outgoing=self.outgoing,conflicts=self.conflicts,
-                    invalid=self.invalid,legacy=self.legacy,holds=self.holds,checkMeals=self.check_meals,again=self.again,
+                    invalid=self.invalid,legacy=sorted(self.legacy,reverse=True),holds=self.holds,checkMeals=self.check_meals,again=self.again,
                     **({"waitAttempts":self.wait_details} if self.wait_details else {}),
                     **({"waitRetries":self.wait_retries} if self.wait_retries else {}),
                     **({"waitPairs":self.wait_pairs} if self.wait_pairs else {}),

@@ -68,6 +68,9 @@ for _event, _row in (("INSERT","NEW"),("DELETE","OLD")):
     END;
     """
 EMPTY="absent"
+# A comparable snapshot can still have the old, inseparable daily meal total.
+# Keep this local-only tag distinct from EMPTY (retry) and from a clean digest.
+LEGACY_MEALS="legacy-meals:"
 
 
 def stamp():
@@ -754,6 +757,8 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
             if plan.get("releaseRead"):
                 state["releaseRead"]=True
         state["partial"]=plan.get("partial",False) or "check-meals" in plan["warnings"]
+        if "meals" in config["scopes"] and plan["version"] and "legacy-meals" in plan["warnings"]:
+            state["legacyMeals"]=True
         require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
         db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
     return outgoing(store,db,uid,batch,True,check_fresh=False) if plans else {"batch":None,"days":[]}
@@ -873,6 +878,7 @@ def acknowledge(store,db,uid,obj):
     require(isinstance(batch,str) and KEY_RE.fullmatch(batch) and isinstance(obj.get("receipts"),list)
             and 0<len(obj["receipts"])<=31)
     done,stale,missing=[],[],[]
+    review={}
     for receipt in obj["receipts"]:
         fields(receipt,("date","version","status","batch"),("date","version","status","batch"))
         day=valid_day(receipt["date"])
@@ -936,14 +942,27 @@ def acknowledge(store,db,uid,obj):
             # A timed session may project a grouped actual into individual
             # steps plus a remainder, with the same acknowledged version.
             # Never mark that projection as read before seeing it.
+            if not state.get("auto"):
+                # A receipt acknowledges the submitted delta only. A cloud
+                # projection can still split a grouped set at the same version.
+                for reason,needed in (("training",needs_workout_readback(state)),
+                                      ("trainingTime",state.get("trainingTimeHeld")),
+                                      ("legacyMeals",state.get("legacyMeals")),
+                                      ("remaining",state.get("partial"))):
+                    if needed:
+                        review.setdefault(reason,[]).append(day)
             if needs_workout_readback(state):
                 state["partial"]=True
+            fingerprint=EMPTY
+            if not state.get("partial") and not state.get("releaseRead"):
+                fingerprint=local_digest(shaped,blocked,day)
+                if state.get("legacyMeals"):
+                    fingerprint=LEGACY_MEALS+fingerprint
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
-                       (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],
-                        EMPTY if state.get("partial") or state.get("releaseRead") else local_digest(shaped,blocked,day),stamp()))
+                       (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],fingerprint,stamp()))
             done.append(day)
         db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=? AND day=?",(uid,batch,day))
-    return dict(done=done,stale=stale,already=missing,pending=status(db,uid)["pending"])
+    return dict(done=done,stale=stale,already=missing,review=review,pending=status(db,uid)["pending"])
 
 
 def dispatch(store,db,uid,action,payload):

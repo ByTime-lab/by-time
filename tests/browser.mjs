@@ -83,6 +83,9 @@ try {
     pending.set(n,{ok,no,timer});ws.send(JSON.stringify({id:n,method,params}));});
   const js=async(expression)=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
     if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value};
+  // A reload clears page-level download mocks. Never leave a synthetic diary,
+  // photo or export in the user's default downloads directory.
+  await send('Browser.setDownloadBehavior',{behavior:'deny'});
   await send('Network.enable');await send('Runtime.enable');await send('Page.enable');await send('Emulation.setLocaleOverride',{locale:'zh-CN'});
   if (!onboarding) {
     await send('Page.addScriptToEvaluateOnNewDocument',{source:`
