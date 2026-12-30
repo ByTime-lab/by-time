@@ -6,7 +6,9 @@
   const symbols = {training:'barbell',recovery:'heart',measure:'scale',bed:'moon'};
   const meal = task => !symbols[task.key];
   const button = (key, label, text, cls='') => `<button class="${cls}" type="button" data-task-do="${key}" aria-label="${label}" title="${label}">${text}</button>`;
-  let pinned, owner;
+  let pinned, owner, selectedWhilePending;
+  const pending=t=>t?.status==='planned'||t?.status==='active';
+  function followTime(){pinned=null;selectedWhilePending=false}
   function panel(ctx, task) {
     const {agenda:a,workouts,profile,energyDay,metrics,today} = ctx.state;
     const w = workouts.find(x=>x.id===a.exercise);
@@ -35,7 +37,8 @@
         intake==null?(budget?.mealCount?'已记餐食，热量待补':'今日摄入待记录'):
         (partial?'已知摄入 ':budget?.estimated?'估算摄入 ':'已摄入 ')+kcal(intake)+(partial?'，其余待补':'');
       if(budget?.reserved?.kcal>0)detail+=' · 已预留 '+kcal(budget.reserved.kcal);
-      action=task.mealStatus==='planned'?'核对用餐计划':'选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
+      action=task.actual?'查看记录':task.mealStatus==='planned'?'核对用餐计划':'选择餐食';
+      extra=button('manual','手动记录'+task.label,task.actual?'再记一份':'手动记录','task-secondary');
     }else if(task.key==='bed'){
       detail=`待处理 ${a.items.filter(x=>x!==task&&x.status==='planned').length} 项`;
       action='完成就寝安排';
@@ -57,7 +60,14 @@
   }
   function render(ctx){
     const {mode,state:s}=ctx, a=s.agenda;
-    if(owner!==mode+s.today){owner=mode+s.today;pinned=null}
+    if(owner!==mode+s.today){owner=mode+s.today;followTime()}
+    // A selected pending task yields to the agenda when completed, even on another screen.
+    // Deliberately selecting an already finished task is a request to review it.
+    if(pinned){
+      const selected=a.items.find(t=>t.key===pinned);
+      if(!selected||selectedWhilePending&&!pending(selected))followTime();
+      else selectedWhilePending=pending(selected);
+    }
     const task=a.items.find(t=>t.key===(pinned||a.current));
     const items=a.items.map(t=>{
       const title=esc(t.label),active=t===task;
@@ -73,6 +83,10 @@
     const {agenda:a}=ctx.state;
     if(!t)return ctx.navigate('insights');
     if(meal(t)){
+      if(!manual&&t.actual){
+        window.ByTimeNutrition.selectDate(ctx,ctx.state.today,'details',null,t.mealId);
+        return ctx.navigate('nutrition');
+      }
       if(!manual&&t.mealStatus==='planned'){
         window.ByTimeNutrition.selectDate(ctx,ctx.state.today,t.key);
         return ctx.navigate('nutrition');
@@ -92,7 +106,7 @@
   async function save(ctx,t,patch,modal){
     try{
       await ctx.api('daily-task?date='+ctx.state.today,{method:'PUT',body:JSON.stringify({task:t.key,revision:t.revision,...patch})});
-      modal?.finish();pinned=null;await ctx.refresh();
+      modal?.finish();followTime();await ctx.refresh();
     }catch(e){if(modal?.dialog.open)modal.error(e.message);else ctx.toast(e.message)}
   }
   function options(ctx,t,editTime){
@@ -141,7 +155,8 @@
       const key=el.closest('[data-daily-item]')?.dataset.dailyItem||layout.querySelector('[data-current-task]').dataset.currentTask;
       const t=ctx.state.agenda.items.find(x=>x.key===key),op=el.dataset.taskDo;
       if(op==='select'||op==='auto'){
-        pinned=op==='auto'?null:key;
+        if(op==='auto')followTime();
+        else{pinned=key;selectedWhilePending=pending(t)}
         const chosen=pinned||ctx.state.agenda.current;
         layout.querySelector('.task-stage').outerHTML=panel(ctx,ctx.state.agenda.items.find(x=>x.key===chosen));
         layout.querySelectorAll('[data-daily-item]').forEach(row=>{
@@ -157,5 +172,5 @@
       else options(ctx,t,op==='time');
     };
   }
-  window.ByTimeDaily=Object.freeze({render,bind,execute,options});
+  window.ByTimeDaily=Object.freeze({render,bind,execute,options,followTime});
 })();

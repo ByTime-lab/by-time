@@ -244,6 +244,7 @@
       button.disabled=true;
       try{
         await api('demo/time',{method:'POST',body});
+        window.ByTimeDaily.followTime();
         await refresh();
       }catch(error){toast(error.message)}
       finally{button.disabled=false}

@@ -140,7 +140,11 @@ def timeline(db, uid, state, now=None, clocks=None):
     meal_tasks = _meal_tasks(db, uid, selected)
     revisions = _revisions(db, uid, selected, changes, clocks, meal_tasks)
     readings = next((x for x in state['metrics'] if x['date'] == selected), {})
-    meals = {MEAL_LABELS.get(m['name']) for m in state['meals'] if m['date'] == selected}
+    meals = {}
+    for meal in state['meals']:
+        slot = MEAL_LABELS.get(meal['name'])
+        if slot and meal['date'] == selected:
+            meals.setdefault(slot, []).append(meal.get('id'))
     attempted = any(w['date'] == selected and w.get('failed') for w in state['workouts'])
     rows = [w for w in state['workouts'] if w['date'] == selected and not w.get('failed')]
     first = {}
@@ -177,6 +181,8 @@ def timeline(db, uid, state, now=None, clocks=None):
                              mealStatus=meal_status, revision=revisions[key]))
         if held:
             timeline[-1]['timeHeld'] = True
+        if key in meals and len(meals[key]) == 1 and meals[key][0] is not None:
+            timeline[-1]['mealId'] = meals[key][0]
     timeline.sort(key=lambda t: (bool(t.get('timeHeld')),t['time']))
     pending = [i for i in timeline if i['status'] in ('planned','active')]
     def priority(item):

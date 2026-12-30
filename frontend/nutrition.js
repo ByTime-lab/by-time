@@ -66,14 +66,16 @@
   function previewDishes(foods,limit){
     return foods.slice(0,limit).map(name=>'<span>'+html(name)+'</span>').join('');
   }
-  function selectDate(ctx,value,focusPlan=null,fromActivity=null){
+  function selectDate(ctx,value,focusPlan=null,fromActivity=null,mealId=null){
     if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(epoch(value))||iso(epoch(value))!==value)return;
     const selected=mins(value,todayOf(ctx));
     const p=newPrefs(ctx);
     const lookedUp=fromActivity&&[1,7,28].includes(fromActivity.days)&&fromActivity.end<=p.today
       &&selected<=fromActivity.end&&selected>=shift(fromActivity.end,1-fromActivity.days);
+    const exact=Number.isSafeInteger(mealId)&&ctx.state.meals.some(m=>m.id===mealId&&m.date===selected);
     Object.assign(p,{selected,month:monthOf(selected),end:lookedUp?fromActivity.end:selected,
-      focusPlan,fromActivity:!!lookedUp,opened:null});
+      focusPlan:exact?null:focusPlan,fromActivity:!!lookedUp,
+      opened:exact?{date:selected,id:mealId,index:0,focus:true}:null});
     if(lookedUp){p.span=fromActivity.days;p.metric='kcal'}
   }
   // Day history and next-meal previews render the same server projection.

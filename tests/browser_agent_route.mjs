@@ -74,11 +74,13 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   await press('[data-da-sleep]');
   await press('[data-da-lock]');
   assert.deepEqual(await state(),before);
+  await shot('agent-route-choice-390');
   await press('[data-da-apply]');
   await shown('[data-da-undo]');
   const arranged=await state();
   assert.deepEqual([arranged.clock,arranged.minutes,arranged.sleep],['19:30',35,5.5]);
   assert.deepEqual(arranged.rows.map(w=>w.sets),[3,3,2,1]);
+  await shot('agent-route-receipt-390');
   await press('[data-da-done]');
   await press('[data-daily-item=lunch] [data-task-do=select]');
   await press('[data-current-task=lunch] [data-task-do=execute]');
@@ -86,13 +88,14 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   if(!await see(card+'[data-menu-half="0"]'))await press(card+'summary');
   await press(card+'[data-menu-half="0"]');
   await match(card+'[data-menu-preview]',/349 千卡/);
+  await shot('agent-route-half-390');
   confirmOnce(/确认已吃过 .*349 千卡.*午餐/);
   await press(card+'[data-menu-action=eat]');
   await match('.nut-kcal',/860\.4/);
   const lunch=await state();
   assert.equal(lunch.lunch.length,1);
   await press('[data-receipt=close]');
-  const change=async()=>{
+  const change=async(capture=false)=>{
     const id=lunch.lunch[0];
     await press('[data-n-source="'+id+'"]');
     await press('[data-rv-row="'+id+'"] [data-n-portion="0"]');
@@ -100,6 +103,7 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
     await fill('dialog [data-items] [data-grams]',150);
     await fill('dialog [data-dish-amount-source="0"]','weighed');
     await match('.meal-day-preview summary',/918\.4 千卡/);
+    if(capture)await shot('agent-route-weigh-390');
     await press('dialog button[type=submit]');
     await match('.nut-kcal',/918\.4/);
     const s=await state();
@@ -107,7 +111,7 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
     assert.deepEqual([s.b.actual.kcal,s.b.reserved.kcal,s.b.available.kcal],[918.4,474,807.6]);
     assert.equal(s.minutes,35);
   };
-  await change();
+  await change(true);
   await press('[data-receipt=undo]');
   await match('.nut-kcal',/860\.4/);
   assert.deepEqual((await state()).lunch,lunch.lunch);
@@ -119,6 +123,19 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   }
   await send('Page.navigate',{url:url+'/#home'});
   await shown(pick);
+  assert.equal(await see('[data-current-task=lunch]'),false,'已记入午餐，首页应继续安排待办');
+  await shown('[data-current-task="'+(await state()).agenda.current+'"]');
+  await press('[data-daily-item=lunch] [data-task-do=select]');
+  const reviewLunch='[data-current-task=lunch] [data-task-do=execute]';
+  await match(reviewLunch,/查看记录/);
+  await press(reviewLunch);
+  await wait(()=>js('document.activeElement?.dataset.rvRow==="'+lunch.lunch[0]+'"'),'查看午餐应定位唯一一条实吃记录');
+  await shown('[data-rv-row="'+lunch.lunch[0]+'"] details[open] [data-n-portion]');
+  await shot('agent-route-return-390');
+  assert.deepEqual((await state()).lunch,lunch.lunch);
+  await send('Page.navigate',{url:url+'/#home'});
+  await shown(pick);
+  await press('[data-task-do=auto]');
   await match(banner+' button',/跳到开练.*19:30/);
   const jump=clock=>js(`fetch('/api/demo/time?mode=demo',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({date:${JSON.stringify(before.day)},clock:${JSON.stringify(clock)}})}).then(r=>r.status)`);
@@ -127,7 +144,10 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   await view(320,780);
   await language('跳到开练窄屏');
   await view(390,844);
+  await js('window.scrollTo({top:0,behavior:"instant"})');
   await shot('agent-route-jump-390');
+  await press('[data-daily-item=lunch] [data-task-do=select]');
+  await shown('[data-current-task=lunch]');
   await press(banner+' button');
   await match(banner+' b',/19:30/);
   const now=await state();
@@ -137,11 +157,10 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   assert.deepEqual(now.lunch,lunch.lunch);
   assert.equal(await see(banner+' button'),false);
   assert.equal(await jump('19:30'),409,'只可向前跳到今天未开始的训练');
-  await send('Page.reload');
-  await match(banner+' b',/19:30/);
-  await shown(pick);
-  await press(pick);
   const start='[data-current-task=training] [data-task-do=execute]';
+  await match(start,/开始训练/);
+  await match('[data-current-task=training] .task-line',/19:30.*35 分钟/);
+  await shot('agent-route-start-390');
   const done='[data-focus-complete]',skip='[data-focus-do=skip]';
   await press(start);
   for(let i=1;i<=4;i++){
