@@ -141,14 +141,14 @@ class DesktopHTTPServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def desktop_service(paths, port, store=None, relay=None):
+def desktop_service(paths, port, store=None, relay=None, *, handler=DesktopHandler):
     try:
-        server = DesktopHTTPServer(("127.0.0.1", port), DesktopHandler)
+        server = DesktopHTTPServer(("127.0.0.1", port), handler)
     except OSError as error:
         raise StartupError("port") from error
     with server:
         server.diary_relay = relay or BrowserRelay()
-        server.RequestHandlerClass = partial(DesktopHandler, store=store or Store(paths.database), cache_dir=paths.cache)
+        server.RequestHandlerClass = partial(handler, store=store or Store(paths.database), cache_dir=paths.cache)
         service = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, name="ByTimeDesktopHTTP")
         service.start()
         try:
@@ -175,7 +175,7 @@ def has_webview2():
     return False
 
 
-def show_window(paths, port):
+def show_window(paths, port, *, handler=DesktopHandler):
     if sys.platform != "win32":
         raise StartupError("platform")
     if not has_webview2():
@@ -191,7 +191,7 @@ def show_window(paths, port):
     icon = WEB / "brand.ico"
     store = Store(paths.database)
     relay = BrowserRelay()
-    with desktop_service(paths, port, store, relay) as url:
+    with desktop_service(paths, port, store, relay, handler=handler) as url:
         window = webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
                                       background_color="#111312", text_select=True)
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
@@ -281,7 +281,7 @@ def desktop_diagnostics(log_file):
             logging.disable(previous_level)
 
 
-def main(argv=None):
+def main(argv=None, *, handler=None):
     parser = DesktopArguments(prog="步时", description="打开步时桌面版。", allow_abbrev=False)
     parser.add_argument("--port", type=desktop_port, default=DESKTOP_PORT)
     parser.add_argument("--data-dir", help="存放步时数据的目录。")
@@ -295,7 +295,10 @@ def main(argv=None):
         with desktop_temporary_directory(paths.temporary):
             log_file = cache_subdirectory(paths.cache, "desktop.log")
             with desktop_diagnostics(log_file):
-                show_window(paths, args.port)
+                if handler is None:
+                    show_window(paths, args.port)
+                else:
+                    show_window(paths, args.port, handler=handler)
     except StartupError as error:
         show_error(str(error))
         return 1

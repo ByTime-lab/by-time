@@ -6,7 +6,8 @@
   const read=(k,f)=>{try{return localStorage.getItem(k)||f}catch{return f}};
   const save=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
   const disposable=document.documentElement.hasAttribute('data-disposable');
-  let mode=!disposable&&read('bytime-mode','demo')==='personal'?'personal':'demo',state=null,period=30,revision=0,noticeTimer;
+  const initialMode=document.documentElement.hasAttribute('data-training-preview')?'personal':'demo';
+  let mode=!disposable&&read('bytime-mode',initialMode)==='personal'?'personal':'demo',state=null,period=30,revision=0,noticeTimer;
   const route=()=>{const k=location.hash.slice(1);return Object.hasOwn(pages,k)?k:'home'};
   const navigate=k=>{if(Object.hasOwn(pages,k)){if(route()===k)render();else location.hash=k}};
   const n=(v,d=0)=>Number.isFinite(Number(v))?Number(v).toLocaleString('zh-CN',{maximumFractionDigits:d}):'—';

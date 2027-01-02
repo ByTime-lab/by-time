@@ -1,10 +1,14 @@
 [CmdletBinding()]
 param(
     [switch] $InstallDependencies,
-    [switch] $StageOnly
+    [switch] $StageOnly,
+    [switch] $TrainingChatPreview
 )
 
 $ErrorActionPreference = 'Stop'
+if ($TrainingChatPreview -and !$StageOnly) {
+    throw '训练对话测试包只能在独立暂存目录构建。请同时使用 -StageOnly。'
+}
 $root = Split-Path -Parent $PSScriptRoot
 $cacheRoot = Join-Path $root '.cache'
 $buildRoot = Join-Path $cacheRoot 'desktop-build'
@@ -63,9 +67,14 @@ try {
         '--add-data', ((Join-Path $root 'frontend') + ':frontend'),
         '--add-data', ((Join-Path $root 'data') + ':data'),
         '--exclude-module', 'cefpython3', '--exclude-module', 'PyQt5',
-        '--exclude-module', 'PyQt6', '--exclude-module', 'PySide6',
-        (Join-Path $root 'desktop.py')
+        '--exclude-module', 'PyQt6', '--exclude-module', 'PySide6'
     )
+    if ($TrainingChatPreview) {
+        $options += @('--add-data', ((Join-Path $root 'tests/training_chat_sample.json') + ':tests'),
+                      (Join-Path $root 'desktop_training_preview.py'))
+    } else {
+        $options += (Join-Path $root 'desktop.py')
+    }
     & $python.Source @prefix -m PyInstaller @options
     if ($LASTEXITCODE -ne 0) { throw 'Windows 桌面打包失败。' }
     if (!(Test-Path -LiteralPath (Join-Path $release 'ByTime.exe') -PathType Leaf)) {

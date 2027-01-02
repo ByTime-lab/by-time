@@ -92,6 +92,23 @@ await runBrowser(async ({js,send,view,wait,click,fill,shot,url,sleep})=>{
   }
   assert.equal((await importPlan(preview)).alreadyImported,true);
   await click('.tc-dialog [data-close]');
+  const imported=await api('state');
+  await click('[data-action=training-import]');
+  await js(`(()=>{const kind=document.querySelector('[data-import-kind]');kind.value='plan';
+    kind.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  await fill('[data-import-text]',bt);
+  await click('[data-import-preview]');
+  await wait(async()=>await count('[data-import-row]')===9,'导入窗口没有还原九行训练单');
+  const detail=i=>js(`document.querySelector('[data-import-row="'+${i}+'"] summary').innerText`);
+  assert.match(await detail(5),/115 公斤.*3 组 × 4 次.*重新建立腹压.*7–7.5 级.*210 秒/);
+  assert.match(await detail(6),/停顿卧推[\s\S]*胸口停1–2 秒.*150 秒/);
+  assert.match(await detail(7),/停顿深蹲[\s\S]*底部停2 秒.*150 秒/);
+  assert.match(await detail(8),/悍马机大剪刀下拉/);
+  assert.equal(await js(`document.querySelector('[data-import-row="4"] [data-import-field=phase]').value`),'top');
+  assert.equal(await js(`document.querySelector('[data-import-row="5"] [data-import-field=phase]').value`),'backoff');
+  assert.deepEqual((await api('state')).workouts,imported.workouts);
+  await shot('training-chat-bt-preview');
+  await click('.work-import-dialog [data-close]');
   await open();
   assert.equal(await count('[data-tc-row]'),9);
   await say('怎么把 115 改到 120 了？');

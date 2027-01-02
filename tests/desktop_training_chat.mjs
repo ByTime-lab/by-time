@@ -3,6 +3,60 @@ import assert from 'node:assert/strict';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
+export async function trainingPreview({project,openWindow,quitWindow,command,evaluate:js,waitFor}){
+  const output=join(project,'test-results');
+  await mkdir(output,{recursive:true});
+  for(const first of [true,false]){
+    await openWindow();
+    await js(`document.querySelector('[data-intro-experience="experienced"]')?.click()`);
+    assert.equal(await js(`document.querySelector('#identity-mode').textContent`),'个人空间');
+    assert.equal(await js(`document.documentElement.hasAttribute('data-training-preview')`),true);
+    await js(`document.querySelector('[data-action=training-chat]').click()`);
+    await waitFor(()=>js(`!!document.querySelector('[data-tc-date]')`),'普通测试包未能打开独立档案');
+    assert.equal(await js(`document.querySelectorAll('[data-tc-row]').length`),0);
+    assert.equal(await js(`document.querySelectorAll('.tc-answer').length`),first?0:1);
+    if(first){
+      await writeFile(join(output,'training-desktop-empty.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      await js(`document.querySelector('[data-tc=quick-0]').click()`);
+      await waitFor(()=>js(`!!document.querySelector('.tc-answer')`),'没有本机回执');
+      assert.equal(await js(`document.querySelector('.tc-by small').textContent`),'本机');
+    }
+    await quitWindow();
+  }
+  console.log('测试包首次空白个人空间、隔离数据库、快捷查看和跨进程接续通过');
+}
+
+export async function trainingDemo({project,openWindow,quitWindow,command,evaluate:js,waitFor}){
+  const output=join(project,'test-results');
+  await mkdir(output,{recursive:true});
+  const sample=JSON.parse(await readFile(join(project,'tests','training_chat_sample.json'),'utf8'));
+  const shot=async name=>writeFile(join(output,name+'.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  const read=()=>js(`fetch('/api/training-chat?mode=demo',{headers:{'X-ByTime':'training-chat'}}).then(r=>r.json())`);
+  for(const first of [true,false]){
+    await openWindow();
+    await waitFor(()=>js(`!!document.querySelector('[data-disposable-label]')`),'缺少临时演示标识');
+    assert.equal(await js(`fetch('/api/state?mode=personal').then(r=>r.status)`),403);
+    assert.equal((await read()).total,21);
+    assert.equal((await read()).messages.length,0);
+    if(first){
+      await shot('training-desktop-home');
+      await js(`document.querySelector('[data-action=training-chat]').click()`);
+      await waitFor(()=>js(`document.querySelectorAll('[data-tc-row]').length===10`),'没有十行原计划');
+      assert.equal(await js(`!!document.querySelector('[data-tc-engine]')`),false);
+      let count=0;
+      for(const turn of sample.turns){
+        await js(`document.querySelector('[data-tc-input]').value=${JSON.stringify(turn)};document.querySelector('[data-tc=send]').click()`);
+        count++;
+        await waitFor(()=>js(`document.querySelectorAll('.tc-answer').length===${count}&&!document.querySelector('[data-tc=send]').disabled`),'临时对话没有完成');
+        if(count===3)await shot('training-desktop-demo');
+      }
+      assert.equal((await read()).savedText,sample.expected);
+    }
+    await quitWindow();
+  }
+  console.log('临时演示包已验证，个人入口隔离、四轮训练、退出后重新生成样例通过');
+}
+
 export async function trainingChat({project, fixture, day, url, run, environment, openWindow, quitWindow,
                                    waitFor, command, evaluate:js, sleep, live}) {
   const sample=JSON.parse(await readFile(join(project,'tests','training_chat_sample.json'),'utf8'));
@@ -140,8 +194,29 @@ export async function trainingChat({project, fixture, day, url, run, environment
     await click('[data-tc=start]');
     await wait('.focus-rest');
     await shot('resumed');
+    await click('[data-focus-do=skip]');
+    await wait('[data-focus-complete]:enabled');
+    await click('[data-focus-do=chat]');
+    await wait('[data-tc-row]');
+    await engine('local');
+    const checkStep=async weight=>{
+      const view=await read();
+      assert.equal(view.completed,2,'热身和一次实做各计一组');
+      assert.deepEqual(view.rows.filter(r=>r.setRole==='backoff').map(r=>
+        [r.done,r.weight,r.sets,r.actual?.reps,r.actual?.effort]),
+        [[true,115,1,4,9],[false,weight,2,undefined,undefined]]);
+    };
+    await say(5,sample.record);
+    await checkStep(110);
+    await shot('record');
+    await say(6,sample.record);
+    await checkStep(110);
+    await click('.tc-tools [data-tc=undo]');
+    await submitted(7);
+    await checkStep(115);
+    await shot('undo');
     await quitWindow();
-    console.log('Windows 窗口四轮对话、中文组合输入、换行、系统剪贴板、TXT、托盘退出再开及训练接续通过',output);
+    console.log('Windows 窗口四轮对话、中文组合输入、换行、系统剪贴板、TXT、托盘重开、训练接续、实做去重和撤销余组通过',output);
   }catch(e){
     await shot('failed').catch(()=>{});
     console.error('测试目录',output);
