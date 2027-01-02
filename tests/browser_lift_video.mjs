@@ -110,6 +110,11 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   await clickLv('apply');await waitIdle();
   assert.match(await getText(),/重叠/);
   await clickLv('cancel-edit');
+  assert.equal(await exists('[data-lv=set-ai]'),false);
+  await clickLv('set');await waitIdle();
+  assert.match(await getText(),/本机对比.*尚未请 GPT 看图/s);
+  assert.equal(await js('document.querySelectorAll(".ls-gallery canvas").length'),8);
+  await clickLv('single');
   await js(`Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copiedText=value}}});
     const create=URL.createObjectURL.bind(URL);
     URL.createObjectURL=blob=>{window.lastExport=blob;return create(blob)};
@@ -139,6 +144,18 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
     window.pywebview={api:{
       review_lift:async(data,id)=>{
         testCalls.push({data,id});
+        if(data.scope==='set'){
+          const setReport={
+            focus:[{kind:'check',title:'看髋和杠的起点',a:{rep:2,stage:1},b:{rep:2,stage:2},
+              observation:'模拟画面没有人体。',cue:'核对髋和肩是否一起上升。',verify:'离地时对照肩髋和杠铃。'}],
+            reps:[1,2].map(rep=>({rep,stage:2,posture:'合成测试没有姿势信息。'})),
+            fatigue:{early:1,late:2,stage:2,visible:'缺少人体关节。',tempo:'只能对比时间。',state:'unclear'},
+            camera:{view:'无法判断方位。',issue:'人物不可见。',impact:'无法比较肩和髋。',fix:'在髋高正侧面补拍。'}
+          };
+          if(window.holdSet)return new Promise(resolve=>window.finishSynthetic=()=>resolve({setReport}));
+          if(window.badSet)setReport.reps.pop();
+          return {setReport};
+        }
         if(testCalls.length===1)return {report:answer};
         return new Promise(resolve=>window.finishSynthetic=()=>resolve({report:answer}));
       },
@@ -176,6 +193,64 @@ await runBrowser(async({js,send,view,click,wait,fill,shot,language,url,sleep})=>
   await clickLv('stop');await waitIdle();
   assert.equal(await js('testStops[0]===testCalls[1].id'),true);
   assert.equal(await exists('.lv-coach'),false);
+  await clickLv('add');await times([1.07,1.29,1.54,1.86]);await clickLv('apply');await waitIdle();
+  assert.equal(await js('testCalls.length'),2);
+  assert.match(await getText(),/预览后确认一次.*8 张/s);
+  await clickLv('set-ai');await waitIdle();
+  assert.equal(await js('testCalls.length'),3);
+  assert.ok(await js(`(()=>{
+    const x=testCalls[2].data;
+    return x.scope==='set'&&x.confirm&&x.reps.length===2&&x.reps.every((r,i)=>
+      !('confirm' in r)&&r.frames.length===4&&r.frames[0].time===[.1,1.07][i]&&
+      r.frames.every(f=>f.rgb.length===4*f.width*f.height))&&!JSON.stringify(x).includes('synthetic');
+  })()`));
+  assert.match(await getText(),/看髋和杠的起点.*下次这样做.*自检.*后程有没有变形.*逐次对比.*机位与遮挡/s);
+  assert.equal(await js('document.querySelector("[data-lv-scope]").value'),'brief');
+  assert.match(await js('document.querySelector(".lv-overlay").textContent'),/第 2 次 · 预拉/);
+  await click('.ls-row-link');
+  assert.match(await js('document.querySelector(".lv-overlay").textContent'),/第 1 次 · 起拉离地/);
+  await width();await shot('lift-set-result');
+  await view(360,780);await width();await shot('lift-set-narrow');await view(1366,875);
+  await js(`Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{window.setCopy=t}}});
+    const objectUrl=URL.createObjectURL.bind(URL);
+    URL.createObjectURL=blob=>{window.setExport=blob;return objectUrl(blob)};
+    HTMLAnchorElement.prototype.click=function(){window.setName=this.download};void 0`);
+  await clickLv('copy');await waitIdle();
+  assert.match(await js('window.setCopy'),/整组 2 次.*看髋和杠的起点.*机位与遮挡/s);
+  // Only the simulated local download and manual retiming in this disposable
+  // profile. There is no native bridge or external service in this suite.
+  await js(`window.localPrompts=[];window.confirm=message=>{
+    localPrompts.push(message);return /8 张裁切图|修改时点或次数后需要重新解读整组/.test(message)
+  };void 0`);
+  await clickLv('save');await waitIdle();
+  assert.match(await js('localPrompts[0]'),/8 张裁切图/);
+  assert.match(await js('window.setName'),/整组简报/);
+  assert.deepEqual(await js(`window.setExport.text().then(t=>{
+    const html=new DOMParser().parseFromString(t,'text/html');
+    return [html.querySelectorAll('.ls-gallery img').length,html.querySelectorAll('script').length,
+      html.querySelectorAll('.ls-action img').length,t.includes('synthetic')];
+  })`),[8,0,2,false]);
+  await clickLv('single');await clickLv('set');await waitIdle();
+  assert.equal(await js('testCalls.length'),3);
+  assert.ok(await exists('.ls-action'));
+  await clickLv('single');await clickLv('edit');
+  await fill('[data-lv-time="1"]',.32);
+  await clickLv('apply');await waitIdle();
+  assert.match(await js('localPrompts[1]'),/重新解读整组/);
+  assert.ok(await visible('[data-lv=set-ai]'));
+  await clickLv('set');await waitIdle();
+  assert.equal(await exists('.ls-action'),false);
+  await js('window.badSet=true');
+  await clickLv('set-ai');await waitIdle();
+  assert.equal(await exists('.ls-action'),false);
+  assert.match(await getText(),/不完整/);
+  await js('window.badSet=false;window.holdSet=true');
+  await clickLv('set-ai');await wait(()=>js('testCalls.length===5'),'整组未启动等待');
+  await clickLv('stop');await waitIdle();
+  assert.equal(await js('testStops[1]===testCalls[4].id'),true);
+  assert.equal(await exists('.ls-action'),false);
+  assert.equal(await js('testCalls.length'),5);
+  console.log('通过 整组单次请求、逐次对比、图片定位、整组导出与时点修订、拒绝残缺结果、停止与迟到响应。');
   await click('.lv-dialog [data-close]');
   assert.equal(await js("fetch('/api/state?mode=personal').then(r=>r.json()).then(x=>x.workouts.length)"),0);
   console.log('通过 临时个人空间的模拟解读、机位字段、改帧失效、取消与迟到响应。');

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
 import {mkdir,writeFile} from 'node:fs/promises';
 
-export async function liftReport({project,openWindow,quitWindow,command,evaluate:js,waitFor,cancelConsent}){
+export async function liftReport({project,openWindow,quitWindow,command,evaluate:js,waitFor,cancelConsent,cancelSetConsent}){
   const source=process.env.BYTIME_LIFT_FIXTURE;
   const dest=join(project,'test-results');
   const query=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -38,11 +38,21 @@ export async function liftReport({project,openWindow,quitWindow,command,evaluate
       diameter:null,duration:1,speed:null,peak:null,relative:null,flags:['missing'],
       frames:[.1,.5,1,1.5].map(time=>({time,width:260,height:520,rgb:btoa(' '.repeat(260*520*3)),
         angles:{elbow:null,arm:null,trunk:null,hip:null,knee:null,shin:null},hidden:[],estimated:false}))};
+    window.syntheticLift=offer;
     window.liftCancelled=window.pywebview.api.review_lift(offer,crypto.randomUUID());
   })()`);
   await waitFor(cancelConsent,'没有弹出动作报告的系统确认窗口。',20000);
   assert.match(await js('window.liftCancelled.then(r=>r.error)'),/未发送/);
   console.log('通过 原生窗口四帧预览与取消，未调用模型');
+  await js(`(()=>{
+    const {confirm,...row}=window.syntheticLift;
+    const reps=Array.from({length:5},(_,n)=>({...row,midProgress:null,
+      frames:row.frames.map(frame=>({...frame,time:frame.time+n*3}))}));
+    window.setCancelled=window.pywebview.api.review_lift({scope:'set',confirm:true,reps},crypto.randomUUID());
+  })()`);
+  await waitFor(cancelSetConsent,'没有弹出整组动作系统确认窗口。',24000);
+  assert.match(await js('window.setCancelled.then(r=>r.error)'),/未发送整组/);
+  console.log('通过 原生整组预览及取消，五排二十张合成画面，没有调用模型');
   if(source){
     const begin=Date.now();
     const {root}=await command('DOM.getDocument');
@@ -69,6 +79,18 @@ export async function liftReport({project,openWindow,quitWindow,command,evaluate
     assert.equal(await failure(),'');
     const total=await js('document.querySelectorAll(".lv-picks button").length');
     assert.equal(total,Number(process.env.BYTIME_LIFT_EXPECTED||1),'自动识别次数不符');
+    if(total>1){
+      assert.equal(await visible('[data-lv=set-ai]'),true);
+      await click('[data-lv=set]');
+      await waitFor(idle,'本机整组提取超时。',240000);
+      assert.equal(await failure(),'');
+      assert.deepEqual(await js(`['.ls-comparison tbody tr','.ls-gallery .ls-frame canvas','.ls-action']
+        .map(s=>document.querySelectorAll(s).length)`),[total,4*total,0]);
+      assert.equal(await js('document.querySelector("[data-lv-scope]").value'),'brief');
+      await click('.ls-row-link');
+      await click('[data-lv=single]');
+      assert.equal(await visible('[data-lv=ai]'),true);
+    }
     const summary=[];
     let tagged=0;
     for(let i=0;i<total;i++){

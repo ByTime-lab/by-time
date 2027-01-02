@@ -143,12 +143,18 @@
         // plateau itself, not by the next frame where a hip is detected.
         const lock=scaled?b:closest(finishPos.filter(aligned),b.time);
         const mid=p.slice(start+1,end).filter(q=>q.y<bottom.y-travel*.22&&q.y>top.y+travel*.12);
-        const candidates=mid.filter(q=>q.raw.pts.knee&&abs(q.raw.pts.knee.y-(q.y+q.dy))<.026);
-        const midPt=closest(candidates,a.time+dt*.58)||closest(mid,a.time+dt*.55)||p[round((start+end)/2)];
+        // Compare the same part of the upward travel across repetitions.
+        // A knee inferred behind a plate is not evidence of knee passage.
+        const target=a.y+.60*(b.y-a.y);
+        const midPt=scaled&&mid.length
+          ?mid.reduce((best,q)=>abs(q.y-target)<abs(best.y-target)?q:best)
+          :closest(mid,a.time+dt*.55)||p[round((start+end)/2)];
+        const knee=midPt.m.pts.knee;
+        const crossing=scaled&&!!knee&&abs(knee.y-(midPt.y+midPt.dy))<.026;
         const pre=picked(startPos,a.time-.33,.27,max(0,a.time-.65),a.time-.06);
         if(max(frames[0].time,pre)<a.time&&midPt.time>a.time&&midPt.time<lock.time){
           const times=[max(frames[0].time,pre),a.time,midPt.time,lock.time];
-          reps.push({times,source:scaled?'plate':'wrist',crossing:!!candidates.length,manual:false});
+          reps.push({times,source:scaled?'plate':'wrist',crossing,manual:false});
         }
       }
       if(travel>scale*.85)i=max(i,k-1);

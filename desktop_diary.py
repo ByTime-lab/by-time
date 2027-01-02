@@ -398,13 +398,17 @@ class DesktopDiary:
         return event is not None
 
     def review_lift(self, data, request_id):
-        """A separate, single-use native decision for exactly four video stills."""
+        """One native decision per request, for one repetition or the whole set."""
         from backend import desktop_lift_model as model
         from backend.lift_decode import KEY
         if not isinstance(request_id,str) or not KEY.fullmatch(request_id):
             return {"error":model.REJECTED}
         epoch = self.epoch
         stop = Event()
+        whole = isinstance(data,dict) and data.get('scope')=='set'
+        prompt = model.confirm_window
+        if whole:
+            from backend.desktop_lift_set import confirm_window as prompt
 
         def active():
             return self.personal and not self.closed and self.epoch==epoch and not stop.is_set()
@@ -415,7 +419,7 @@ class DesktopDiary:
             def show():
                 try:
                     if active() and self.local() and self.host.Visible:
-                        accepted.append(model.confirm_window(self.host,images,caption)
+                        accepted.append(prompt(self.host,images,caption)
                                         and self.local() and self.host.Visible)
                 except Exception:
                     accepted.clear()

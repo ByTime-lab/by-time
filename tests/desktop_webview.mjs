@@ -180,7 +180,8 @@ try {
   } else if (process.argv[3] === '--lift-report') {
     const { liftReport } = await import('./desktop_lift_report.mjs');
     await liftReport({project, fixture, openWindow, quitWindow, command, evaluate, waitFor,
-      cancelConsent:()=>native('cancel-lift-consent', child.pid)});
+      cancelConsent:()=>native('cancel-lift-consent', child.pid),
+      cancelSetConsent:()=>native('cancel-set-consent', child.pid)});
   } else if (demoChat) {
     const { trainingDemo } = await import('./desktop_training_chat.mjs');
     await trainingDemo({project, openWindow, quitWindow, command, evaluate, waitFor});

@@ -36,7 +36,8 @@ INSTRUCTIONS = """你为成年用户做训练录像技术复盘。只分析按�
 按阶段顺序严格给四条 frames，stage 整数从一到四。每条 observation 先说当前画面能看到的姿势关系，limit 写本帧限制，cue 给一条简单可核对的动作提示。
 硬拉分别看预拉时肩髋膝与杠的位置、起拉时髋肩相对变化、过膝附近膝与杠的关系、顶部髋膝伸展和躯干方向。不可把提拉中段当成已经过膝。不要用一种理想角度评判所有人。
 深蹲与罗马尼亚硬拉看下放、底部和伸展的协调。卧推和站姿推举看腕肘、上臂、推起方向和顶端。弯举看肘与躯干是否同步移动。其他动作仅按可见信息解释。
-summary 总结最有依据的观察。tempo 只对照本机用时和轨迹可靠性解释节奏，不从静态图猜加速度。priority 给一条下次最值得尝试或复核的提示。
+summary 第一句点出画面中最值得纠正的动作问题和发生阶段，写出身体部位之间的相对变化。证据不足时写明看不清什么及仍可复核的动作，不强行挑错。tempo 只对照本机用时和轨迹可靠性解释节奏，不从静态图猜加速度。
+priority 必须是具体的动作口令和下次如何检查，不能只说注意姿势、保持稳定，不能给拍摄建议。拍摄限制和拍法只放在 camera 和每帧的 limit 中。
 必须输出 camera 拍摄复盘。relative 说明镜头相对人体偏正面、侧面、斜侧或背面及可见依据，不能确认左右则不猜。
 height 评估相机相对身体的高度、俯仰和限制。distance 只说明取景与透视，无法还原实际距离就直说。单独区分当前拍摄情况和下次建议。
 problems 按影响从大到小列出最多四个确有证据的拍摄问题，检查杠铃片、器材、人、出框、机位偏斜、遮挡、模糊和镜头移动。
@@ -75,7 +76,7 @@ def _exact(item, keys):
     _require(type(item) is dict and set(item)==set(keys.split()))
 
 
-def prepare(request):
+def prepare(request, *, raw_frames=False):
     _exact(request, 'kind frames source diameter duration speed peak flags crossing manual confirm relative')
     _require(request['confirm'] is True and type(request['crossing']) is bool and type(request['manual']) is bool)
     kind=request['kind']
@@ -141,7 +142,10 @@ def prepare(request):
             fields.append(name+text)
         suffix='。可能遮挡'+'、'.join(hidden) if hidden else ''
         notes.append(f'{index}. {labels[index]} {t:.2f} 秒，'+'，'.join(fields)+suffix)
-        images.append(host.rgb_png(w,h,frame['rgb']))
+        if raw_frames:
+            images.append((w,h,host.rgb_pixels(w,h,frame['rgb'])))
+        else:
+            images.append(host.rgb_png(w,h,frame['rgb']))
     _require(duration<=times[-1]-times[1]+.03)
     return tuple(images),'\n'.join(notes)
 
@@ -186,19 +190,32 @@ def review(request, confirm, active):
     if not _LOCK.acquire(blocking=False):
         return {'error':'上一份动作报告还在分析。'}
     try:
+        whole = isinstance(request,dict) and request.get('scope') == 'set'
+        if whole:
+            from . import desktop_lift_set as group
+        rejected = group.REJECTED if whole else REJECTED
         try:
-            images,caption=prepare(request)
+            if whole:
+                images,caption=group.prepare(request)
+                # Do not let later changes affect validation of the approved turn.
+                rows=tuple({**row,'flags':tuple(row['flags']),
+                            'relative':dict(row['relative']) if row['relative'] else None}
+                           for row in request['reps'])
+            else:
+                images,caption=prepare(request)
         except (ValueError,TypeError,KeyError,host.Unavailable,OverflowError):
-            return {'error':REJECTED}
+            return {'error':rejected}
         if not active() or confirm(images,caption) is not True or not active():
-            return {'error':REJECTED}
-        raw=infer(images,caption,active)
+            return {'error':rejected}
+        raw=(group.infer if whole else infer)(images,caption,active)
         if not active():
             return {'error':CANCELLED}
         try:
+            if whole:
+                return {'setReport':group.parse(raw,rows)}
             return {'report':parse(raw)}
         except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
-            return {'error':INVALID}
+            return {'error':group.INVALID if whole else INVALID}
     except host.Unavailable as exc:
         if str(exc)==host._LIMIT:
             return {'error':'当前账号的可用额度不足。本机报告已保留。'}

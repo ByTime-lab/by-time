@@ -1,7 +1,7 @@
 // A lift review is transient. It has no diary writer, album access, or background inference.
 (() => {
   'use strict';
-  const A=window.ByTimeLiftAnalysis,C=window.ByTimeLiftCapture,R=window.ByTimeLiftReport;
+  const A=window.ByTimeLiftAnalysis,C=window.ByTimeLiftCapture,R=window.ByTimeLiftReport,S=window.ByTimeLiftSet;
   const {esc,num}=R;
   const api=()=>window.pywebview?.api;
   const btn=(id,label,primary=false,attr='')=>`<button type="button" data-lv="${id}" class="lv-btn${primary?' lv-primary':''}" ${attr}>${label}</button>`;
@@ -39,7 +39,7 @@
     <progress max="1" hidden aria-label="本机分析进度"></progress>
     ${btn('stop','停止',false,'hidden')}
     <div class="lv-exports" hidden>
-      <select aria-label="导出范围" data-lv-scope><option value="one">本次动作</option><option value="all">全部次数</option></select>
+      <select aria-label="导出范围" data-lv-scope><option value="one">本次动作</option><option value="brief" disabled>整组简报</option><option value="all">全部次数</option></select>
       ${btn('copy','复制文字')}${btn('save','保存图文报告',true)}
     </div>
   </div>`;
@@ -53,14 +53,14 @@
       upper?'从侧面固定拍摄。镜头接近肩高，注意伸手到最远的位置时仍在画面内。':
       '固定镜头，站在训练者正侧方，镜头约与髋同高。让头、双脚、器械和地面全程入镜，避开路人。';
     return `<div class="lv-kicker">${ready?'本机预览已就绪':'训练视频'} · ${t.name}</div>
-      <h3 class="lv-title">${ready?'选取分析片段':'从四帧看一次动作'}</h3>
+      <h3 class="lv-title">${ready?'选取分析片段':'每次看四帧，整组看变化'}</h3>
       <p class="lv-dim">${focus}</p>
       <ol class="lv-phases">${t.phases.map((v,i)=>`<li><span>0${i+1}</span>${v}</li>`).join('')}</ol>
       <div class="lv-settings" hidden></div>
       <div class="lv-guide">
         <article><b>机位与遮挡</b><p>${details} 拍摄前在起点和终点各停一次。</p></article>
         <article><b>姿势、角度和速率</b><p>显示各阶段用时、可见关节的平面角度和角度变化速度。${kind==='deadlift'?'连续跟到杠铃片时可查看轨迹，确认片径后换算速度。':''}遮挡处可能无法测量。</p></article>
-        <article><b>${native?'GPT 看图解读':'画面解读'}</b><p>${native?'先在本机选中一次动作，再逐次预览并确认发送。GPT 会逐帧说明姿势、受遮挡的判断和下次怎么拍。':'个人空间的桌面版可按次确认发送关键帧，请对话模型复盘姿势、机位和遮挡。这里支持本机分析和手动选帧。'}</p></article>
+        <article><b>${native?'GPT 看图解读':'画面解读'}</b><p>${native?'选好一整组训练后，核对全部画面，确认一次即可请 GPT 比较各次姿势、速度与角度，指出优先改进的动作和下次拍法。也可只解读一次。':'可在本机逐次对比和手动选帧。桌面版个人空间还支持确认后请对话模型复盘整组动作。'}</p></article>
       </div>`;
   }
   const introIssue=result=>{
@@ -81,9 +81,16 @@
     const live=()=>modal.dialog.open&&ctx.isCurrent();
     let clip=null,video=$('video'),result=null,idx=0,phase=0,setup=false,diameter=null;
     let busy=null,requestId=null,editing=false,showVideo=false,points=true,mask=false,drag=null,angleKey=null;
+    let groupAI=null,groupView=false;
     const saved=new Map();
     const row=()=>result?.reps[idx];
     const current=(target=row())=>A.report(result,target,diameter);
+    const canGroup=()=>result?.reps.length>=2&&!result.overflow;
+    const groupItems=()=>result.reps.map((target,index)=>({report:current(target),index,...saved.get(target)}));
+    const invalidateGroup=()=>{
+      groupAI=null;groupView=false;
+      if(scope.value==='brief')scope.value='one';
+    };
     const onVideo=()=>{if(clip&&live())$('output').textContent=num(video.currentTime)+' 秒'};
     const notice=(s='',bad=false)=>{
       status.textContent=s;status.classList.toggle('lv-error',bad);
@@ -102,7 +109,7 @@
     modal.dialog.addEventListener('close',()=>{
       stop();
       clip?.clear();
-      saved.clear();result=null;clip=null;drag=null;
+      invalidateGroup();saved.clear();result=null;clip=null;drag=null;
     },{once:true});
     function lock(){
       const active=!!busy;
@@ -112,6 +119,7 @@
       if(!active)progress.hidden=true;
       exports.hidden=active||!row()||editing;
       if(row())scope.querySelector('[value="all"]').textContent='全部 '+result.reps.length+' 次';
+      scope.querySelector('[value="brief"]').disabled=!canGroup();
       if(result?.reps.length<2)scope.value='one';
     }
     function guard(signal){
@@ -138,6 +146,7 @@
       }
     }
     function reset(){
+      invalidateGroup();
       idx=phase=0;result=null;diameter=null;setup=false;editing=false;showVideo=false;drag=null;mask=false;angleKey=null;
       scope.value='one';saved.clear();photo.replaceChildren();
       kind.disabled=false;notice();lock();
@@ -190,7 +199,7 @@
         const record=next.reps[0];
         if(record)await prepare(next,record,signal);
         guard(signal);
-        result=next;idx=phase=0;setup=!manual&&introIssue(next);
+        invalidateGroup();result=next;idx=phase=0;setup=!manual&&introIssue(next);
         kind.disabled=true;
         if(!record){
           edit(true);
@@ -260,12 +269,13 @@
       photo.classList.toggle('lv-draw',!!mask);
       canvas.setAttribute('role','img');
       canvas.setAttribute('aria-label',frame.label+' · '+num(frame.time)+' 秒，裁切后的关键帧');
-      overlay.firstElementChild.textContent=frame.label;
+      overlay.firstElementChild.textContent=(groupView?'第 '+(idx+1)+' 次 · ':'')+frame.label;
       overlay.lastElementChild.textContent=num(frame.time)+' 秒';
       caption.textContent=mask==='head'?'请拖出能完整遮脸的新矩形。松开后替换原自动遮挡。':
         mask?'在图上拖出矩形，遮住人脸或其他隐私。':
         (points?(keys.length?'选择下方角度查看蓝色弧线。绿色为关节连线。':'本帧没有可直接标注的角度。'):'待发送画面不含关节标线。');
       each('[data-lv="frame"]').forEach((b,i)=>b.setAttribute('aria-pressed',String(phase===i)));
+      each('[data-lv="set-frame"]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.index===idx*4+phase)));
     }
     function drawer(r){
       return `<div class="lv-strip" role="group" aria-label="选择关键帧">${r.stages.map((s,i)=>`
@@ -283,25 +293,97 @@
     function review(r,state){
       if(!native())return `<div class="lv-local"><b>本机测量</b><p>切换到桌面版个人空间，可在核对四帧后请对话模型解读姿势与机位。</p></div>`;
       return `<section class="lv-ai">
-        <div class="lv-row"><b>${state.ai?'已解读这四帧':'逐帧看姿势与机位'}</b>${btn('ai',state.ai?'重新请 GPT 解读':'请 GPT 解读这一次',true)}</div>
+        <div class="lv-row"><b>${state.ai?'已解读这四帧':'逐帧看姿势与机位'}</b>${btn('ai',state.ai?'重新请 GPT 解读':'请 GPT 解读这一次',!canGroup())}</div>
         <p>通过本机 Codex 连接 OpenAI ChatGPT。先预览，确认后只发送上面四张裁切图和测量摘要，使用账号额度。不发原片、文件名、声音或日记。</p>
         <p>请逐帧检查脸部和路人，必要时加遮挡。标线不会随图发送。</p>
       </section>`;
     }
+    function groupPrivacy(){
+      return native()?'预览后确认一次，通过本机 Codex 向 OpenAI ChatGPT 发送整组 '+result.reps.length*4+
+        ' 张裁切图和测量摘要，用于比较姿势和后程变化，可能使用账号额度。不发原片、声音、文件名或日记。请检查脸部和路人。':
+        '先在本机对比各次角度和速率。桌面版个人空间可请对话模型复盘整组动作。';
+    }
+    function offerGroup(){
+      if(result.overflow)return '<p class="lv-caution">次数超过四十，当前只保留部分动作。请缩短片段后再分析整组。</p>';
+      if(!canGroup())return '';
+      const main=groupAI?btn('set','查看整组指导',true):
+        (native()?btn('set-ai','请 GPT 分析整组',true):'')+btn('set','整组对比',!native());
+      return `<section class="ls-offer"><div class="lv-row"><b>共 ${result.reps.length} 次 · 每次 4 帧</b>
+        <div class="lv-toolbar">${main}</div></div>
+        <p>${groupAI?'已有整组复盘，可直接查看或导出。':groupPrivacy()}</p></section>`;
+    }
+    async function prepareGroup(signal){
+      if(!canGroup())throw Error('需要同一组中至少两次完整动作。');
+      // Load the landmark detector just once for the remaining repetitions.
+      const pending=result.reps.filter(t=>!saved.has(t)&&!t.refined);
+      if(pending.length&&!result.manualOnly){
+        await C.refine(video,result,pending,signal,update);
+        guard(signal);
+      }
+      for(const [n,target] of result.reps.entries()){
+        guard(signal);
+        if(saved.has(target))continue;
+        update('正在准备第 '+(n+1)+' 次的画面',n/result.reps.length);
+        await prepare(result,target,signal);
+      }
+      guard(signal);
+      return groupItems();
+    }
+    function displayGroup(items){
+      groupView=true;showVideo=false;mask=false;drag=null;editing=false;
+      scope.value='brief';
+      const title=A.templates[result.kind].name+' · 整组 '+items.length+' 次';
+      const action=native()?btn('set-ai',groupAI?'重新分析整组':'请 GPT 分析整组',!groupAI):'';
+      right.innerHTML=`<section class="ls-head"><div class="lv-row"><b>${title}</b>
+        <div class="lv-toolbar">${action}${btn('single','查看单次')}</div></div>
+        <p>${groupAI?'GPT 看图复盘。点图片或次数放大，选「查看单次」可校正时点和遮挡。':groupPrivacy()}</p>
+        </section>${S.body(items,groupAI)}`;
+      S.displayFrames(right,items);
+      right.scrollTop=0;
+      view();lock();
+    }
+    function openGroup(ask){
+      if(ask&&!native())return notice('请从桌面版个人空间打开。',true);
+      run('正在核对整组动作',async signal=>{
+        const items=await prepareGroup(signal);
+        displayGroup(items);
+        if(!ask)return groupAI?'已读取本次整组复盘。':'已生成本机对比，未发送画面。';
+        update('请在确认窗口核对整组 '+items.length*4+' 帧，确认后等待 GPT 解读');
+        const payload=S.offer(items,setup);
+        guard(signal);
+        const id=crypto.randomUUID();
+        requestId=id;
+        try{
+          const answer=await api().review_lift(payload,id);
+          guard(signal);
+          if(!answer?.setReport)throw Error(answer?.error||'未取得完整的整组报告，已保留本机对比。');
+          S.verify(items,answer.setReport);
+          groupAI=answer.setReport;
+          const first=groupAI.focus[0].a;
+          idx=first.rep-1;phase=first.stage-1;points=true;angleKey=null;
+          displayGroup(items);
+          return '整组 '+items.length+' 次已复盘，可复制或保存整组简报。';
+        }finally{if(requestId===id)requestId=null}
+      });
+    }
     function display(){
+      if(groupView&&scope.value==='brief')scope.value='one';
+      groupView=false;
       editing=false;mask=false;showVideo=false;drag=null;
       const r=current(),state=saved.get(row());
       right.innerHTML=`<div class="lv-row lv-heading"><div><div class="lv-kicker">${A.templates[r.kind].name} · 动作报告</div>
         <h3>第 ${idx+1} 次 <small>/ 共 ${result.reps.length} 次</small></h3></div>
         <div class="lv-toolbar">${btn('prev','上一次',false,idx?'':'disabled')}${btn('next','下一次',false,idx+1<result.reps.length?'':'disabled')}</div></div>
         <div class="lv-picks">${result.reps.map((p,i)=>`<button type="button" data-lv="rep" data-index="${i}" aria-pressed="${idx===i}">${i+1} · ${num(p.times[3]-(p.rise??p.times[1]))} 秒${saved.get(p)?.ai?' ✓':''}</button>`).join('')}</div>
+        ${offerGroup()}
+        ${R.coach(state.ai)}
         ${R.numbers(r)}${drawer(r)}
         <div class="lv-row lv-extra"><small>${R.labels[r.source]}${r.manual?' · 手动校正':''}</small>
           <div class="lv-toolbar">${btn('edit','校正时点')}${btn('add','补选一次')}${btn('again','重新分析')}</div>
         </div>
         ${btn('camera','拍摄问题与改拍建议 ↓',false,'aria-label="跳到本次拍摄问题和下次怎么拍"')}
         ${state.limited?'<p class="lv-caution">未载入姿态模型。仅保留手动时间和所选画面。</p>':''}
-        ${review(r,state)}${R.coach(state.ai)}
+        ${review(r,state)}
         ${measure(r)}
         ${R.table(r)}
         <p class="lv-dim lv-table-note">躯干和小腿以竖直为 0°。未测表示画面证据不足。带「约」的方向依赖受挡髋点的估计。</p>
@@ -352,8 +434,10 @@
         if(times.some(t=>t<result.range[0]-.001||t>result.range[1]+.001||t>=clip.duration))
           throw Error('时点必须在选取的片段内，最后一帧需早于原片结束。');
         const replacement=A.revise(result,added?-1:idx,times,$('[data-lv-cross]')?.checked);
+        if(groupAI&&!window.confirm('修改时点或次数后需要重新解读整组。是否继续？'))return '已保留整组解读。';
         await prepare(result,replacement,signal);
         guard(signal);
+        invalidateGroup();
         if(!added){saved.delete(row());result.reps.splice(idx,1)}
         result.reps.push(replacement);
         result.reps.sort((a,b)=>a.times[1]-b.times[1]);
@@ -362,17 +446,24 @@
       });
     }
     function remove(){
-      if(!window.confirm('从本次视频报告中移除这一次动作及其解读？原片与训练记录保留。'))return;
-      saved.delete(row());result.reps.splice(idx,1);
-      idx=Math.max(0,Math.min(idx,result.reps.length-1));phase=0;
-      if(row())display();else edit(true);
-      notice('已移除此段。');
+      if(!window.confirm('移除这次动作及其解读'+(groupAI?'，并清除整组解读':'')+'？原片与训练记录保留。'))return;
+      run('正在更新动作次数',async signal=>{
+        const next=result.reps[idx+1]||result.reps[idx-1];
+        if(next)await prepare(result,next,signal);
+        guard(signal);
+        invalidateGroup();
+        saved.delete(row());result.reps.splice(idx,1);
+        idx=Math.max(0,Math.min(idx,result.reps.length-1));phase=0;
+        if(row())display();else edit(true);
+        return '已移除此段。';
+      });
     }
     function calibrate(clear){
       const next=clear?null:$('[data-lv-diameter]').valueAsNumber;
       if(!clear&&!(next>=10&&next<=65))return notice('请填写 10 到 65 厘米之间的实际外径。',true);
       if(next===diameter)return;
-      if([...saved.values()].some(v=>v.ai)&&!window.confirm('更改片径会清除本段视频已有的模型解读。是否继续？'))return;
+      if((groupAI||[...saved.values()].some(v=>v.ai))&&!window.confirm('更改片径会清除本段视频已有的模型解读。是否继续？'))return;
+      invalidateGroup();
       diameter=next;
       for(const state of saved.values())state.ai=null;
       display();notice(clear?'已恢复相对速度。':'已按片径重新计算速度。');
@@ -402,7 +493,7 @@
     }
     function redrawMask(rect=null){
       const state=saved.get(row()),still=state.stills[phase];
-      if(state.ai&&!window.confirm('改变画面会清除这一次的模型解读。是否继续？')){view();return}
+      if((state.ai||groupAI)&&!window.confirm('改变画面会清除这一次及整组的模型解读。是否继续？')){view();return}
       if(!rect){
         if(!still.history.length)return;
         still.masks=still.history.pop();
@@ -412,7 +503,7 @@
         if(mask==='head'&&still.defaults){still.masks[0]=rect;mask=true}
         else still.masks.push(rect);
       }
-      state.ai=null;
+      state.ai=null;invalidateGroup();
       const keep=mask,top=right.scrollTop;
       display();mask=keep;view();right.scrollTop=top;
       notice('已更新第 '+(phase+1)+' 张画面的遮挡。');
@@ -437,8 +528,9 @@
       redrawMask([Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])]);
     };
     function output(withImages){
-      const all=scope.value==='all';
+      const brief=scope.value==='brief',all=scope.value==='all'||brief;
       run('正在整理本机报告',async signal=>{
+        if(brief)await prepareGroup(signal);
         const chosen=all?result.reps:[row()],items=[];
         for(const [n,target] of chosen.entries()){
           update('正在整理第 '+(n+1)+' 次',n/chosen.length);
@@ -454,15 +546,15 @@
         if(withImages){
           if(all&&items.length>1&&!window.confirm('此报告将保存 '+(items.length*4)+' 张裁切图，自动遮挡可能遗漏路人。请在分享前核查所有图片。继续保存到本机？'))
             return '已取消保存。';
-          const content=R.documentHtml(items,setup);
+          const content=brief?S.documentHtml(items,groupAI):R.documentHtml(items,setup);
           const url=URL.createObjectURL(new Blob([content],{type:'text/html;charset=utf-8'}));
           const link=document.createElement('a');
           link.href=url;
-          link.download='步时-'+A.templates[result.kind].name+'动作报告-'+(all?'共'+items.length+'次':'第'+(idx+1)+'次')+'.html';
+          link.download='步时-'+A.templates[result.kind].name+(brief?'整组简报-':'动作报告-')+(all?'共'+items.length+'次':'第'+(idx+1)+'次')+'.html';
           root.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),45000);
           return '已请求保存图文报告，请核对文件位置。';
         }
-        const text=R.reportText(items,setup);
+        const text=brief?S.text(items,groupAI):R.reportText(items,setup);
         try{await navigator.clipboard.writeText(text);return '已复制 '+items.length+' 次动作的文字报告。'}
         catch{
           guard(signal);
@@ -482,6 +574,14 @@
         case 'choose':case 'replace':file.click();break;
         case 'full':$('[data-lv-from]').value='0';$('[data-lv-to]').value=num(clip.duration);break;
         case 'analyze':case 'manual':analyze(id==='manual');break;
+        case 'set':case 'set-ai':openGroup(id==='set-ai');break;
+        case 'single':display();break;
+        case 'set-frame':
+          if(!groupView||!Number.isInteger(i)||i<0||i>=result.reps.length*4)break;
+          idx=Math.floor(i/4);phase=i%4;mask=false;angleKey=null;showVideo=false;
+          view();
+          if(window.matchMedia('(max-width:765px)').matches)$('.lv-monitor').scrollIntoView({block:'nearest'});
+          break;
         case 'rep':select(i);break;
         case 'prev':case 'next':select(idx+(id==='prev'?-1:1));break;
         case 'frame':phase=i;mask=false;showVideo=false;view();break;

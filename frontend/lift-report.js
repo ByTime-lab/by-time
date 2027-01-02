@@ -45,14 +45,14 @@
     if(setup)flags.push('setup');
     return flags;
   }
-  function offer(r,stills,setup){
+  function offer(r,stills,setup,maxArea=null){
     const mean=speed(r),peak=speed(r,true);
     return {kind:r.kind,source:r.source,manual:r.manual,confirm:true,
       diameter:r.diameter,duration:round(r.duration,3),speed:round(r.speed,3),peak:round(r.peak,3),
       relative:mean?.unit==='片径/秒'&&peak?{mean:round(mean.value,3),peak:round(peak.value,3)}:null,
       flags:flags(r,stills,setup),crossing:r.stages[2].label==='过膝附近',
       frames:r.stages.map((s,i)=>({
-        ...window.ByTimeLiftCapture.rgb(window.ByTimeLiftCapture.render(stills[i],s)),
+        ...window.ByTimeLiftCapture.rgb(window.ByTimeLiftCapture.render(stills[i],s),maxArea),
         time:round(s.time,3),hidden:s.m.hidden,estimated:!!s.m.estimatedTrunk,
         angles:Object.fromEntries(Object.keys(A.names).map(k=>[k,round(s.m[k],1)]))
       }))};

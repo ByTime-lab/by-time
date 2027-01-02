@@ -352,7 +352,16 @@
     }
     return stills;
   }
-  const rgb=c=>{
+  const rgb=(c,maxArea=null)=>{
+    // Resize the already masked view, never the source video. The desktop
+    // rebuilds the precise RGB preview and the user confirms those pixels.
+    if(Number.isFinite(maxArea)&&maxArea>0&&c.width*c.height>maxArea){
+      const k=Math.sqrt(maxArea/(c.width*c.height));
+      const scaled=canvas(Math.floor(c.width*k),Math.floor(c.height*k));
+      scaled.getContext('2d',{alpha:false}).drawImage(c,0,0,scaled.width,scaled.height);
+      c=scaled;
+    }
+    if(c.width<16||c.height<16)throw Error('画面过窄，请换一段比例合适的视频。');
     const pixels=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
     const bytes=new Uint8Array(c.width*c.height*3);
     for(let i=0,j=0;i<pixels.length;i+=4){bytes[j++]=pixels[i];bytes[j++]=pixels[i+1];bytes[j++]=pixels[i+2]}
