@@ -116,6 +116,62 @@ export async function trainingChat({project, fixture, day, url, run, environment
     await open();
     assert.equal((await read()).savedText,sample.plan);
     assert.equal(await count('[data-tc-row]'),10);
+    if(!live&&process.argv[4]==='--batch'){
+      await say(1,sample.turns[2]);
+      await say(2,sample.turns[3]);
+      assert.equal((await read()).total,18);
+      const hasCodex=await js("!!document.querySelector('[data-tc-engine] option[value=codex]')");
+      if(hasCodex)await engine('codex');
+      await fill(['硬拉','55×5 → 85×3 → 100×2 → 125×1 → 145kg 1×1','117.5kg 4×5，',
+        '停顿卧推','20×8 → 45×5 → 65×3','77.5kg 4×5','停顿深蹲','20×6 → 55×5 → 75×5',
+        '87.5kg 3×3','高位下拉 37.5kg 3×8'].join('\n'));
+      if(hasCodex)await waitFor(async()=>await label(send)==='本机处理','批量清单未留在本机');
+      await click(send+':enabled');
+      await submitted(3);
+      const draft=await read();
+      assert.equal(draft.draft,true,draft.reply);
+      assert.equal(draft.savedText,sample.expected);
+      assert.equal(draft.total,25);
+      assert.equal(draft.messages.at(-1).engine,'本机');
+      assert.equal(await label('.tc-log [data-tc=apply]'),'应用修改');
+      await shot('batch-draft');
+      await click('.tc-log [data-tc=apply]');
+      await submitted(4);
+      assert.equal((await read()).savedText,draft.text);
+      await shot('batch-saved');
+      await quitWindow();
+      await open();
+      const saved=await read();
+      assert.equal(saved.savedText,draft.text);
+      assert.equal(saved.completed,0);
+      assert.deepEqual(saved.rows.map(r=>[r.weight,r.sets]),[[55,1],[85,1],[100,1],[125,1],[145,1],[117.5,4],
+        [20,1],[45,1],[65,1],[77.5,4],[20,1],[55,1],[75,1],[87.5,3],[37.5,3]]);
+      await command('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:output});
+      await click('[data-tc=txt]');
+      const txt=await waitFor(()=>readFile(join(output,day+'-硬拉力量＋背部.txt'),'utf8'),'没有保存训练单文本',6000);
+      assert.equal(txt,saved.savedText);
+      await click('[data-tc=start]');
+      await wait('[data-focus-complete]:enabled');
+      await shot('batch-execution');
+      const sequence=saved.rows.flatMap(r=>Array(r.sets).fill([r.name,r.weight,r.reps]));
+      for(const [i,expected] of sequence.entries()){
+        await waitFor(async()=>await visible('[data-focus-do=skip]')||
+          await visible('[data-focus-complete]:enabled'),'未到达下一组');
+        if(await visible('[data-focus-do=skip]'))await click('[data-focus-do=skip]');
+        await wait('[data-focus-complete]:enabled');
+        const actual=await js(`[document.querySelector('.focus-exercise h3').textContent,
+          document.querySelector('#focus-weight').valueAsNumber,document.querySelector('#focus-reps').valueAsNumber]`);
+        assert.deepEqual(actual,expected,'第 '+(i+1)+' 组与训练单不一致');
+        if(i===9)await shot('batch-next-warmup');
+        if(i===sequence.length-1)break;
+        await click('[data-focus-complete]');
+        await waitFor(async()=>(await read()).completed===i+1,'完成组数未按次更新');
+      }
+      assert.equal((await read()).completed,24);
+      await quitWindow();
+      console.log('批量清单 18→25 组，聊天内应用、重启、导出、逐组执行顺序均通过。Codex 选项可用',hasCodex,output);
+      return;
+    }
     if(!live&&process.argv[4]==='--ladder'){
       const hasCodex=await js("!!document.querySelector('[data-tc-engine] option[value=codex]')");
       if(hasCodex)await engine('codex');

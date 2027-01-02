@@ -268,6 +268,56 @@ class Session:
             raise StaleWorkout("原记录拆开后会打乱训练顺序。请在专注训练更换整段未做组。")
         return [row["id"] for row in moves]
 
+    def _insert_in_place(self, items, blocks, aliases, undo):
+        """Attach new slots to the existing movement, in the order shown in the draft."""
+        if not blocks:
+            return []
+        db, uid = self.db, self.uid
+        rows = {w["id"]:w for w in self.store.records(db, uid, "workouts", self.day, self.day)}
+        created = set(undo["created"])
+        moved = []
+        for block in blocks:
+            planned = [r for r in items if r["block"] == block]
+            ids = [int(aliases[r["key"]][1:].split(".")[0]) if r["key"] in aliases else r["id"]
+                   for r in planned]
+            members = [rows[i] for i in ids]
+            originals = [w for w in members if w["id"] not in created]
+            if not originals:
+                continue
+            if (len(ids) != len(set(ids)) or len(ids)>100 or len({r["exerciseId"] for r in members}) != 1
+                    or any(w.get("flowStart") or w.get("flowAnchor") or w["sets"] != 1 for w in members)):
+                raise StaleWorkout("这段训练的顺序无法安全调整，请先核对原组。整批未保存。")
+            group = originals[0].get("setGroup")
+            if group:
+                stored = db.execute("SELECT workout_id FROM workout_set_members WHERE session_id=?", (group,))
+                if {r[0] for r in stored} != {w["id"] for w in originals}:
+                    raise StaleWorkout(UNSAFE)
+            elif len(originals) == 1:
+                group = db.execute("INSERT INTO workout_set_sessions(user_id) VALUES (?)", (uid,)).lastrowid
+            else:
+                raise StaleWorkout(UNSAFE)
+            for position, w in enumerate(members, 1):
+                if w.get("setGroup") == group and w["setIndex"] == position:
+                    continue
+                if w["id"] not in created:
+                    if w["completedSets"] or w.get("minimumOpenSets") or not day_agent._can_reduce(db, uid, w):
+                        raise StaleWorkout("不能在已练或关联记录前插组。实绩和计划已保留。")
+                    undo.setdefault("moves", []).append(dict(id=w["id"], setGroup=w.get("setGroup"),
+                        setIndex=w.get("setIndex"), phaseOverride=w.get("phaseOverride"), insertedInto=group))
+                    moved.append(w["id"])
+                db.execute("""INSERT INTO workout_set_members VALUES (?,?,?,?)
+                              ON CONFLICT(workout_id) DO UPDATE SET
+                              session_id=excluded.session_id,position=excluded.position""",
+                           (w["id"],group,position,w.get("phaseOverride")))
+        # Compare against the native read path before the transaction can commit.
+        current = self.store.records(db, uid, "workouts", self.day, self.day)
+        selected = sessions(db, uid, self.day, current).get(self.session, [])
+        actual = sheet.atoms(db, uid, selected)
+        if ([(r["key"], sheet.fields(r)) for r in actual] !=
+                [(aliases.get(r["key"], r["key"]), sheet.fields(r)) for r in items]):
+            raise StaleWorkout("保存顺序与草稿不一致，整批已撤回。请重新核对场次和组次。")
+        return moved
+
     def apply(self, items, title):
         """Patch only changed pending slots. Never delete and recreate the entire day."""
         self.guard()
@@ -278,6 +328,7 @@ class Session:
             raise StaleWorkout(UNSAFE)
         existing = {r["key"] for r in self.original}
         new = [r for r in items if r["key"] not in existing]
+        extending = {r["block"] for r in new} & {r["block"] for r in self.original}
         if any(r.get("id") or r.get("done") for r in new):
             raise StaleWorkout(UNSAFE)
         if self.session.startswith("s"):
@@ -304,12 +355,13 @@ class Session:
             if not before or all(r["done"] for r in before):
                 continue
             updated = [by_key.get(r["key"]) for r in before]
-            if all(u and sheet.fields(r) == sheet.fields(u) for r, u in zip(before, updated)):
+            expand = len(before)>1 and before[0]["block"] in extending
+            if not expand and all(u and sheet.fields(r) == sheet.fields(u) for r, u in zip(before, updated)):
                 continue
             if not any(updated):
                 to_remove.append(record)
                 continue
-            if (not record["completedSets"] and all(updated)
+            if (not expand and not record["completedSets"] and all(updated)
                     and all(sheet.fields(z) == sheet.fields(updated[0]) for z in updated)):
                 self._replace(record, dict(updated[0], sets=record["sets"]), undo)
                 continue
@@ -345,6 +397,7 @@ class Session:
             if field in self.state:
                 self.state[field] = [aliases.get(k,k) for k in self.state[field]]
         ids = undo["created"] + [i for i, _ in undo["changed"]] + self._separate_movements(undo)
+        ids += self._insert_in_place(items, extending, aliases, undo)
         undo["stamps"] = dict(workout_sets._versions(db, uid, ids))
         if ids or undo["deleted"]:
             self.state["undo"] = undo
@@ -369,6 +422,7 @@ class Session:
         # A performed replacement must stay in its own block. Do not move
         # the following sets around it, even if their doses were unchanged.
         held = {m["setGroup"] for i,m in moves.items() if not unchanged(i)}
+        occupied = {current[i].get("setGroup") for i in undo["created"] if i in current and not unchanged(i)}
         for ident, old in undo["changed"]:
             if not unchanged(ident):
                 skipped += 1
@@ -377,7 +431,7 @@ class Session:
             if "exerciseId" in old and ident not in moves:
                 week_agent._restore_group(db, current[ident])
         for ident, before in moves.items():
-            if before["setGroup"] in held:
+            if before["setGroup"] in held or before.get("insertedInto") in occupied:
                 continue
             db.execute("DELETE FROM workout_set_members WHERE workout_id=?", (ident,))
             week_agent._restore_group(db, before)

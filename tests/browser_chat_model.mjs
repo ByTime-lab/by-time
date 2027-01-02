@@ -97,6 +97,46 @@ try {
     await ready('.tc-inline[open]');
     assert.equal(pending.length,4);
     assert.equal((await read()).savedText,changed.text);
+    await fill('[data-tc-engine]','text');
+    await click('.tc-dialog [data-close]');
+    // One historical reply from before the list parser existed. Only this
+    // read is augmented; reparse, apply, undo and export use the real server.
+    await view(525,782);
+    await js(`(()=>{
+      const original=window.fetch;
+      window.fetch=async(...args)=>{
+        const response=await original(...args);
+        if(!String(args[0]).includes('/api/training-chat?')||!response.ok)return response;
+        window.fetch=original;
+        const data=await response.json();
+        data.messages.push({engine:'模型',user:'停顿卧推\\n20×8 → 42.5×5\\n62.5kg 4×5，\\n高位下拉 30kg 3×8',
+          reply:'没有明确指定要改的动作，保留当前计划。'});
+        return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
+      };
+    })()`);
+    await start();
+    const recover='[data-tc^=retry-plan-]';
+    await ready(recover);
+    await fill(input,'编辑中的内容');
+    await click(recover);
+    assert.equal(await js(`${q(input)}.value`),'编辑中的内容');
+    await fill(input,'');
+    await click(recover);
+    await ready('.tc-log [data-tc=apply]');
+    assert.equal(await text('.tc-log [data-tc=apply]'),'应用修改');
+    const recovered=await read();
+    assert.equal(recovered.savedText,changed.text);
+    assert.equal(recovered.total,9);
+    assert.ok(recovered.draft);
+    assert.equal(recovered.messages.at(-1).engine,'本机');
+    await shot('training-chat-list-narrow');
+    await click('.tc-log [data-tc=apply]');
+    await wait(async()=>(await read()).savedText===recovered.text,'窄屏聊天没有应用清单');
+    await click('[data-tc=toggle]');
+    await click('.tc-tools [data-tc=undo]');
+    await wait(async()=>(await read()).savedText===changed.text,'没有还原原来的训练单');
+    assert.equal(pending.length,4);
+    console.log('旧版失败消息可本机重做，窄窗口可在聊天中直接应用全部动作和撤销。');
     console.log('本机文字服务、预览脱敏、双击、停止、乱序、确认、关窗、非法响应和本机降级通过');
   });
   pending.length=0;

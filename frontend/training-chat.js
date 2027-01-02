@@ -68,13 +68,17 @@
         const show=m.showText&&(m.snapshot??version?.text);
         const current=latest&&show===data.text&&!!m.wasDraft===data.draft;
         const caption=m.edition?'第 '+m.edition+' 版'+(m.wasDraft?'草稿快照':'采用时快照'):'第 '+(i+1)+' 条回复时的已保存快照';
+        const retry=!data.draft&&!data.stale&&m.user&&/[×xX*✕]\s*\d/.test(m.user)&&
+          /没有明确指定|还包含其他要求|请只指定一个动作|原计划未变|保留当前计划|没有定位到/.test(m.reply);
         const copy=show?`<details class="tc-inline" ${current&&!data.draft?'open':''}>
           <summary>${current?(data.draft?'草稿':'纯文字'):caption}</summary>
           <pre>${esc(show)}</pre>${button(current?'copy':'past-'+i,current?(data.draft?'复制草稿':'复制训练单'):'复制此版本')}</details>`:'';
         return `${m.user?`<div class="tc-user">${esc(m.user)}</div>`:''}
           <div class="tc-answer"><div class="tc-by">${icon('spark',15)}小步 <small>${esc(m.engine)}</small></div>
           <p>${esc(m.reply)}</p>${copy}
-          ${latest && data.draft ? button('apply','按这版改','tc-primary'):''}
+          ${retry ? button('retry-plan-'+i,'用这条生成草稿'):''}
+          ${latest && data.draft ? (m.preservedDraft?'<small>保留第 '+esc(m.preservedDraft)+' 版草稿，这条没有改动。</small>':
+            button('apply',data.savedText?'应用修改':'采用计划','tc-primary')):''}
           ${latest && data.asked && !data.feedback && !data.rating && /累不累/.test(m.reply)?
             `<div class="tc-chips">${button('fresh','今天不累')}${button('tired','今天有点累')}</div>`:''}</div>`;
       }).join('');
@@ -138,7 +142,7 @@
         <div class="tc-compose">
           <div class="tc-chips">${['今天练什么','按上次安排','只改剩余组','给我可复制版'].map((s,i)=>button('quick-'+i,s)).join('')}</div>
           <div data-tc-model>本机模式 · 输入只在这台电脑处理</div>
-          <div class="tc-input"><textarea rows="2" data-tc-input aria-label="说说这次训练" placeholder="想怎么练，或想改哪一组？" maxlength="1200"></textarea>
+          <div class="tc-input"><textarea rows="2" data-tc-input aria-label="说说这次训练" placeholder="想怎么练？也可粘贴多个动作和组次" maxlength="1200"></textarea>
           ${button('send','发送','tc-primary')}</div>
           <div class="tc-bottom"><span data-tc-state role="status">回车发送 · 换行请按上档键和回车</span>
           <button type="button" class="tc-btn" data-tc-cancel hidden>停止等待</button>
@@ -446,6 +450,12 @@
         }
         if(key==='preferences')return settings();
         if(key==='send')return send();
+        if(key.startsWith('retry-plan-')){
+          const prior=data.messages[Number(key.slice(11))]?.user;
+          if(!prior||data.draft||data.stale)return;
+          if(input.value.trim()){notice('请先处理输入框里的内容，原文已保留');input.focus();return}
+          return send(prior,true);
+        }
         if(key.startsWith('quick-'))return send(b.textContent,key!=='quick-1');
         if(key==='fresh'||key==='tired')return send(b.textContent,true);
         if(['copy','bt','txt','remaining'].includes(key)||key.startsWith('old-')||key.startsWith('past-'))return await copy(key);

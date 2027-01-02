@@ -165,7 +165,8 @@ def _bind(ctx, data, desktop):
             or set(data) - {"action","version","session","text","requestId","engine","confirm","previewToken"}):
         raise ValueError(CONSENT)
     training_chat.request_key(ctx, data)
-    if (local_only(language.clean(raw)) or language.needs_feedback(ctx,language.clean(raw))
+    if (language.sequence_request(raw) or language.weight_list(raw, ctx.catalog)
+            or local_only(language.clean(raw)) or language.needs_feedback(ctx,language.clean(raw))
             or ctx.day != ctx.today and re.search(r"今天|今日",raw)):
         return dict(localOnly=True), None
     engine = data.get("engine")

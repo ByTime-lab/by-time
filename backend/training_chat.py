@@ -131,7 +131,7 @@ def _draft(ctx, items, *, title=None, note="", direct=False):
         who = "模型" if "模型建议" in note else "本机"
         return (f'{kept}回退用 {work[0]["load"]} 做 {work[0]["dose"]}{omission}。' +
                 who + "建议把重档热身调到 " + "、".join(r["load"] for r in warms) +
-                "。可直接复制，点「按这版改」再一起保存。")
+                "。可直接复制，点「应用修改」再一起保存。")
     return (summary + "。" if summary else "") + (note or "这是草稿，核对后可以一起应用。")
 
 
@@ -233,13 +233,21 @@ def _say(ctx, raw, request, model=None):
         raise StaleWorkout(STALE)
     if language.RECORD.search(text):
         return language.record(ctx, text, request)
-    if language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text):
-        return "可以直接复制这版草稿。" if ctx.draft else "可以直接复制当前训练单。" if items else "还没有训练单可复制。"
     if language.needs_feedback(ctx, text):
         return language.question(ctx, items) or "还没有今天的反馈，先保留原安排。"
-    if language.sequence_request(text):
-        proposed = language.change_sequence(ctx, text, items)
-        return _draft(ctx, proposed, note="仅生成草稿，未列出的组保持原样。请核对后点「应用修改」。")
+    if language.sequence_request(raw):
+        from .training_sequences import change_sequence
+        proposed, summary = change_sequence(ctx, raw)
+        _draft(ctx, proposed, title=ctx.subject if items else sheet.display(proposed[0], ctx.catalog) + "训练")
+        return (f"已生成草稿，共 {len(proposed)} 组。\n{summary}\n未列出的动作保持原样。"
+                + ("核对后点「应用修改」一起保存。" if ctx.original else "核对后点「采用计划」保存。"))
+    batch = language.weight_list(raw, ctx.catalog)
+    if batch:
+        adjusted = language.change_weight(ctx, batch, items)
+        if adjusted:
+            return _draft(ctx, adjusted[0], note="请核对各项重量，点「应用修改」一起保存。")
+    if language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text):
+        return "可以直接复制这版草稿。" if ctx.draft else "可以直接复制当前训练单。" if items else "还没有训练单可复制。"
     if model and model["intent"] == "clarify":
         return model["answer"]
     if model and model["choices"] and not items:
@@ -348,6 +356,7 @@ def _change(ctx, data, model=None):
         state.pop("pendingEdit", None)
     if state.get("undo", {}).get("until", time()+1) < time():
         state.pop("undo", None)
+    clarified = False
     try:
         if action == "clear":
             state.clear()
@@ -374,6 +383,7 @@ def _change(ctx, data, model=None):
             raise ValueError("请先输入训练问题或选择操作。")
     except language.Clarify as exc:
         reply = str(exc)
+        clarified = True
     state.pop("options", None)
     latest = ctx
     if state.pop("justSaved", False):
@@ -382,6 +392,8 @@ def _change(ctx, data, model=None):
     if reply:
         state["reply"] = reply
         message = dict(user=raw.strip(), reply=reply, engine="模型" if model else "本机")
+        if clarified and ctx.draft:
+            message["preservedDraft"] = ctx.draft["index"]
         if raw and action=="say":
             clean = language.clean(raw)
             mentioned = language.exercise_mentions(clean, ctx.catalog)
