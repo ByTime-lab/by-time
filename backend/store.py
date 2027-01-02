@@ -248,6 +248,11 @@ def prepare_workout(data, old=None, *, catalog=None):
         result["notes"] = label(w["notes"],500)
     # Replacing a movement must not transfer its prescription to the new one.
     prescription = w if old.get("exerciseId", eid) == eid else data
+    if "technique" in prescription:
+        from .training_sheet import validate_technique
+        details = validate_technique(prescription["technique"], eid)
+        if details:
+            result["technique"] = details
     role = prescription.get("setRole")
     if role is not None:
         if role not in ("top", "backoff"):
@@ -455,7 +460,7 @@ class Store:
     def __init__(self,path):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True,exist_ok=True)
-        from . import next_training, week_agent, day_agent, shortcuts
+        from . import next_training, week_agent, day_agent, shortcuts, training_chat, training_sheet
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
             # executescript commits a pending transaction before it starts.
@@ -466,7 +471,8 @@ class Store:
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
                               +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA+diary_photo_dispatch.SCHEMA
-                              +week_agent.SCHEMA+day_agent.SCHEMA+focus_clock.SCHEMA)
+                              +week_agent.SCHEMA+day_agent.SCHEMA+focus_clock.SCHEMA
+                              +training_sheet.SCHEMA+training_chat.SCHEMA)
             shortcuts.initialize(con)
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
@@ -701,7 +707,7 @@ class Store:
         """HTTP single-row editor. Internal set and sync writers have their own guards."""
         fields = {"date","exerciseId","pain","done","completedSets","phase","measure","weightUnknown",
                   "durationSeconds","distanceMeters","failed","failedReps","side","perSide","notes","setRole","targets",
-                  "videoTiming",*TRAIN_NUMS}
+                  "videoTiming","technique",*TRAIN_NUMS}
         if data.keys()-fields or (method=="DELETE" and data) or (method!="DELETE" and not data):
             raise ValueError("请核对单条训练的内容。")
         if "videoTiming" in data:

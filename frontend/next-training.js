@@ -523,7 +523,11 @@
       }
 
       function showDraft(draft) {
-        result.innerHTML = resultMarkup(draft, draft.items.some(row => row.canApply),reported);
+        result.innerHTML = '<button type="button" class="tc-entry" data-nt-chat>'+window.btIcon('spark',16)+'和小步聊训练</button>'+
+          resultMarkup(draft, draft.items.some(row => row.canApply),reported);
+        result.querySelector('[data-nt-chat]').onclick=()=>window.ByTimeTrainingChat.open(ctx,{
+          parent:modal,date:draft.items.some(r=>r.recordId)?draft.date:ctx.state.today,afterChange:load
+        });
         const start=result.querySelector('[data-nt-start]');
 
         for(const el of result.querySelectorAll('[data-bench-source]'))

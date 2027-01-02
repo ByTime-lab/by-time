@@ -1,0 +1,325 @@
+"""Training chat façade. A message and its diary writes share one immediate transaction."""
+from copy import deepcopy
+from datetime import date, timedelta
+import re
+from time import time
+from uuid import uuid4
+
+from . import next_training, training_dialogue as language, training_sheet as sheet
+from .diary_sync import digest
+from .training_chat_store import SCHEMA, Session, STALE
+from .workout_sets import StaleWorkout
+
+
+def _view(ctx):
+    state, day = ctx.state, ctx.day
+    rows = sheet.fold(ctx.items, ctx.catalog)
+    original = sheet.fold(ctx.original, ctx.catalog)
+    pending = [w for w in ctx.items if not w["done"]]
+    visible = ctx.draft and not ctx.stale
+    changed = state.get("changed", []) if state.get("changeBase") == ctx.base else []
+    for r in rows:
+        r["changed"] = any(key in changed for key in r["keys"])
+        r["suggested"] = r.get("source") in ("推算", "模型建议", "建议")
+    completed = sum(r["done"] for r in ctx.original)
+    status = "已结束" if ctx.ended else "训练中" if ctx.started else "已采用" if original else "草稿"
+    active = next((w for w in rows if not w["done"]), None)
+    current = ""
+    if active and not ctx.ended:
+        group = [w for w in ctx.items if w["block"] == active["block"]]
+        index = next(i for i, w in enumerate(group, 1) if w["key"] == active["key"])
+        current = f'{active["name"]} · {active["stage"]} {index}/{len(group)}'
+    main = next((w for w in rows if w["phase"] == "work"), rows[0] if rows else None)
+    undo = state.get("undo", {})
+    return dict(date=day, today=ctx.today, session=ctx.session, sessions=ctx.choices, version=ctx.version,
+                title=ctx.subject, rows=rows, status="草稿" if visible else status, savedStatus=status,
+                main=main["name"] if main else "", current=current, total=len(ctx.items), completed=completed,
+                failed=sum(1 for w in ctx.records if w.get("failed")), draft=bool(visible), stale=ctx.stale,
+                text=sheet.plain(ctx.subject, rows), savedText=sheet.plain(ctx.title, original),
+                remainingText=sheet.plain(ctx.subject, sheet.fold(pending, ctx.catalog)),
+                btText=sheet.plain(ctx.subject, rows, bt=True, day=day),
+                restUntil=(ctx.clock or {}).get("restUntil"), feedback=ctx.feedback, rating=ctx.rating,
+                askFirst=ctx.ask_first, asked=bool(state.get("asked")), sync=ctx.sync_message(),
+                messages=state.get("messages", []), reply=state.get("reply", ""), recent=state.get("recent", ""),
+                versions=[dict(index=v["index"], text=sheet.plain(v["title"], sheet.fold(v["items"], ctx.catalog)),
+                               adopted=v.get("adopted", False)) for v in state.get("versions", [])],
+                edition=state.get("index", 0), minutes=state.get("minutes"),
+                canUndo=bool(visible or undo.get("until", 0) >= time()),
+                canStart=bool(day == ctx.today and original and not ctx.ended and not visible),
+                locked=ctx.calendar["locked"], held=ctx.pending or bool(ctx.calendar.get("timeHeld")),
+                mode="personal" if ctx.uid == 2 else "demo")
+
+
+def read(store, db, uid, selected, session=None, current=None):
+    return _view(Session(store, db, uid, selected, session, current))
+
+
+def _diff(ctx, items):
+    previous = {w["key"]: w for w in ctx.original}
+    next_keys = {w["key"] for w in items}
+    changed = [w for w in items if w["key"] not in previous or sheet.fields(w) != sheet.fields(previous[w["key"]])]
+    removed = [w for w in ctx.original if w["key"] not in next_keys]
+    summary = []
+    for row in sheet.fold(changed, ctx.catalog):
+        old = previous.get(row["key"])
+        name = row["name"] + row["stage"]
+        if old and old["weight"] != row["weight"] and not old.get("weightUnknown"):
+            name += f' {old["weight"]:g} → {row["load"]}'
+        else:
+            name += f' {row["load"]}'
+        summary.append(name + " " + row["dose"] + ("（推算）" if row.get("source") == "推算" else ""))
+    for row in sheet.fold(removed, ctx.catalog):
+        summary.append(f'移除{row["name"]} {row["sets"]} 组')
+    return [w["key"] for w in changed], "，".join(summary[:5])
+
+
+def _version(ctx, items, title, adopted):
+    state = ctx.state
+    state["index"] = index = state.get("index", 0) + 1
+    versions = state.setdefault("versions", [])
+    versions.append(dict(items=items, base=ctx.base, title=title, index=index, adopted=adopted,
+                         minutes=state.get("minutes"), focus=list(state.get("focus", []))))
+    del versions[:-8]
+
+
+def _draft(ctx, items, *, title=None, note="", direct=False):
+    if len(items) > 500 or len(sheet.fold(items, ctx.catalog)) > 100:
+        raise ValueError("一次最多五百组、一百行，请先分开安排。")
+    if not items and not ctx.items:
+        raise language.Clarify("还没有可用动作，请告诉我主项和能用的器械。")
+    if ctx.stale:
+        raise StaleWorkout(STALE)
+    state = ctx.state
+    title = title or ctx.subject
+    changed, summary = _diff(ctx, items)
+    if not summary and not note and not ctx.draft:
+        return "和已保存的计划一致，没有改动。"
+    state.update(changed=changed, changeBase=ctx.base, recent=summary or note)
+    _version(ctx, items, title, direct)
+    if direct:
+        ctx.apply(items, title)
+        state.pop("draft", None)
+        state["justSaved"] = True
+        return "本机已更新。" + summary + "。" + note
+    state["draft"] = dict(items=items, title=title, base=ctx.base)
+    top = next((w for w in items if w.get("setRole") == "top" and w["key"] not in changed), None)
+    kept = f'保留 {top["weight"]:g}kg 顶单。' if top and not top.get("weightUnknown") else ""
+    if not ctx.original:
+        return "已排好第 " + str(state["index"]) + " 版草稿。" + note
+    return kept + (summary + "。" if summary else "") + (note or "这是草稿，核对后可以一起应用。")
+
+
+def _adopt(ctx, index=None):
+    state = ctx.state
+    if index is not None:
+        selected = next((v for v in state.get("versions", []) if v["index"] == index), None)
+        if not selected or selected["base"] != ctx.base or selected.get("adopted"):
+            raise language.Clarify("这版依据已经变化或已采用，请先核对当前训练单。")
+    elif ctx.draft:
+        selected = state["versions"][-1]
+    else:
+        return "已经是这份计划，没有重复新增。" if ctx.original else "还没有草稿。想练哪个动作？"
+    if selected["base"] != ctx.base or ctx.stale:
+        raise StaleWorkout(STALE)
+    items = selected["items"]
+    changed, summary = _diff(ctx, items)
+    ctx.apply(items, selected["title"])
+    selected["adopted"] = True
+    state.pop("draft", None)
+    state.update(justSaved=True, recent=summary, changed=changed, focus=selected["focus"], minutes=selected["minutes"])
+    return f'已采用第 {selected["index"]} 版。本机已保存，共 {len(items)} 组。'
+
+
+def _undo(ctx):
+    state = ctx.state
+    if ctx.draft:
+        state.pop("draft")
+        if not ctx.stale:
+            versions = state["versions"]
+            previous = next((v for v in reversed(versions[:-1]) if v["base"] == ctx.base and not v["adopted"]), None)
+            if previous:
+                state["focus"], state["minutes"] = previous["focus"], previous["minutes"]
+                _draft(ctx, previous["items"], title=previous["title"], note="已撤销上一步。")
+                return f'已回到第 {previous["index"]} 版草稿，已保存计划不变。'
+        state.update(changed=[], recent="已放弃草稿")
+        return "已放弃草稿，保留日历中的原计划。"
+    skipped = ctx.undo()
+    state.update(changed=[], recent="已撤销计划修改")
+    return "已撤销可恢复的计划修改，实绩保留。" + (f"跳过 {skipped} 条已练或另有变化的记录。" if skipped else "")
+
+def _say(ctx, raw, request, model=None):
+    text = language.clean(raw)
+    state = ctx.state
+    items = ctx.items
+    if language.CONFIRM.fullmatch(text):
+        return _adopt(ctx)
+    version = re.fullmatch(rf"(?:按|采用|就按|用)第?({language.INDEX})版(?:来|执行|改)?[。!]*", text)
+    if version:
+        return _adopt(ctx, language.ordinal(version[1]))
+    if re.fullmatch(r"(?:撤回|撤销|回退|取消)(?:刚才|最后|上)?(?:一)?(?:步|版|次)?(?:修改|改动)?[。!]*", text):
+        return _undo(ctx)
+    if re.search(r"我说的是昨天|指的是昨天|^昨天|改明天|明天练", text):
+        return "当前日期没有变化。请切换到对应日期，我再按那天的记录核对。"
+    viewing = re.search(r"今天练什么|练啥|计划.*是什么|看看.*计划|回到.*计划|今天.*安排.*什么", text)
+    if language.DISCUSS.search(text) and not viewing:
+        if ("上一组" in text or "上组" in text) and "计划" not in text:
+            return _last_set(ctx)
+        if "怎么" in text or "为什么" in text:
+            recent = state.get("recent")
+            if recent:
+                return "这次改动是" + recent + "。热身单次和正式回退分别安排，提问不会改动训练。"
+        if model and model.get("answer"):
+            return model["answer"]
+        if "rpe" in text or "累" in text:
+            return "如果主观强度高于目标，先休息，再决定是否降低未做组的重量或停止。没有记录这组，也没有改计划。"
+        return "可以先讨论，当前计划和实绩都没有变。" + (state.get("recent") or "")
+    if language.STOP.search(text) and not re.search(r"没有不适|没(?:有)?疼痛|不痛", text):
+        return "先停下来，按你的感受决定是否继续。要结束本次可以在专注训练点「结束训练」，未做组不会算成实绩。"
+    feeling = language.feedback(text)
+    if feeling:
+        ctx.feedback_update(feeling)
+    pref = re.search(r"(?:以后|今后|每次|下次).*?先(?:问|确认|了解).*?(?:疲劳|累|疲惫)", text)
+    if pref:
+        ctx.preference(True)
+    if "主项不动" in text or "不要更改" in text or "保留主项" in text:
+        state["keepMain"] = items[0]["exerciseId"] if items else None
+    if re.search(r"以后都|每次都|长期", text) and not pref:
+        return "这涉及长期偏好。想从以后所有计划排除，还是只改这次？当前训练没变。"
+    if language.NEGATE.search(text) or "刚才那个不动" in text:
+        return "保留当前主项和计划。" + (feeling + "。" if feeling else "") + ("以后调整前先确认当日疲劳。" if pref else "")
+    if feeling and not language.UPDATE.search(text) or pref and not feeling:
+        return (feeling + "。") + "保留当前计划。" + ("以后调整前先确认当日疲劳。" if pref else "")
+    if ctx.stale and (language.UPDATE.search(text) or language.RECORD.search(text)):
+        raise StaleWorkout(STALE)
+    if language.RECORD.search(text):
+        return language.record(ctx, text, request)
+    if "上一组" in text or "上组" in text:
+        return _last_set(ctx)
+    if re.search(r"上次|之前|历史|最近", text) and not re.search(r"安排|参考|照着|沿用|生成|计划|再来", text):
+        from .training_chat_planner import history_answer
+        return history_answer(ctx, text)
+    if language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text):
+        return "可以直接复制这版草稿。" if ctx.draft else "可以直接复制当前训练单。" if items else "还没有训练单可复制。"
+    if any(t in text for t in ("根据疲劳", "按疲劳", "恢复情况", "昨天练得", "看状态", "根据昨天")):
+        if not ctx.feedback and ctx.rating is None and ctx.ask_first:
+            return language.question(ctx, items) or "还没有今天的反馈，先保留原安排。"
+    if (not items or re.search(r"分钟|小时|换成|改用|用大剪刀|按上次安排|缩短|换为", text)):
+        from .training_chat_planner import plan
+        result = plan(ctx, text, model)
+        if result:
+            items, title, note = result
+            return _draft(ctx, items, title=title, note=note)
+    if language.can_modify(text):
+        adjusted = language.change_weight(ctx, text, items)
+        if adjusted:
+            proposed, suggest, reason = adjusted
+            return _draft(ctx, proposed, direct=not (ctx.draft or suggest), note=reason)
+    if model:
+        from .training_chat_model import respond
+        outcome = respond(ctx, text, model)
+        if outcome:
+            return _draft(ctx, outcome, note=model["answer"])
+        return model["answer"] or "没有可核对的计划改动。"
+    if language.UPDATE.search(text) and not "只改剩余组" in text:
+        return "要改哪个动作、哪一组？可以直接点右边的训练行，或写明动作和新重量。"
+    if not items:
+        return "当天没有训练安排。想练什么、能练多久？"
+    done = sum(w["done"] for w in ctx.original)
+    saved = f"{ctx.title}，已记 {done}/{len(ctx.original)} 组。" if ctx.original else "当天还没有采用计划。"
+    if ctx.draft:
+        saved += "另有一版未采用草稿，可以展开已保存训练单对照。"
+    if "只改剩余" in text or "只改余组" in text:
+        return f"还有 {sum(not r['done'] for r in items)} 组。想改哪个动作、重量或时间？已做组会保留。"
+    yesterday = (date.fromisoformat(ctx.day)-timedelta(days=1)).isoformat()
+    worked = [w for w in ctx.recent() if w["date"] == yesterday and w["completedSets"]]
+    if ctx.day == ctx.today and worked:
+        question = language.question(ctx, items)
+        if question:
+            saved += "昨天做过" + "、".join(list(dict.fromkeys(w["name"] for w in worked))[:3]) + "。" + question
+    return saved
+
+
+def _last_set(ctx):
+    last = (ctx.clock or {}).get("lastId") or ctx.state.get("lastActual")
+    actual = next((r for r in ctx.records if r["id"] == last and (r["completedSets"] or r.get("failed"))), None)
+    if not actual:
+        return "目前不能确认最近一次实做的顺序。你指的是刚练的那组，还是训练单上一行？"
+    if actual.get("failed"):
+        return "上一条是未完成尝试，没有计入成功组。"
+    load = "负重未填" if actual.get("weightUnknown") else f'{actual["weight"]:g}kg'
+    return f'最近实做是{sheet.display(actual, ctx.catalog)} {load} × {actual["reps"]} 次。没有修改计划。'
+
+
+def request_key(ctx, data):
+    return next_training._request_key("训练对话", data), digest([ctx.uid, ctx.day, data])
+
+
+def _change(ctx, data, model=None):
+    db, uid = ctx.db, ctx.uid
+    if not ctx.session:
+        raise ValueError("当天有多场训练，请先选一场。")
+    key, signature = request_key(ctx, data)
+    prior = db.execute("SELECT signature,state FROM training_chat_receipts WHERE user_id=? AND request_key=?",
+                       (uid, key)).fetchone()
+    if prior:
+        if prior[0] != signature:
+            raise StaleWorkout(STALE)
+        if prior[1] == "done":
+            return dict(_view(ctx), replayed=True)
+        if model is None or prior[1] != "pending":
+            raise StaleWorkout("这次请求已发出，请重新读取结果，不要重复发送。")
+    if data.get("version") != ctx.version:
+        raise StaleWorkout(STALE)
+    action, raw = data.get("action"), data.get("text", "")
+    if not isinstance(raw, str) or len(raw) > 1200:
+        raise ValueError("每次最多输入一千二百字。")
+    state = ctx.state
+    if state.get("undo", {}).get("until", time()+1) < time():
+        state.pop("undo", None)
+    try:
+        if action == "clear":
+            state.clear()
+            db.execute("DELETE FROM training_chat_feedback WHERE user_id=? AND day=?", (uid, ctx.day))
+            reply = ""
+        elif action == "preference":
+            ctx.preference(data.get("askFirst"))
+            reply = "已在当前档案保存训练偏好。"
+        elif action == "undo":
+            reply = _undo(ctx)
+        elif action == "discard":
+            state.pop("draft", None)
+            state.update(changed=[], recent="已放弃草稿")
+            reply = "已放弃草稿，日历和实绩保留。"
+        elif action == "apply":
+            reply = _adopt(ctx)
+        elif action in ("edit", "remove", "add"):
+            edited = language.manual(ctx, data)
+            state["focus"] = [data["key"]] if data.get("key") else []
+            reply = _draft(ctx, edited)
+        elif action == "say" and raw.strip():
+            reply = _say(ctx, raw.strip(), data["requestId"], model)
+        else:
+            raise ValueError("请先输入训练问题或选择操作。")
+    except language.Clarify as exc:
+        reply = str(exc)
+    if state.pop("justSaved", False):
+        latest = Session(ctx.store, db, uid, ctx.day, ctx.session)
+        state["changeBase"] = latest.base
+    if reply:
+        state["reply"] = reply
+        message = dict(user=raw.strip(), reply=reply, engine="模型" if model else "本机")
+        if language.COPY.search(raw):
+            message.update(showText=True, edition=state.get("index", 0))
+        state.setdefault("messages", []).append(message)
+        del state["messages"][:-24]
+    ctx.save(uuid4().hex)
+    db.execute("INSERT OR REPLACE INTO training_chat_receipts VALUES(?,?,?,'done')", (uid, key, signature))
+    return read(ctx.store, db, uid, ctx.day, ctx.session)
+
+
+def change(store, db, uid, selected, data, *, model=None):
+    if not isinstance(data, dict):
+        raise ValueError("请重新打开训练单。")
+    with next_training._atomic(db):
+        ctx = Session(store, db, uid, selected, data.get("session"))
+        return _change(ctx, data, model)

@@ -1,0 +1,317 @@
+"""Transaction-safe edits of the same diary records used by Focus and Next Training."""
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+import json
+from time import time
+
+from . import (day_agent, diary_guard, diary_records, focus_clock, next_training, training_sheet as sheet,
+               week_agent, workout_import, workout_sets)
+from .diary_sync import digest, encode
+from .workout_sets import StaleWorkout
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS training_conversations(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day TEXT NOT NULL, session TEXT NOT NULL, revision TEXT NOT NULL, content TEXT NOT NULL,
+    PRIMARY KEY(user_id,day,session)
+);
+CREATE TABLE IF NOT EXISTS training_chat_preferences(
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, ask_first INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS training_chat_feedback(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL,
+    feeling TEXT NOT NULL, PRIMARY KEY(user_id,day)
+);
+CREATE TABLE IF NOT EXISTS training_chat_receipts(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, request_key TEXT NOT NULL,
+    signature TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(user_id,request_key)
+);
+"""
+STALE = "训练、档案或对话有更新，请重读后再核对这次修改。"
+UNSAFE = "这组有其他变动或已关联日记，请核对最新进度。"
+
+
+def sessions(db, uid, day, records):
+    local = dict(db.execute("""SELECT w.id,t.session FROM workouts w JOIN training_sheet_titles t
+                               ON t.workout_id=w.id WHERE w.user_id=? AND w.date=?""", (uid, day)))
+    groups = defaultdict(list)
+    for w in records:
+        name = local.get(w["id"])
+        source = w.get("historySession") or w.get("flowAnchor")
+        if not name and source is not None:
+            name = "s" + digest([uid, day, source])[:24]
+        groups[name or "day"].append(w)
+    if not groups:
+        groups["day"] = []
+    return groups
+
+
+class Session:
+    def __init__(self, store, db, uid, day, session=None, current=None):
+        self.store, self.db, self.uid, self.day = store, db, uid, day
+        self.catalog = store.exercise_map(db, uid)
+        self.today = date.today().isoformat()
+        self.profile = store.read_profile(db, uid)
+        self.calendar, stamp = next_training._calendar(db, uid, day)
+        self.clock = focus_clock.read(db, uid, day)
+        self.daily = store.records(db, uid, "workouts", day, day)
+        groups = sessions(db, uid, day, self.daily)
+        self.choices = [dict(key=k, label=sheet.title_for(db, rows) or (rows[0]["name"] if rows else "当天训练"))
+                        for k, rows in groups.items()]
+        if session and session not in groups:
+            raise StaleWorkout(STALE)
+        if not session and current:
+            session = next((k for k, rows in groups.items() if any(w["id"] == current for w in rows)), None)
+        if not session and len(groups) == 1:
+            session = next(iter(groups))
+        self.session = session
+        self.records = groups.get(session, [])
+        self.params = (uid, day, session)
+        self.original = sheet.atoms(db, uid, self.records)
+        self.title = sheet.title_for(db, self.records) or (
+            sheet.display(self.original[0], self.catalog) + "训练" if self.original else "训练计划")
+        self.ended = self.calendar["status"] in ("skipped", "done") or (
+            bool(self.original) and all(r["done"] for r in self.original))
+        self.started = bool(self.clock or self.calendar["status"] == "active"
+                            or any(r["completedSets"] or r.get("failed") for r in self.records))
+        self.pending = bool(next_training._sync_pending(db, uid, day))
+        self.grant = diary_guard.stamp(db, uid)
+        rev = workout_sets._versions(db, uid, [w["id"] for w in self.daily])
+        self.base = digest([self.params, stamp, self.grant, rev, self.original,
+                            diary_guard.profile_revision(db, uid, planning=True)])
+        data = db.execute("""SELECT revision,content FROM training_conversations
+                             WHERE user_id=? AND day=? AND session=?""", self.params).fetchone()
+        self.state = json.loads(data[1]) if data else {}
+        pref = db.execute("SELECT ask_first FROM training_chat_preferences WHERE user_id=?", (uid,)).fetchone()
+        self.ask_first = bool(pref[0]) if pref else True
+        answer = db.execute("SELECT feeling FROM training_chat_feedback WHERE user_id=? AND day=?",
+                            (uid, day)).fetchone()
+        self.feedback = answer[0] if answer else ""
+        metrics = store.records(db, uid, "metrics", day, day)
+        self.rating = metrics[0].get("fatigue") if metrics else None
+        self.version = digest([self.base, data and data[0], self.feedback, self.ask_first,
+                               self.clock and self.clock["version"], self.pending])
+        self.draft = self.state.get("draft")
+        self.stale = bool(self.draft and self.draft["base"] != self.base)
+        self.items = self.draft["items"] if self.draft and not self.stale else self.original
+        self.subject = self.draft["title"] if self.draft and not self.stale else self.title
+
+    def save(self, revision):
+        self.db.execute("INSERT OR REPLACE INTO training_conversations VALUES(?,?,?,?,?)",
+                        (*self.params, revision, encode(self.state)))
+
+    def feedback_update(self, value):
+        self.db.execute("INSERT OR REPLACE INTO training_chat_feedback VALUES(?,?,?)",
+                        (self.uid, self.day, value))
+        self.feedback = value
+
+    def preference(self, ask):
+        if type(ask) is not bool:
+            raise ValueError("请核对训练偏好。")
+        self.db.execute("INSERT OR REPLACE INTO training_chat_preferences VALUES(?,?)", (self.uid, int(ask)))
+        self.ask_first = ask
+
+    def recent(self):
+        end = min(date.fromisoformat(self.day) - timedelta(days=1), date.today())
+        return self.store.records(self.db, self.uid, "workouts", (end-timedelta(days=89)).isoformat(),
+                                  end.isoformat())
+
+    def sync_message(self):
+        row = self.db.execute("SELECT first,scopes FROM diary_auto WHERE user_id=?", (self.uid,)).fetchone()
+        if not row or row[0] > self.day or "training" not in json.loads(row[1]):
+            return "仅本机"
+        if self.pending or self.calendar.get("timeHeld"):
+            return "本机已保存 · 等待同步核对"
+        dirty = self.db.execute("SELECT 1 FROM diary_dirty WHERE user_id=? AND day=?", (self.uid, self.day))
+        if dirty.fetchone() or not self.records:
+            return "本机已保存 · 等待同步"
+        matched = self.db.execute("""SELECT count(*) FROM workouts w JOIN diary_identity i ON
+              i.user_id=w.user_id AND i.kind='work' AND i.local_id=CAST(w.id AS TEXT)
+              JOIN diary_base b ON b.user_id=i.user_id AND b.local_id=i.stable_id AND b.kind='work'
+                AND b.day=w.date AND b.protected=0
+              JOIN diary_head h ON h.user_id=w.user_id AND h.day=w.date
+              WHERE w.user_id=? AND w.date=?""", (self.uid, self.day)).fetchone()[0]
+        return "日记已核对可同步字段" if matched == len(self.daily) else "本机已保存 · 待核对"
+
+    def guard(self, *, recording=False):
+        if self.pending or self.calendar.get("timeHeld"):
+            raise StaleWorkout("当日日记正在同步或有冲突，请先核对。")
+        if not recording and self.calendar["locked"]:
+            raise StaleWorkout("这次训练已锁定，请先在未来七天解锁。")
+        if self.ended:
+            raise StaleWorkout("训练已结束或跳过，请先在日历核对。")
+        if self.day < self.today and not recording:
+            raise StaleWorkout("这里保留历史训练，只能修改今天或未来的计划。")
+        if self.stale:
+            raise StaleWorkout(STALE)
+
+    def step(self, atom, changes, request, *, failed=False):
+        self.guard(recording=True)
+        if atom.get("done") or not atom.get("id") or self.draft:
+            raise StaleWorkout("请核对已采用的计划和具体未做组，再记实绩。")
+        original = next(w for w in self.records if w["id"] == atom["id"])
+        if atom["slot"] != original["completedSets"] + 1:
+            raise ValueError("这条合并记录前面还有未记组，请先在专注训练核对组号。")
+        revision = workout_sets.revision(self.db, self.uid, self.store.records(self.db, self.uid, "workouts"))
+        data = dict(date=self.day, requestId=digest(["training-chat", request]), id=atom["id"],
+                    revision=revision, action="fail" if failed else "complete", **changes)
+        if self.day == self.today:
+            data["focusVersion"] = self.clock and self.clock["version"]
+        return workout_sets.step(self.store, self.db, self.uid, data)
+
+    def _remove(self, row, undo):
+        db, uid, ident = self.db, self.uid, row["id"]
+        if (not day_agent._can_reduce(db, uid, row) or row.get("minimumOpenSets")
+                or row.get("failed") or row["completedSets"]):
+            raise StaleWorkout(UNSAFE)
+        raw = db.execute("SELECT data FROM workouts WHERE user_id=? AND id=?", (uid, ident)).fetchone()[0]
+        undo["deleted"].append(dict(id=ident, data=raw, stable=diary_records._linked_key(db, uid, "work", ident),
+                                     **{k: row[k] for k in ("setGroup", "setIndex", "phaseOverride") if k in row}))
+        self.store.write(db, uid, "workouts", "DELETE", ident, {})
+
+    def _replace(self, record, proposed, undo):
+        uid, db = self.uid, self.db
+        ident = record["id"]
+        if record.get("failed") or record["completedSets"] or record.get("videoTiming"):
+            raise StaleWorkout(UNSAFE)
+        delta = {k: proposed.get(k) for k in sheet.FIELDS if fields_differ(record, proposed, k)}
+        if proposed.get("sets", 1) != record["sets"]:
+            delta["sets"] = proposed["sets"]
+        if not delta:
+            return
+        if "exerciseId" in delta:
+            if not day_agent._can_reduce(db, uid, record):
+                raise StaleWorkout(UNSAFE)
+            delta.update(sheet.fields(proposed), pain="", notes="", fatigue=None, reserve=None,
+                         effort=None, effortMax=None, minutes=None)
+        if "weightUnknown" in delta:
+            delta["weightUnknown"] = bool(proposed.get("weightUnknown"))
+        for k in ("technique", "targets"):
+            if k in delta and not delta[k]:
+                delta[k] = {}
+        if "targets" in delta and record.get("effort") is not None:
+            delta.update(effort=None, effortMax=None)
+        before = {k: record.get(k, {} if k in ("targets", "technique") else None) for k in delta}
+        if "weightUnknown" in delta:
+            before["weightUnknown"] = bool(record.get("weightUnknown"))
+        if "exerciseId" in delta:
+            before = json.loads(db.execute("SELECT data FROM workouts WHERE id=? AND user_id=?", (ident, uid)).fetchone()[0])
+        self.store.write(db, uid, "workouts", "PUT", ident, delta)
+        if record.get("setGroup") and "exerciseId" in delta:
+            week_agent._restore_group(db, record)
+        undo["changed"].append([ident, before])
+
+    def apply(self, items, title):
+        """Patch only changed pending slots. Never delete and recreate the entire day."""
+        self.guard()
+        db, uid = self.db, self.uid
+        by_key = {r["key"]: r for r in items}
+        if (len(by_key) != len(items) or len(items) > 500 or
+                any(r["done"] and by_key.get(r["key"]) != r for r in self.original)):
+            raise StaleWorkout(UNSAFE)
+        existing = {r["key"] for r in self.original}
+        new = [r for r in items if r["key"] not in existing]
+        if any(r.get("id") or r.get("done") for r in new):
+            raise StaleWorkout(UNSAFE)
+        undo = dict(changed=[], deleted=[], created=[], grant=self.grant, title=sheet.title_for(db, self.records),
+                    until=int(time()) + next_training.UNDO_SECONDS)
+        groups = defaultdict(list)
+        for atom in self.original:
+            groups[atom["id"]].append(atom)
+        # Allocate first so a removed row ID cannot be mistaken for a new set.
+        if new:
+            prepared = [dict(sheet.fields(r), date=self.day, sets=1, completedSets=0) for r in new]
+            undo["created"] = workout_import._store_prescriptions(db, uid, self.store, prepared, True)
+            sheet.label(db, undo["created"], title, self.session)
+        to_remove = []
+        for record in self.records:
+            before = groups[record["id"]]
+            if not before or all(r["done"] for r in before):
+                continue
+            updated = [by_key.get(r["key"]) for r in before]
+            if all(u and sheet.fields(r) == sheet.fields(u) for r, u in zip(before, updated)):
+                continue
+            if not any(updated):
+                to_remove.append(record)
+                continue
+            if (not record["completedSets"] and all(updated)
+                    and all(sheet.fields(z) == sheet.fields(updated[0]) for z in updated)):
+                self._replace(record, dict(updated[0], sets=record["sets"]), undo)
+                continue
+            # In a shared aggregate the native editor alone knows how to split
+            # a pending step. Incompatible transfers must be resolved first.
+            group = workout_sets._split_legacy(self.store, db, uid, record)
+            expanded = [w for w in self.store.records(db, uid, "workouts", self.day, self.day)
+                        if w.get("setGroup") == group]
+            expanded.sort(key=lambda x: x["setIndex"])
+            sheet.label(db, [w["id"] for w in expanded], undo["title"], self.session)
+            if len(expanded) != len(updated):
+                raise StaleWorkout(STALE)
+            for prior, actual, wanted in zip(before, expanded, updated):
+                if prior["key"] in self.state.get("focus", []):
+                    focus = self.state["focus"]
+                    focus[focus.index(prior["key"])] = f'w{actual["id"]}.1'
+                if actual["completedSets"]:
+                    continue
+                if wanted is None:
+                    to_remove.append(actual)
+                else:
+                    self._replace(actual, dict(wanted, sets=1), undo)
+        for row in to_remove:
+            self._remove(row, undo)
+        ids = undo["created"] + [i for i, _ in undo["changed"]]
+        undo["stamps"] = dict(workout_sets._versions(db, uid, ids))
+        if ids or undo["deleted"]:
+            self.state["undo"] = undo
+        return bool(ids or undo["deleted"])
+
+    def undo(self):
+        """Undo pending doses only. Performed rows and later edits are never written back."""
+        db, uid = self.db, self.uid
+        undo = self.state.get("undo")
+        if not undo or undo["until"] < time() or undo["grant"] != self.grant:
+            raise StaleWorkout("没有可撤销的近期计划修改，请核对最新训练单。")
+        if self.pending or self.calendar.get("timeHeld") or self.calendar["locked"]:
+            raise StaleWorkout("训练已锁定或仍在同步，请核对后再试。")
+        current = {w["id"]: w for w in self.records}
+        stamps = dict(workout_sets._versions(db, uid, list(current)))
+        def unchanged(ident):
+            row = current.get(ident)
+            return (row and not row["completedSets"] and not row.get("failed")
+                    and stamps[ident] == undo["stamps"].get(str(ident)))
+        skipped = 0
+        for ident, old in undo["changed"]:
+            if not unchanged(ident):
+                skipped += 1
+                continue
+            self.store.write(db, uid, "workouts", "PUT", ident, old)
+            if "exerciseId" in old:
+                week_agent._restore_group(db, current[ident])
+        for ident in undo["created"]:
+            if not unchanged(ident) or not day_agent._can_reduce(db, uid, current[ident]):
+                skipped += 1
+                continue
+            self.store.write(db, uid, "workouts", "DELETE", ident, {})
+        for info in undo["deleted"]:
+            target, stable = info["id"], info["stable"]
+            if (db.execute("SELECT 1 FROM workouts WHERE id=?", (target,)).fetchone() or
+                    stable and diary_records.local_id(db, uid, "work", stable) is not None):
+                raise StaleWorkout(UNSAFE)
+            old = json.loads(info["data"])
+            if (old["date"] != self.day or old.get("completedSets") or old.get("failed")
+                    or old["exerciseId"] not in self.catalog):
+                raise StaleWorkout(STALE)
+            db.execute("INSERT INTO workouts VALUES(?,?,?,?)", (target, uid, self.day, info["data"]))
+            db.execute("""INSERT INTO edits(user_id,kind,object_id,action,recorded_at,fields)
+                       VALUES(?,'workouts',?,'create',?,?)""",
+                       (uid, target, datetime.now().astimezone().isoformat(), encode(sorted(old))))
+            week_agent._restore_group(db, info)
+            if stable:
+                db.execute("INSERT INTO diary_identity VALUES(?,'work',?,?)", (uid, str(target), stable))
+            sheet.label(db, [target], undo["title"], self.session)
+        del self.state["undo"]
+        return skipped
+
+
+def fields_differ(record, proposal, field):
+    return sheet.fields(record).get(field) != sheet.fields(proposal).get(field)

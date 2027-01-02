@@ -183,6 +183,7 @@
         <strong>${esc(shown(previous))}</strong>${guarded&&!guarded.canUndo&&!retry?'<small>修改或撤销请到原日记核对。</small>':''}</div>${canCorrect?button('correct','更正'):''}</div>`:'';
       const tools=`<footer>${canUndo?button('undo',icon('undo',16)+(previous.failed?'撤销尝试':'撤销一组')):''}
         ${current&&!finished&&!held()&&!retry?button('shorten','只改余组'):''}
+        ${current&&!finished?button('chat','调整余组 · 和小步聊训练'):''}
         ${retry?button('close','关闭'):button('end',held()||finished?'关闭':'结束训练')}</footer>`;
       if(!current||finished){
         const review=window.ByTimeBenchFeedback.launch(rows,session.benchFeedback);
@@ -202,7 +203,7 @@
         const rest=resting?`<div class="focus-rest"><div><span>组间休息</span><strong role="timer"></strong></div>
           ${button('extend','加 15 秒','fx-secondary')}${button('skip','跳过休息','fx-secondary')}</div>`:'';
         const side=w.perSide?'每侧':w.side==='left'?'左侧':w.side==='right'?'右侧':null;
-        host.innerHTML=progress()+rest+`<section class="focus-exercise">${window.ByTimeExerciseMotion.player(w)}<div><h3>${esc(w.name)}</h3>
+        host.innerHTML=progress()+rest+`<section class="focus-exercise">${window.ByTimeExerciseMotion.player(w)}<div><h3>${esc(window.ByTimeTrainingImport.displayName(w))}</h3>
           <p>${phase} <strong>${retry?'第 '+retry.setNumber+' 组 · 重试':index+' / '+total}</strong>${side?' · '+side:''}</p></div></section>${last}
           ${retry?'<p class="fx-note">上次失败记录保留。完成后填写这次实际重量和次数。</p>':''}
           ${window.ByTimeBenchFeedback.hint(cue)}
@@ -340,6 +341,9 @@
       }
       if(e.detail>1){e.preventDefault();return}
       const a=b.dataset.focusDo;
+      if(a==='chat')return window.ByTimeTrainingChat.open({...ctx,state:session},{
+        parent:m,date,current:current.id,afterChange:verify,fromFocus:true
+      });
       if(a==='close')return m.finish();
       if(a==='shorten'){
         m.finish();return window.ByTimeDayAgent.open({...ctx,state:session},{shorten:true,restUntil});

@@ -8,7 +8,7 @@ from itertools import groupby
 from unicodedata import normalize
 
 from .formulas import number
-from . import exercise_catalog, training_text as grammar, workout_sets
+from . import exercise_catalog, training_text as grammar, workout_sets, training_sheet
 from .exercise_catalog import key
 
 
@@ -17,6 +17,9 @@ MAX_TEXT = 12000
 HEADINGS = {"实际", "实际记录", "记录", "训练记录", "计划", "训练计划", "动作", "训练", "步频",
             "今日训练", "训练内容", "训练安排", "训练动作", "力量训练", "训练日志", "训练日记", "课表", "训练结束", "结束"}
 ALIASES = {
+    "Pallof Press":"帕洛夫抗旋推", "帕洛夫推":"帕洛夫抗旋推", "抗旋转推":"帕洛夫抗旋推",
+    "停顿卧推":"平板卧推", "暂停卧推":"平板卧推", "停顿深蹲":"杠铃深蹲", "暂停深蹲":"杠铃深蹲",
+    "大剪刀下拉":"高位下拉", "悍马机大剪刀下拉":"高位下拉",
     "深蹲":"杠铃深蹲", "后蹲":"杠铃深蹲", "背蹲":"杠铃深蹲", "back squat":"杠铃深蹲",
     "杠铃后蹲":"杠铃深蹲", "前蹲":"杠铃前蹲", "卧推":"平板卧推", "杠铃卧推":"平板卧推", "bench press":"平板卧推",
     "硬拉":"传统硬拉", "deadlift":"传统硬拉", "rdl":"罗马尼亚硬拉", "划船":"俯身划船",
@@ -223,7 +226,7 @@ def parse_preview(text, kind, exercises, *, reference_day=None):
                 raise ValueError("检测到多个训练日期，请按天分别导入。")
             session_date=stamp
         if caption:
-            title=caption[:120]
+            title=caption[:120].replace("+","＋")
         label = grammar.ACTUAL_LABEL.match(raw) or grammar.PLAN_LABEL.match(raw)
         if label:
             new_kind="actual" if grammar.ACTUAL_LABEL.match(raw) else "plan"
@@ -250,6 +253,10 @@ def parse_preview(text, kind, exercises, *, reference_day=None):
         first=matches[0] if matches else distance or timing
         prefix=raw[:first.start()] if first else raw
         name,stated=grammar.section(prefix)
+        unknown=name.endswith("负重待填")
+        if unknown:
+            name=name.removesuffix("负重待填").strip()
+            name,stated=grammar.section(name)
         if stated == "main":
             # 主项 names a movement, not a formal set. Its own lead-in is still eligible.
             role = heading_role = block_role = stated = None
@@ -292,6 +299,11 @@ def parse_preview(text, kind, exercises, *, reference_day=None):
         heading_role=None
         exercise=lookup(current)
         template=base_row(line,original,current,exercise,role,kind)
+        variant = training_sheet.VARIANT_NAMES.get(current)
+        if variant and template["exerciseId"] == variant[0]:
+            template["technique"] = {"variant": variant[1]}
+        if unknown:
+            template["weightUnknown"] = True
         if not first:
             if re.search(rf"\d\s*{grammar.LOAD}|{grammar.MULT}\s*\d|\d\s*(?:组|次)\s*$",raw,re.I):
                 append(dict(template,warning="组次不完整，请检查重量单位和乘号。",exerciseId=None,invalid=True))
@@ -367,7 +379,8 @@ def apply_batch(db, uid, data, store, validate_day):
         raise ValueError(f"单次导入需包含一至 {MAX_ROWS} 条动作。")
     workouts = []
     fields = ("exerciseId", "newExercise", "sets", "reps", "weight", "rest", "durationSeconds",
-              "distanceMeters", "phase", "measure", "perSide", "notes", "failed", "setRole", "targets")
+              "distanceMeters", "phase", "measure", "perSide", "notes", "failed", "setRole", "targets",
+              "technique", "side", "weightUnknown")
     for row in rows:
         if not isinstance(row, dict) or row.get("invalid"):
             raise ValueError("请修正无法解析的训练内容，或取消选中该行。")
@@ -412,7 +425,14 @@ def apply_batch(db, uid, data, store, validate_day):
             row["exerciseId"] = exercise_catalog.register(db, uid, row.pop("newExercise"), EXERCISES, ALIAS_KEYS)
     catalog = store.exercise_map(db, uid)
     prepared = [prepare_workout(row, catalog=catalog) for row in workouts]
+    if kind == "plan":
+        records = store.records(db, uid, "workouts", selected, selected)
+        prior = training_sheet.duplicate(db, uid, records, prepared)
+        if prior:
+            return dict(ok=True, created=0, ids=prior, alreadyImported=True)
     ids = _store_prescriptions(db, uid, store, prepared, individual)
+    if kind == "plan" and data.get("title"):
+        training_sheet.label(db, ids, data["title"], "day" if not records else "p" + request_key[:24])
     workout_sets.proof(db, uid, "import", request_key, ids, save=True)
     if hints and kind == "actual":
         from . import shortcuts

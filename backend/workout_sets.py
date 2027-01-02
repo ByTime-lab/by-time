@@ -69,7 +69,8 @@ _LIMIT = 100
 _PHASES = ("warmup", "work", "mobility")
 _MEASURES = ("reps", "seconds", "activity")
 _DETAILS = ("rest", "minutes", "effort", "effortMax", "reserve", "fatigue", "durationSeconds",
-            "distanceMeters", "perSide", "side", "failedReps", "pain", "notes", "setRole", "targets", "weightUnknown")
+            "distanceMeters", "perSide", "side", "failedReps", "pain", "notes", "setRole", "targets", "weightUnknown",
+            "technique")
 _FEEDBACK = ("effort", "effortMax", "reserve", "fatigue", "pain")
 _ROWS = {*_DETAILS, "id", "phase", "phaseOverride", "measure", "weight", "reps", "done", "failed"}
 
@@ -638,7 +639,7 @@ def _record_failure(store, db, uid, row, changes):
     # A zero-success attempt is additional evidence. The prescribed set
     # remains available for a retry and its transfer key never changes.
     data={k:row[k] for k in ("date","exerciseId","phase","measure","setRole","reps","side",
-                                 "perSide","weight","weightUnknown") if k in row}
+                                 "perSide","weight","weightUnknown","technique") if k in row}
     if "weight" in changes:
         data.pop("weightUnknown",None)
     data.update(changes,sets=1,completedSets=0,failed=True)

@@ -13,10 +13,14 @@
   const normalizeName=s=>(s||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
   const phaseLabel=row=>row.setRole&&row.phase==='work'?'正式 · '+phaseLabels[row.setRole]:phaseLabels[row.phase||'work'];
   const spanLabel=span=>span.map(format).join('–');
-  const targetLabel=({targets={}})=>{
+  const displayName=row=>row.technique?.variant==='pause'?({4:'停顿卧推',1:'停顿深蹲'}[row.exerciseId]||row.name):
+    row.technique?.variant==='hammer'?'悍马机大剪刀下拉':row.name;
+  const cue=row=>row.technique?.pause?(row.exerciseId===4?'胸口停':'底部停')+spanLabel(row.technique.pause)+' 秒':
+    row.technique?.brace?'每次落地后重新建立腹压':'';
+  const targetLabel=({targets={},technique={},exerciseId})=>{
     const {weight,reps,durationSeconds,effort,rest}=targets;
     return [weight&&spanLabel(weight)+' 公斤',reps&&spanLabel(reps)+' 次',durationSeconds&&spanLabel(durationSeconds)+' 秒',
-      effort&&'强度 '+spanLabel(effort)+' 级',rest&&'休息 '+restLabel(rest)].filter(Boolean).join(' · ');
+      effort&&(technique.ceiling?'强度不超过 ':'强度 ')+spanLabel(effort)+' 级',rest&&'休息 '+restLabel(rest),cue({technique,exerciseId})].filter(Boolean).join(' · ');
   };
   const restLabel=span=>span.every(s=>s>=60&&s%60===0)?spanLabel(span.map(s=>s/60))+' 分钟':spanLabel(span)+' 秒';
   const adjustedValues=row=>Object.entries(row.targets||{}).filter(([key,span])=>
@@ -33,7 +37,8 @@
     if(row.measure==='activity'&&!row.distanceMeters)parts.push('仅记动作');
     if(row.distanceMeters>0)parts.push((row.measure==='activity'&&row.sets>1?format(row.sets)+' 组 × ':'')+format(row.distanceMeters)+' 米');
     if(row.measure!=='seconds'&&row.durationSeconds)parts.push(format(row.durationSeconds)+' 秒');
-    if(plan&&row.targets?.effort)parts.push('强度 '+spanLabel(row.targets.effort)+' 级');
+    if(cue(row))parts.push(cue(row));
+    if(plan&&row.targets?.effort)parts.push((row.technique?.ceiling?'强度不超过 ':'强度 ')+spanLabel(row.targets.effort)+' 级');
     else if(row.effort!=null)parts.push('强度 '+format(row.effort)+' 级');
     if(plan&&row.targets?.rest)parts.push('休息 '+restLabel(row.targets.rest));
     else if(row.rest!=null)parts.push('休息 '+restLabel([row.rest]));
@@ -142,7 +147,7 @@
     }
 
     function updateRow(node,row){
-      node.querySelector('[data-import-name]').textContent=nameOf(row);
+      node.querySelector('[data-import-name]').textContent=displayName({...row,name:nameOf(row)});
       const problem=row.invalid?row.warning:!row.exerciseId&&!row.newExercise?'待匹配':row.newExercise?'待新增':'';
       node.querySelector('[data-import-description]').textContent=[problem,!row.invalid&&rowDescription(row,kind.value)].filter(Boolean).join(' · ');
       const reps=node.querySelector('[data-import-field="reps"]');
@@ -300,6 +305,7 @@
       if(key==='exerciseId'){
         for(const other of related(row)){
           other.exerciseId=target.value?Number(target.value):null;
+          delete other.technique;
           delete other.newExercise;
         }
         refresh();
@@ -347,6 +353,7 @@
       const individualSets=chosen.some((row,i)=>row.targets||row.setRole||
         importKind==='plan'&&i>0&&identity(chosen[i-1])===identity(row));
       const payload={date:day,kind:importKind,confirm:true,individualSets,rows:chosen};
+      if(importKind==='plan'&&result.title)payload.title=result.title.slice(0,80);
       const hints=rows.flatMap((row,i)=>row.selected?[result.shortcutHints?.[i]??null]:[]);
       if(importKind==='actual'&&entry.value.trim()!==sample&&hints.some(Boolean))payload.shortcutHints=hints;
       const signature=JSON.stringify(payload);
@@ -381,5 +388,5 @@
     };
   }
 
-  window.ByTimeTrainingImport=Object.freeze({open,phaseLabel,targetLabel,rowDescription,adjustedValues});
+  window.ByTimeTrainingImport=Object.freeze({open,phaseLabel,targetLabel,rowDescription,adjustedValues,displayName,cue});
 })();

@@ -23,6 +23,7 @@ from backend.store import Store, Missing, FOODS, DISH_REFERENCES, day
 from backend import daily_tasks, local_agenda, companion, meal_preview, metric_changes, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
+from backend import training_chat
 
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
@@ -100,12 +101,13 @@ def planned_workout(row,catalog):
 
 def check_import(data):
     fields={"exerciseId","newExercise","sets","reps","weight","rest","durationSeconds","distanceMeters","phase",
-            "measure","perSide","notes","failed","setRole","targets","completedSets","effort"}
+            "measure","perSide","notes","failed","setRole","targets","completedSets","effort",
+            "technique","side","weightUnknown"}
     # Legacy clients can post rows from /preview verbatim. These preview-only
     # labels are ignored by the writer and never become part of a receipt.
     metadata={"name","line","text","phaseSource","invalid","warning"}
     rows=data.get("rows")
-    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId","shortcutHints"}
+    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId","shortcutHints","title"}
             or not isinstance(rows,list) or any(not isinstance(row,dict) or row.keys()-fields-metadata for row in rows)):
         raise ValueError("请重新打开训练导入预览。")
 
@@ -388,6 +390,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
+                if route=="training-chat":
+                    if (self.headers.get("X-ByTime")!="training-chat" or forwarded_request(self.headers)
+                            or method!="GET" and self.headers.get("Origin")!="http://"+raw_host):
+                        raise Problem(403,"请在本机训练面板操作。")
+                    if method=="GET":
+                        db.execute("BEGIN")
+                        current=query_integer(q["current"],"当前组") if q.get("current") else None
+                        result=training_chat.read(self.store,db,uid,selected,q.get("session"),current)
+                    elif method=="POST":
+                        data=self.data(limit=16000)
+                        db.execute("BEGIN IMMEDIATE")
+                        result=training_chat.change(self.store,db,uid,selected,data)
+                    else:
+                        raise Problem(405,"操作方式不受支持。")
+                    db.commit()
+                    self.json_out(200,result)
+                    return
                 if route.startswith("diary/"):
                     if uid!=2 or method!="POST" or self.headers.get("X-ByTime")!="diary" or (
                         self.headers.get("Origin")!="http://"+raw_host or forwarded_request(self.headers)

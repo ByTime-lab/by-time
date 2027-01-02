@@ -130,7 +130,7 @@
   }
   const workoutDoneSets=w=>w.failed?0:Number(w.completedSets??(w.done?w.sets:0));
   function workEntry(rows){
-    const workout=rows[0], grouped=workout.setGroup!=null, name=esc(workout.name);
+    const workout=rows[0], grouped=workout.setGroup!=null, name=esc(window.ByTimeTrainingImport.displayName(workout));
     const toggle=rows.find(w=>!w.done&&!w.failed)||rows.findLast(w=>w.done&&!w.failed)||workout;
     const id=Number(toggle.id);
     const timed=workout.measure==='seconds', activity=workout.measure==='activity';
@@ -167,7 +167,7 @@
       +'<span class="work-sum">'+n(done)+' / '+n(total)+' 组</span></div>'
       +'<ul class="work-list" data-list-key="'+esc(mode+s.today)+'" tabindex="0" aria-label="今日训练动作，可上下滚动">'+groups.map(workEntry).join('')+'</ul>'
       :'<p class="empty-inline">今天还没有训练记录。</p><button class="quiet-button" data-action="library">记录第一个动作</button>';
-    return '<section class="dash-card training-card entry-card">'+cardHead('barbell','今日训练',entryButton('library','记训练'))+entries
+    return '<section class="dash-card training-card entry-card">'+cardHead('barbell','今日训练','<div class="tc-home-actions"><button class="tc-entry" data-action="training-chat">'+icon('spark',16)+'和小步聊训练</button>'+entryButton('library','记训练')+'</div>')+entries
       +'<div class="work-progress"><div class="work-bottom"><span>训练完成度</span><strong>'+pct+'%</strong></div><div class="bar"><span style="width:'+pct+'%"></span></div></div></section>';
   }
   const quick=(name,label,sub,i)=>'<button type="button" class="quick-btn" data-action="'+name+'"><span class="quick-icon">'+icon(i,22)+'</span><span class="quick-copy"><strong>'+label+'</strong><small>'+sub+'</small></span><span class="quick-go">'+icon('chevron',14)+'</span></button>';
@@ -322,6 +322,7 @@
     if(action==='companion'){window.ByTimeCompanion.open(ctx);return}
     if(action==='next-meal'){window.ByTimeNextMeal.open(ctx);return}
     if(action==='next-training'){window.ByTimeNextTraining.open(ctx);return}
+    if(action==='training-chat'){window.ByTimeTrainingChat.open(ctx);return}
     if(action==='week-agent'){window.ByTimeWeekAgent.open(ctx);return}
     if(action==='training-planner'){
       window.ByTimeTrainingPlanner?.open(ctx,b.dataset.plannerGoal);return;

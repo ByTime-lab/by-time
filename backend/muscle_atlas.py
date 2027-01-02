@@ -150,6 +150,8 @@ _PATTERNS = (
     ((32, 39, 48), Pattern("屈肘并维持前臂旋后，肱肌也参与屈肘。", f"{BI} brachialis", "brachioradialis", GRIP)),
     ((33,), Pattern("中立握屈肘，肱桡肌与肱肌参与，肱二头肌仍协助。", "brachioradialis brachialis", BI, GRIP)),
     ((11,), Pattern("胸廓向骨盆靠近，躯干屈曲。", "rectus-abdominis", OBLIQUE, "transversus")),
+    ((86,), Pattern("双手前推时躯干抵抗侧向拉力带来的旋转。", OBLIQUE,
+                    "transversus multifidus", "rectus-abdominis gluteus-maximus anterior-deltoid")),
     ((18,), Pattern("对侧手脚伸展时腹壁抵抗腰部过伸和旋转。", "rectus-abdominis", f"{OBLIQUE} transversus", "multifidus iliopsoas")),
     ((19,), Pattern("对侧手脚抬起，腰背维持躯干位置并抵抗旋转。", "erector-spinae multifidus",
                     f"gluteus-maximus {OBLIQUE} anterior-deltoid", f"transversus {HIPS} serratus-anterior")),
