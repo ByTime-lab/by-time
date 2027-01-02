@@ -110,7 +110,8 @@
       const v=Object.fromEntries(new FormData(form)), fields={};
       if (!remove) {
         for(const key of ['exerciseId','weight','reps','durationSeconds','rest','sets']){
-          if(v[key] && (!row || Number(v[key])!==row[key] || (key==='weight'&&row.weightUnknown)))fields[key]=Number(v[key]);
+          if(v[key] && (!row || Number(v[key])!==row[key] ||
+              (key==='weight'&&(row.weightUnknown||Number(v.exerciseId)!==row.exerciseId))))fields[key]=Number(v[key]);
         }
         if(row && (v.effort!==String(target[0]??'')||v.effortMax!==String(target[1]??'')||!!v.ceiling!==!!row.technique?.ceiling)){
           fields.effort=v.effort?Number(v.effort):null;
@@ -202,9 +203,10 @@
             out.textContent='此操作只读写本机，不发送给外部模型。';
           }else{
             draftRequest={fields,previewToken:result.previewToken};
-            out.innerHTML=`<details><summary>本次发送问题、训练单、相关实绩和对话摘要 · 展开核对</summary>
+            out.innerHTML=`<details><summary>本次发送问题和相关训练摘要 · 展开核对</summary>
               <p>点击发送仅授权这一次，可能消耗服务额度。不会读取其他聊天。</p><pre></pre></details>`;
             out.querySelector('pre').textContent=JSON.stringify(JSON.parse(result.summary),null,2);
+            notice('回车或点击即授权本次发送 · 可能使用服务额度');
           }
           sendButton.disabled=busy;
         }catch(e){

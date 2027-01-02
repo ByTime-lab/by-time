@@ -116,7 +116,8 @@ def _draft(ctx, items, *, title=None, note="", direct=False):
         return "本机已更新。" + summary + "。" + note
     state["draft"] = dict(index=state["edition"], base=ctx.base)
     if not ctx.original:
-        return "已排好第 " + str(state["index"]) + " 版草稿。" + note
+        changes = summary + "。" if ctx.items and summary else ""
+        return "已排好第 " + str(state["index"]) + " 版草稿。" + changes + note
     amended = sheet.fold([w for w in items if w["key"] in changed],ctx.catalog)
     work = [w for w in amended if w.get("setRole") == "backoff"]
     warms = [w for w in amended if w["phase"]=="warmup" and w.get("source")=="推算"]
@@ -189,10 +190,13 @@ def _say(ctx, raw, request, model=None):
         return _adopt(ctx, language.ordinal(version[1]))
     if re.fullmatch(r"(?:撤回|撤销|回退|取消)(?:刚才|最后|上)?(?:一)?(?:步|版|次)?(?:修改|改动)?[。!]*", text):
         return _undo(ctx)
-    if re.search(r"我说的是昨天|指的是昨天|^昨天|明天|后天|下周", text):
+    if (re.search(r"我说的是昨天|指的是昨天|^昨天|明天|后天|下周", text)
+            or ctx.day != ctx.today and re.search(r"今天|今日",text)):
         return "当前日期没有变化。请切换到对应日期，我再按那天的记录核对。"
     viewing = language.viewing(text)
-    if re.search(r"上次|之前|历史|最近", text) and not re.search(r"安排|参考|照着|沿用|生成|计划|再来|如果", text):
+    if viewing and not items and not language.planning_request(text):
+        return "这天还没有训练单。说说想练什么、能练多久，也可以点「按上次安排」。"
+    if language.history_lookup(text):
         from .training_chat_planner import history_answer
         return history_answer(ctx, text)
     if ("上一组" in text or "上组" in text or "上一行" in text) and not language.RECORD.search(text):
@@ -214,7 +218,7 @@ def _say(ctx, raw, request, model=None):
     feeling = language.feedback(text)
     if feeling:
         ctx.feedback_update(feeling)
-    pref = re.search(r"(?:以后|今后|每次|下次).*?先(?:问|确认|了解).*?(?:疲劳|累|疲惫)", text)
+    pref = language.ASK_FIRST.search(text)
     if pref:
         ctx.preference(True)
     if "主项不动" in text or "不要更改" in text or "保留主项" in text:

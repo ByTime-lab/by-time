@@ -1,6 +1,7 @@
 """Transaction-safe edits of the same diary records used by Focus and Next Training."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from itertools import groupby
 import json
 from time import time
 
@@ -215,6 +216,8 @@ class Session:
         if "weightUnknown" in delta:
             delta["weightUnknown"] = bool(proposed.get("weightUnknown"))
             delta["weight"] = proposed["weight"]
+        if "perSide" in delta:
+            delta["perSide"] = bool(proposed.get("perSide"))
         for k in ("technique", "targets"):
             if k in delta and not delta[k]:
                 delta[k] = {}
@@ -223,12 +226,47 @@ class Session:
         before = {k: record.get(k, {} if k in ("targets", "technique") else None) for k in delta}
         if "weightUnknown" in delta:
             before["weightUnknown"] = bool(record.get("weightUnknown"))
+        if "perSide" in delta:
+            before["perSide"] = bool(record.get("perSide"))
         if "exerciseId" in delta:
             before = json.loads(db.execute("SELECT data FROM workouts WHERE id=? AND user_id=?", (ident, uid)).fetchone()[0])
         self.store.write(db, uid, "workouts", "PUT", ident, delta)
         if record.get("setGroup") and "exerciseId" in delta:
             week_agent._restore_group(db, record)
+            undo.setdefault("swaps", {})[record["setGroup"]] = record["exerciseId"]
         undo["changed"].append([ident, before])
+
+    def _separate_movements(self, undo):
+        """Native set editors assume one lift per group, including after partial swaps."""
+        swaps = undo.pop("swaps", {})
+        if not swaps:
+            return []
+        db, uid = self.db, self.uid
+        records = self.store.records(db, uid, "workouts", self.day, self.day)
+        moves = undo["moves"] = []
+        for group, original in swaps.items():
+            block = sorted((w for w in records if w.get("setGroup") == group), key=lambda w:w["setIndex"])
+            runs = [list(members) for _,members in groupby(block, key=lambda w:w["exerciseId"])]
+            protected = [run for run in runs if any(w["completedSets"] or w.get("failed") or
+                         not day_agent._can_reduce(db, uid, w) for w in run)]
+            if len(protected) > 1:
+                raise StaleWorkout("前后都有实绩，不能拆动这组。请在专注训练核对未做组。")
+            keep = protected[0] if protected else next((r for r in runs if r[0]["exerciseId"] == original), None)
+            for run in runs:
+                if run is keep:
+                    continue
+                fresh = db.execute("INSERT INTO workout_set_sessions(user_id) VALUES (?)", (uid,)).lastrowid
+                for index,w in enumerate(run,1):
+                    moves.append(dict(id=w["id"], setGroup=group, setIndex=w["setIndex"],
+                                      phaseOverride=w.get("phaseOverride")))
+                    db.execute("UPDATE workout_set_members SET session_id=?,position=? WHERE workout_id=?",
+                               (fresh,index,w["id"]))
+        # A legacy aggregate may have expanded behind later movements by ID.
+        # Reject a split if execution order can no longer match the proposed order.
+        latest = self.store.records(db,uid,"workouts",self.day,self.day)
+        if [w["id"] for w in sheet.order(records)] != [w["id"] for w in sheet.order(latest)]:
+            raise StaleWorkout("原记录拆开后会打乱训练顺序。请在专注训练更换整段未做组。")
+        return [row["id"] for row in moves]
 
     def apply(self, items, title):
         """Patch only changed pending slots. Never delete and recreate the entire day."""
@@ -306,7 +344,7 @@ class Session:
         for field in ("focus", "changed"):
             if field in self.state:
                 self.state[field] = [aliases.get(k,k) for k in self.state[field]]
-        ids = undo["created"] + [i for i, _ in undo["changed"]]
+        ids = undo["created"] + [i for i, _ in undo["changed"]] + self._separate_movements(undo)
         undo["stamps"] = dict(workout_sets._versions(db, uid, ids))
         if ids or undo["deleted"]:
             self.state["undo"] = undo
@@ -327,13 +365,22 @@ class Session:
             return (row and not row["completedSets"] and not row.get("failed")
                     and stamps[ident] == undo["stamps"].get(str(ident)))
         skipped = 0
+        moves = {m["id"]:m for m in undo.get("moves", [])}
+        # A performed replacement must stay in its own block. Do not move
+        # the following sets around it, even if their doses were unchanged.
+        held = {m["setGroup"] for i,m in moves.items() if not unchanged(i)}
         for ident, old in undo["changed"]:
             if not unchanged(ident):
                 skipped += 1
                 continue
             self.store.write(db, uid, "workouts", "PUT", ident, old)
-            if "exerciseId" in old:
+            if "exerciseId" in old and ident not in moves:
                 week_agent._restore_group(db, current[ident])
+        for ident, before in moves.items():
+            if before["setGroup"] in held:
+                continue
+            db.execute("DELETE FROM workout_set_members WHERE workout_id=?", (ident,))
+            week_agent._restore_group(db, before)
         for ident in undo["created"]:
             if not unchanged(ident) or not day_agent._can_reduce(db, uid, current[ident]):
                 skipped += 1

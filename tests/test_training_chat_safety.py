@@ -41,6 +41,33 @@ class Safety(ChatFixture, TestCase):
         self.assertEqual(self.records(), before)
         self.assertTrue(self.view["draft"] or "？" in self.view["reply"])
 
+    def test_conflicting_numbers_and_another_day_cannot_be_written_to_today(self):
+        self.bench()
+        old = self.records()
+        for text in ("卧推加到68到70公斤", "卧推第二组改到67.5或70", "卧推改到65–70kg",
+                     "卧推加到65，第二组多歇30秒", "卧推从63改到68，顺便把次数改到8次",
+                     "我昨天卧推第一组63公斤做完了6次，帮我记下",
+                     "卧推第一组原来63kg，实际65kg做完6次，帮我记下",
+                     "卧推第一组63kg做了6次帮我记下，剩下两组降到58或60",
+                     "卧推第一组63kg做完了6次帮我记下，剩下两组休息改到90"):
+            with self.subTest(text=text):
+                self.say(text)
+                self.assertEqual(self.records(),old)
+                self.assertFalse(self.view["draft"])
+
+    def test_a_previously_selected_set_cannot_be_retargeted_silently(self):
+        self.bench()
+        self.say("卧推第二组改到65")
+        with self.db:
+            self.store.write(self.db,2,"workouts","PUT",self.records()[1]["id"],dict(weight=69))
+        original=self.records()
+        self.read()
+        self.say("再加5")
+        self.assertEqual(self.records(),original)
+        self.assertIn("？",self.view["reply"])
+        self.say("卧推第二组再加5")
+        self.assertEqual(self.loads(),[63,74,63])
+
     def test_feedback_preference_scope_and_conflict(self):
         self.start()
         self.say(action="preference", askFirst=False)

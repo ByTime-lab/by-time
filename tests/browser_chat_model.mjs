@@ -95,6 +95,87 @@ try {
     assert.equal((await read()).savedText,changed.text);
     console.log('本机文字服务、预览脱敏、双击、停止、乱序、确认、关窗、非法响应和本机降级通过');
   });
+  pending.length=0;
+  // Start from a different empty profile. The peer sees only what the
+  // consent panel shows for that turn, and cannot save a workout itself.
+  await runBrowser(async({js,view,send,wait,click,fill,shot,url})=>{
+    await view(1430,936);
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:"localStorage.setItem('bytime-mode','personal')"});
+    await send('Page.navigate',{url});
+    const api=(path,method='GET',data)=>js(`(async()=>{
+      const r=await fetch('/api/${path}?mode=personal',{method:'${method}',headers:{'Content-Type':'application/json','X-ByTime':'training-chat'},
+        body:${data?JSON.stringify(JSON.stringify(data)):'undefined'}});
+      const v=await r.json();if(!r.ok)throw Error(v.error);return v;
+    })()`);
+    const read=()=>api('training-chat');
+    const q=sel=>`document.querySelector(${JSON.stringify(sel)})`;
+    const ready=sel=>wait(()=>js(`!!${q(sel)}?.getClientRects().length`),'没有看到 '+sel);
+    const input='[data-tc-input]', submit='[data-tc=send]', preview='[data-tc-outbound] pre';
+    await ready('[data-action=training-chat]');
+    const {today}=await api('state');
+    const yesterday=new Date(today+'T12:00:00Z');
+    yesterday.setUTCDate(yesterday.getUTCDate()-1);
+    await api('profile','PUT',{profileRevision:(await api('state')).profileRevision,equipment:'健身房',goals:['提升力量']});
+    for(const [exerciseId,weight] of [[5,92.5],[6,48],[44,40]])
+      await api('workouts','POST',{date:yesterday.toISOString().slice(0,10),exerciseId,sets:4,reps:6,
+        weight,effort:7.5,done:true,notes:'这是私密备注'});
+    await api('model','PUT',{baseUrl,model:'模拟文字建议'});
+    await click('[data-action=training-chat]');
+    await ready('[data-tc-engine]');
+    const turn=async(message,reply)=>{
+      const n=pending.length;
+      await fill(input,message);
+      await wait(()=>js(`${q(preview)}?.textContent.includes(${JSON.stringify(message)})`),'缺少本轮摘要');
+      assert.equal(pending.length,n);
+      const before=JSON.parse(await js(`${q(preview)}.textContent`));
+      assert.doesNotMatch(JSON.stringify(before),/私密备注/);
+      await click(submit);
+      await wait(()=>pending.length===n+1,'本机接收器没有收到这一轮');
+      const packet=pending.at(-1);
+      assert.deepEqual(JSON.parse(packet.request.messages[1].content),before);
+      packet.answer(reply);
+      await wait(async()=>(await read()).messages.length===n+1,'未收到草稿 '+message);
+      await ready(submit+':enabled');
+      const result=await read();
+      assert.equal(result.savedText,'');
+      assert.equal(result.draft,true);
+      assert.equal(result.messages.at(-1).engine,'模型');
+      assert.doesNotMatch(result.text,/划船/);
+      return [before,result];
+    };
+    const [a,first]=await turn('今天有70分钟，练硬拉和背，参考上次，不想做划船',{
+      intent:'draft',answer:'先做硬拉，背部练下拉。',edits:[],choices:[
+        {candidate:5,sets:1,reps:5,weight:45,rest:90,effort:5,phase:'warmup'},
+        {candidate:5,sets:4,reps:6,weight:92.5,rest:180,effort:7,phase:'work'},
+        {candidate:44,sets:4,reps:8,weight:40,rest:90,effort:7,phase:'work'}]});
+    assert.equal(a.可用分钟,70);
+    assert.match(a.上次实做.join(' '),/92.5kg.+RPE 7.5/);
+    assert.match(a.上次实做.join(' '),/高位下拉/);
+    assert.doesNotMatch(Object.values(a.候选动作).join(' '),/划船/);
+    const [b,second]=await turn('只有45分钟了，主项不动',{
+      intent:'edit',answer:'只压缩辅助。',edits:[{row:3,slot:0,field:'sets',value:3}],choices:[]});
+    assert.equal(b.可用分钟,45);
+    assert.equal(b.未采用,true);
+    assert.match(b.已排除.join(' '),/划船/);
+    assert.equal(b.训练单.length,first.rows.length);
+    assert.equal(b.讨论摘要[0].时长,70);
+    assert.ok(second.total<first.total);
+    assert.deepEqual(second.rows.slice(0,2),first.rows.slice(0,2));
+    const [c,third]=await turn('用大剪刀下拉',{
+      intent:'edit',answer:'改用大剪刀下拉。',edits:[{row:3,slot:0,field:'replace',value:44}],choices:[]});
+    assert.equal(c.可用分钟,45);
+    assert.equal(c.保留主项,'传统硬拉');
+    assert.match(third.text,/悍马机大剪刀下拉/);
+    await shot('training-chat-model-generations');
+    await fill(input,'按第二版');
+    await wait(()=>js(`${q(submit)}.textContent==='本机处理'`),'确认不应发送给模型');
+    await click(submit);
+    await ready('[data-tc=start]');
+    assert.equal((await read()).savedText,second.text);
+    assert.equal((await read()).completed,0);
+    assert.equal(pending.length,3);
+    console.log('模拟文字服务三轮生成与调整、逐轮脱敏摘要、历史实做、时长和排除项、按版采用通过');
+  });
 } finally {
   peer.closeAllConnections();
   peer.close();

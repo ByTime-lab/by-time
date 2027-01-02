@@ -19,7 +19,7 @@ _SYSTEM = """你是步时训练助手小步。只做简体中文训练讨论和�
 识别常见错字、别名和英文动作拼写。只改明确提及的行，保留未涉及的动作、已做组、主项、时间及排除项。
 热身联动只在用户要求时建议，保留轻档，较重各档参考工作重量变化比例，取合适的可装片重量，低于顶单。减少时长优先缩减辅助。所有模型推算只做草稿。
 返回 JSON 对象 {intent,answer,edits,choices}，intent 是 answer、clarify、edit 或 draft。
-edits 为数组，每个改动 {row:行号,slot:行内组号或0表示整行,field:字段,value:数值}。
+edits 为数组，每个改动 {row:训练单标明的行号,slot:行内组号或0表示整行,field:字段,value:数值}。只提供相关行时，行号可能不连续。
 field 仅 weight(目标公斤)、sets(保留组数)、reps、rest(秒)、effort(目标RPE)、remove(值0)、replace(动作编号)。
 仅无训练单时用 draft，choices 每项 {candidate:候选动作编号,sets:组数,reps:次数,weight:建议公斤或null,rest:秒,effort:目标强度或null,phase:阶段}。
 phase 用 warmup、work、top 或 backoff。没有同动作历史依据且本轮未明确负重时用 null。不可编造历史。未用的数组填空数组。"""
@@ -70,6 +70,8 @@ def local_only(text):
         or re.match(r"^(?:撤回|撤销|回退|取消修改|清除)", text)
         or language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text)
         or language.RECORD.search(text) or language.feedback(text) and not language.planning_request(text)
+        or language.history_lookup(text) or language.ASK_FIRST.search(text) and not language.planning_request(text)
+        or re.search(r"上一组|上组|上一行",text) and not language.planning_request(text)
         or language.NEGATE.search(text) or language.STOP.search(text)
         or language.viewing(text) and not language.UPDATE.search(text))
 
@@ -89,13 +91,23 @@ def redact(ctx, value):
 
 def _summary(ctx, raw):
     text = language.clean(raw)
-    _, excluded, requested = planner.constraints(ctx, text)
+    pref, excluded, requested = planner.constraints(ctx, text)
     folded = sheet.fold(ctx.items, ctx.catalog)
     if len(folded) > 100:
         raise ValueError("训练单过长，请在本机分组核对。")
     rows, focus = [], []
+    # The visible sheet keeps its global indices. A question about one lift
+    # should not require uploading the other movements or their history.
+    mentioned = {i for i,_,_ in language.exercise_mentions(text,ctx.catalog)}
+    scope = None
+    if len(mentioned) == 1 and not re.search(r"整[张份场体]|全[部天]|安排|计划|参考|分钟|小时|替代|换|对比|其他动作",text):
+        if any(w["exerciseId"] in mentioned for w in folded):
+            scope = mentioned
+    focused = ctx.state.get("focus",[]) if ctx.state.get("changeBase",ctx.base)==ctx.base else []
     for idx, item in enumerate(folded, 1):
-        if set(item["keys"]).intersection(ctx.state.get("focus", [])):
+        if scope and item["exerciseId"] not in scope:
+            continue
+        if set(item["keys"]).intersection(focused):
             focus.append(idx)
         name = "自定义动作" if ctx.catalog[item["exerciseId"]].get("custom") else item["name"]
         row = dict(行=idx, 动作=name, 阶段=item["stage"], 重量=item["load"], 组次=item["dose"],
@@ -105,18 +117,23 @@ def _summary(ctx, raw):
         rows.append(row)
     profile = planner.profile_context(ctx)
     # Never send dates of unrelated events, a private label, raw diary notes or an account ID.
-    wanted = set(requested) | {w["exerciseId"] for w in folded}
+    wanted = scope or set(requested) | {w["exerciseId"] for w in folded}
+    if not rows and pref["parts"]:
+        wanted.update(i for i,e in ctx.catalog.items() if not e.get("custom") and
+                      set(pref["parts"]).intersection(planner.training_planner._parts_for(e)))
     history = planner.history(ctx, wanted or None)
-    past = [planner.historical_text(w) for w in history if not ctx.catalog[w["exerciseId"]].get("custom")][:10]
+    past = [planner.historical_text(w) for w in history if w["exerciseId"] not in excluded
+            and not ctx.catalog[w["exerciseId"]].get("custom")][:10]
     recent = []
     if not rows or re.search(r"昨天|近期|疲劳|恢复", text):
         yesterday = (date.fromisoformat(ctx.day)-timedelta(days=1)).isoformat()
         recent = list(dict.fromkeys(w["name"] for w in ctx.recent() if w["date"] == yesterday
-                      and w["completedSets"] and not ctx.catalog[w["exerciseId"]].get("custom")))[:6]
+                      and w["completedSets"] and (not scope or w["exerciseId"] in scope)
+                      and not ctx.catalog[w["exerciseId"]].get("custom")))[:6]
     context = dict(问题=redact(ctx, raw), 日期=ctx.day, 训练单=rows, 未采用=bool(ctx.draft),
                    上轮定位行=focus, 当日反馈=ctx.feedback or "未口述", 当日已记疲劳=ctx.rating,
                    训练偏好="因疲劳调整前先问当日情况" if ctx.ask_first else "按当日明确反馈",
-                   上次实做=past, 昨日做过=recent, 可用分钟=ctx.state.get("minutes") or profile["minutes"],
+                   上次实做=past, 昨日做过=recent, 可用分钟=planner.available_minutes(ctx,pref,profile),
                    已排除=[ctx.catalog[i]["name"] for i in sorted(excluded) if i in ctx.catalog and not ctx.catalog[i].get("custom")])
     recent_messages = ctx.state.get("messages", [])[-5:]
     context["讨论摘要"] = [m["context"] for m in recent_messages if m.get("context")]
@@ -148,7 +165,8 @@ def _bind(ctx, data, desktop):
             or set(data) - {"action","version","session","text","requestId","engine","confirm","previewToken"}):
         raise ValueError(CONSENT)
     training_chat.request_key(ctx, data)
-    if local_only(language.clean(raw)) or language.needs_feedback(ctx,language.clean(raw)):
+    if (local_only(language.clean(raw)) or language.needs_feedback(ctx,language.clean(raw))
+            or ctx.day != ctx.today and re.search(r"今天|今日",raw)):
         return dict(localOnly=True), None
     engine = data.get("engine")
     if engine == "text":
@@ -221,14 +239,14 @@ def parse(answer, summary):
                 bool(out["choices"]) != (out["intent"] == "draft")):
             raise ValueError
         ctx = json.loads(summary)
-        rows = ctx["训练单"]
+        rows = {w["行"]:w for w in ctx["训练单"]}
         if out["choices"] and rows:
             raise ValueError
         for op in out["edits"]:
-            if not 1 <= op["row"] <= len(rows) or rows[op["row"]-1]["已做"]:
+            if op["row"] not in rows or rows[op["row"]]["已做"]:
                 raise ValueError
             low, high = _LIMITS[op["field"]]
-            slots = int(rows[op["row"] - 1]["组次"].split("×")[0])
+            slots = int(rows[op["row"]]["组次"].split("×")[0])
             if (not low <= op["value"] <= high or not 0 <= op["slot"] <= slots or
                     op["field"] == "sets" and op["slot"] or
                     op["field"] in ("replace","sets","rest","reps") and int(op["value"]) != op["value"]):
@@ -246,6 +264,9 @@ def parse(answer, summary):
     # A model has no record receipt and no authority to attest to a save.
     if re.search(r"已(?:经)?(?:保存|记入|录入|确认|记录|应用|修改|完成|同步)|用户确认|https?://|sk-|[\x00-\x08]", out["answer"], re.I):
         out["answer"] = "请核对本机训练单。"
+    if out["intent"] in ("draft","edit") and re.search(r"\d",out["answer"]):
+        sentences = re.split(r"(?<=[。！？\n])",out["answer"])
+        out["answer"] = "".join(s for s in sentences if not re.search(r"\d",s)).strip() or "请核对训练单中的建议。"
     return out
 
 
@@ -335,7 +356,7 @@ def compose(ctx, text, model):
     if requested and not set(requested) - excluded <= {v["candidate"] for v in choices}:
         raise language.Clarify("这版没有包含你要求的动作。请核对主项或用本机排一版。")
     historical = planner.history(ctx, {c["candidate"] for c in choices})
-    minutes = pref["minutes"] or ctx.state.get("minutes") or planner.profile_context(ctx)["minutes"]
+    minutes = planner.available_minutes(ctx,pref,planner.profile_context(ctx))
     rows, evidence = [], []
     for entry in choices:
         eid = entry["candidate"]
@@ -347,7 +368,10 @@ def compose(ctx, text, model):
             opts["setRole"] = role
         if entry["effort"] is not None:
             opts["targets"] = {"effort": [entry["effort"]]}
-        last = planner._reference(historical, eid)
+        variant = next((v for name,(i,v) in sheet.VARIANT_NAMES.items() if i==eid and name in text),None)
+        if variant:
+            opts["technique"] = {"variant":variant}
+        last = planner._reference(historical, eid, variant)
         if last and last not in evidence:
             evidence.append(last)
         weight = entry["weight"]
@@ -385,7 +409,7 @@ def respond(ctx, text, model):
                 field=="weight" and re.search(r"休息|间歇|次数|rpe|节奏",text) and
                 not re.search(r"重量|负重|加重|减重|公斤|kg|轻点|重些",text)):
             raise ValueError(INVALID)
-        if re.search(r"只(?:改|动|调)?第",text) and language.ORDINAL.search(text):
+        if len(language.ORDINAL.findall(text)) == 1:
             single = language.find_rows(ctx,ctx.items,text)
             if len(single) != 1 or single[0]["key"] not in row["keys"]:
                 raise ValueError(INVALID)

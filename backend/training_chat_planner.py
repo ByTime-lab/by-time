@@ -5,7 +5,7 @@ from math import ceil
 import re
 
 from . import next_training, planning, training_planner, training_sheet as sheet
-from .training_dialogue import Clarify, edit, exercise_mentions, new_rows, REMOVE
+from .training_dialogue import Clarify, edit, exercise_mentions, find_rows, new_rows, REMOVE, NUM
 
 
 def history(ctx, wanted=None):
@@ -193,13 +193,18 @@ def _build(ctx, text, exercises, candidates, history_rows, minutes):
     return rows, grounding
 
 
+def available_minutes(ctx, pref, profile):
+    minutes = pref.get("minutes") or ctx.state.get("minutes") or profile["minutes"]
+    if profile["minutes"] and ctx.calendar["explicitDuration"] and minutes:
+        minutes = min(minutes, profile["minutes"])
+    return minutes
+
+
 def plan(ctx, text, model):
     pref, excluded, requested = constraints(ctx, text)
     old_minutes = ctx.state.get("minutes")
     profile = profile_context(ctx)
-    minutes = pref.get("minutes") or old_minutes or profile["minutes"]
-    if profile["minutes"] and ctx.calendar["explicitDuration"] and minutes:
-        minutes = min(minutes, profile["minutes"])
+    minutes = available_minutes(ctx, pref, profile)
     if re.search(r"(分钟|小时)", text) and not pref.get("minutes"):
         raise Clarify("这次总共能练几分钟？请给一个明确的时长。")
     if ctx.items:
@@ -216,19 +221,33 @@ def plan(ctx, text, model):
             patch = {"exerciseId": eid}
             if variant:
                 patch["variant"] = variant
+            explicit = re.findall(rf"(?<![.\d])({NUM})(?:kg|千克|公斤)",text)
+            if len(explicit)>1:
+                raise Clarify("请写明换成哪个动作、新动作用多少公斤？")
+            if explicit:
+                patch["weight"] = float(explicit[0])
             if not affected:
                 if len(requested) > 1:
                     raise Clarify("原动作不在这版的未做组中，要换掉哪一项？")
-                rows.extend(new_rows(ctx.catalog, eid, 2, reps=8, rest=90, technique={"variant":variant} if variant else {}))
+                rows.extend(new_rows(ctx.catalog, eid, 2, reps=8, rest=90, technique={"variant":variant} if variant else {},
+                                     **({"weight":patch["weight"]} if explicit else {})))
             else:
                 if previous == main and eid != main and ctx.state.get("keepMain"):
                     raise Clarify("之前说主项不动。现在也要更换主项吗？")
+                if not re.search(r"全部|所有|全都|都换|全部余组", text):
+                    # The replacement is not evidence that *every* stage of
+                    # the source movement should be rewritten.
+                    source = re.split(r"换成|换为|改用", text, maxsplit=1)[0]
+                    affected = find_rows(ctx, rows, source, eid=previous)
                 rows = [edit(r, patch, ctx.catalog) if r in affected else r for r in rows]
+            ctx.state["focus"] = [r["key"] for r in rows if r["exerciseId"]==eid and
+                                  (not affected or any(r["key"]==old["key"] for old in affected))]
         elif not pref.get("minutes") and not excluded - set(ctx.state.get("excluded", [])):
             return None
         rows = [r for r in rows if r["done"] or r["exerciseId"] not in excluded]
         reduced = minutes/old_minutes if minutes and old_minutes and minutes < old_minutes else False
-        rows = fit(rows, main, minutes, shorten=reduced)
+        if pref.get("minutes"):
+            rows = fit(rows, main, minutes, shorten=reduced)
         title, reason = ctx.subject, "只调整还没做的安排。"
     else:
         if re.search(r"只看|复述|查一下|回到|原计划|今天的计划是什么", text):

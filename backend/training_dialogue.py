@@ -24,6 +24,9 @@ RECORD = re.compile(r"帮我记|记下|记上|记录(?:一下|这|刚|到|本)|�
 FEEL_GOOD = re.compile(r"(?:没(?:有)?(?:什么|明显|感觉|觉得|太)?|不(?:怎么|太|觉得|算)?|毫无|无)(?:明显)?(?:疲惫感?|疲劳感?|累|疲乏)|精力充沛|状态(?:很好|不错)")
 FEEL_BAD = re.compile(r"(?:有点|很|挺|非常|特别|太|感觉|今天|有些)(?:疲惫|疲劳|累)|累了|^累[。!]*$")
 ASK = "今天整体累不累？腰背或腿有没有影响硬拉的不适？"
+ASK_FIRST = re.compile(r"(?:以后|今后|每次|下次).*?先(?:问|确认|了解).*?(?:疲劳|累|疲惫)")
+OTHER_DAY = re.compile(r"昨天|昨日|前天|明天|后天|上周|下周|上次|上回")
+ALTERNATIVES = re.compile(r"\d(?:kg|千克|公斤)?(?:[~–—/至到-]|或(?:者)?|还是)\d")
 
 
 class Clarify(ValueError):
@@ -44,6 +47,11 @@ def ordinal(s):
 
 def viewing(text):
     return bool(re.search(r"今天练什么|练啥|计划.*是什么|看看.*计划|回到.*计划|今天.*安排.*什么", text))
+
+
+def history_lookup(text):
+    return bool(re.search(r"上次|之前|历史|最近", text) and not (
+        planning_request(text) or re.search(r"参考|照着|沿用|计划|再来|如果|为什么|分析|如何|怎么|建议|讨论|相比|对比", text)))
 
 
 def exercise_mentions(text, catalog):
@@ -150,6 +158,10 @@ def edit(item, change, catalog, source="指定"):
             target["setRole"] = change["setRole"]
     if "perSide" in change:
         target["perSide"] = change["perSide"]
+    if ("variant" in change and "weight" not in change and
+            (change["variant"] == "hammer") != (tech.get("variant") == "hammer")):
+        target.update(weight=0, weightUnknown=True)
+        limits.pop("weight", None)
     for flag in ("variant", "pause", "ceiling"):
         if flag in change:
             if change[flag] is None:
@@ -222,6 +234,8 @@ def find_rows(ctx, items, text, *, record=False, eid=None):
     nth = ORDINAL.search(text)
     remaining = re.search(r"剩余|剩下|余下|余组|没做|未做", text)
     focused = ctx.state.get("focus", [])
+    if not record and not eid and not phase and focused and ctx.state.get("changeBase", ctx.base) != ctx.base:
+        raise Clarify("上次选中的训练已经变化。请重新指定动作和组号，好吗？")
     # Count completed slots when addressing an absolute ordinal. Never shift a
     # request for an already completed set to the next unfinished one.
     candidates = [w for w in items if (not eid or eid == w["exerciseId"])
@@ -291,6 +305,7 @@ def follow_up(ctx, text):
 def ask_dose(ctx, text):
     selection = find_rows(ctx, ctx.items, text)
     ctx.state["focus"] = [r["key"] for r in selection]
+    ctx.state["changeBase"] = ctx.base
     ctx.state["pendingEdit"] = dict(base=ctx.base, edition=ctx.state.get("edition"))
     row = selection[0]
     weight = "负重待填" if row.get("weightUnknown") else f'{row["weight"]:g}kg'
@@ -300,6 +315,8 @@ def ask_dose(ctx, text):
 def change_weight(ctx, text, items, *, suggestion=None):
     """One or more explicit local operations, followed by optional warm-up proposals."""
     parts = [x for x in re.split(r"[,。!;、]|然后|并且", text) if x]
+    if WEIGHT.search(text) and ALTERNATIVES.search(text):
+        raise Clarify("这里有多个数值。哪一组要用多少公斤？")
     changes, removals = {}, set()
     selected, use_draft, reason = [], False, ""
     coupled = "热身" in text and re.search(r"对应|跟着|一起|相应|热身也|也(?:改|加|调).*热身", text)
@@ -329,7 +346,7 @@ def change_weight(ctx, text, items, *, suggestion=None):
             continue
         matches = list(WEIGHT.finditer(part))
         if re.search(r"休息|间歇|次数|rpe|强度|秒|分钟|小时|每组|\d次|(?<!第)\d组|磅|lb", part) and (
-                matches or UPDATE.search(part)):
+                matches or UPDATE.search(part) or re.search(r"多歇|少歇|换|减|多做|少做|延长|缩短",part)):
             unresolved.append(part)
             continue
         if len(matches) > 1:
@@ -344,6 +361,8 @@ def change_weight(ctx, text, items, *, suggestion=None):
             continue
         match = matches[0] if matches else vague
         expr = scope + part
+        if len({eid for eid,_,_ in exercise_mentions(expr,ctx.catalog)})>1:
+            raise Clarify("这句提到几个动作，要分别改成多少公斤？请把各项分开写。")
         ctx.state.pop("options", None)
         try:
             selection = find_rows(ctx, items, expr)
@@ -419,6 +438,12 @@ def record(ctx, text, request):
         return None
     chunks = re.split(r"(?:剩下|剩余|其余|后面|余下|余组)", text, maxsplit=1)
     direct = chunks[0]
+    if OTHER_DAY.search(direct):
+        raise Clarify("请先选中实做那天，再告诉我这组的表现。当前日期没有写入。")
+    if (ALTERNATIVES.search(text) or len(ORDINAL.findall(direct)) > 1 or
+            len(re.findall(rf"(?<![.\d]){NUM}(?:kg|公斤|千克|(?=第))", direct)) > 1 or
+            len(re.findall(rf"(?:rpe|强度)[:=]?{NUM}",direct)) > 1):
+        raise Clarify("这句有多个值。要记录哪一组的实际重量和次数？")
     if re.search(r"没做|未做完|没练|漏了|跳过|不要记|不记|别记|不记录|取消", direct):
         raise Clarify("没有记录。要补哪一组，可以告诉我动作、重量和实际次数。")
     weight = re.search(rf"(?<![.\d])({NUM})(?:kg|公斤|千克|(?=第))", direct)
@@ -465,7 +490,9 @@ def record(ctx, text, request):
     if len(chunks) > 1:
         qty = re.match(rf"({INDEX})组", chunks[1])
         change = WEIGHT.search(chunks[1])
-        if not change or not change["to"] or not remain or qty and ordinal(qty[1]) != len(remain):
+        if (not change or not change["to"] or not remain or qty and ordinal(qty[1]) != len(remain)
+                or len(WEIGHT.findall(chunks[1])) != 1 or re.search(r"歇|休息|时间|分钟|秒|次|强度|rpe|磅|lb",chunks[1])
+                or any(eid!=row["exerciseId"] for eid,_,_ in exercise_mentions(chunks[1],ctx.catalog))):
             raise Clarify("请核对剩余组数和要改到的重量。这次还没有记录。")
         new_weight = number(change["n"], "余组重量", 0, 1200)
     values = {"weight": actual}

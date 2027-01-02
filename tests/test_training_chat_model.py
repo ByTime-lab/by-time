@@ -107,9 +107,30 @@ class ModelTests(TestCase):
         self.assertFalse(training_chat.read(*self.args)["draft"])
 
     def test_no_send_for_copy_or_confirmation(self):
-        for text in ("给我可复制版","就按这版，给我纯文字。","导出 TXT","撤回最后一步"):
+        for text in ("给我可复制版","就按这版，给我纯文字。","导出 TXT","撤回最后一步",
+                     "上次硬拉做了多少？", "刚才实际做的上一组呢？", "计划里的上一行", "以后先确认我的疲劳程度"):
             self.assertTrue(model.preview(*self.args,self.make(text))["localOnly"])
         self.complete.assert_not_called()
+
+    def test_question_about_one_movement_limits_rows_and_history_preserving_real_row_ids(self):
+        prompt="请把卧推第二组间歇放宽一些"
+        summary=json.loads(model.preview(*self.args,self.make(prompt))["summary"])
+        self.assertEqual([(r["行"],r["动作"]) for r in summary["训练单"]],[(7,"停顿卧推")])
+        self.assertFalse(summary["上次实做"])
+        self.assertFalse(summary["昨日做过"])
+        self.assertNotIn("候选动作",summary)
+        for invalid in [dict(row=1,slot=0,field="rest",value=160),
+                        dict(row=7,slot=1,field="rest",value=160)]:
+            self.complete.return_value=response(edits=[invalid])
+            with self.assertRaises(ValueError):
+                model.send(*self.args,self.authorize(prompt))
+        self.complete.return_value=response(edits=[dict(row=7,slot=2,field="rest",value=180)],
+            answer="这组改到了900秒。保留其他组的间歇。")
+        result=model.send(*self.args,self.authorize(prompt))
+        self.assertTrue(result["draft"])
+        self.assertNotIn("900",result["reply"])
+        self.assertIn("180秒",result["reply"])
+        self.assertIn("保留其他组",result["reply"])
 
     def test_desktop_text_only_ephemeral_no_meal_permission(self):
         peer=SimulatedHost()
@@ -206,6 +227,7 @@ class ModelTests(TestCase):
             data=self.make(text)
             if model.preview(*self.args,data).get("localOnly"):
                 continue
+            self.complete.return_value=response(edits=[dict(row=7,slot=0,field="weight",value=240)])
             result=model.send(*self.args,self.authorize(text))
             self.assertFalse(result["draft"])
             self.assertEqual(original,self.rows())
@@ -227,6 +249,18 @@ class ModelTests(TestCase):
         self.assertTrue(first["rows"][0]["weightUnknown"])
         self.assertFalse(first["savedText"])
         self.assertIn("没有",first["reply"])
+
+    def test_new_draft_keeps_explicit_variant_without_borrowing_other_history(self):
+        with self.db:
+            self.store.write(self.db,2,"workouts","POST",None,dict(date=self.day,exerciseId=4,
+                weight=85,reps=6,sets=3,done=True))
+        self.day=(date.today()+timedelta(days=1)).isoformat()
+        self.args=(self.store,self.db,2,self.day)
+        self.complete.return_value=response("draft",edits=[],choices=[
+            dict(candidate=4,sets=3,reps=6,weight=85,rest=120,effort=6,phase="work")])
+        result=model.send(*self.args,self.authorize("有40分钟，帮我排一版停顿卧推"))
+        self.assertEqual(result["rows"][0]["name"],"停顿卧推")
+        self.assertTrue(result["rows"][0]["weightUnknown"])
 
 
 class TextTransport(TestCase):
