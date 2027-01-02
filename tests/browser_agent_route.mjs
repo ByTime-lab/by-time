@@ -241,6 +241,9 @@ await runBrowser(async({js,send,url,wait,view,fill,shot,language,confirmOnce})=>
   await language('当日训练日记');
   await shot('agent-route-diary');
   await press('.bt-selected-day [data-journal-route=nutrition]');
+  // The linked workout summary is available before the energy request.
+  // Its response replaces the day panel, including the return button.
+  await shown('.nut-details [data-n-status]:not([data-n-status=loading]):not([data-n-status=unavailable])');
   await match('.nut-details .nut-linked-training',/已练 2 项 · 7 组 · 负重训练量 1,730 公斤/);
   await press('.nut-details [data-journal-route=training]');
   await shown(`[data-bt-day="${end.day}"][aria-pressed=true]`);
