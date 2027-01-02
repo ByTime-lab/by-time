@@ -35,15 +35,27 @@ def sessions(db, uid, day, records):
     local = dict(db.execute("""SELECT w.id,t.session FROM workouts w JOIN training_sheet_titles t
                                ON t.workout_id=w.id WHERE w.user_id=? AND w.date=?""", (uid, day)))
     groups = defaultdict(list)
+    # The verified flow anchor spans the performed prefix AND unperformed
+    # positions. Only the prefix is allowed to carry historySession.
+    links = {w["flowAnchor"]: w["historySession"] for w in records
+             if w.get("flowAnchor") and w.get("historySession")}
     for w in records:
         name = local.get(w["id"])
-        source = w.get("historySession") or w.get("flowAnchor")
+        source = w.get("historySession") or links.get(w.get("flowAnchor"), w.get("flowAnchor"))
         if not name and source is not None:
             name = "s" + digest([uid, day, source])[:24]
         groups[name or "day"].append(w)
     if not groups:
         groups["day"] = []
     return groups
+
+
+def focus_sessions(db, uid, state):
+    """Attach a read-only projection to local execution, never to an export or sync."""
+    day = state["today"]
+    groups = sessions(db, uid, day, [w for w in state["workouts"] if w["date"] == day])
+    if len(groups) > 1:
+        state["trainingSessions"] = {key: [w["id"] for w in sheet.order(rows)] for key, rows in groups.items()}
 
 
 class Session:
@@ -58,6 +70,8 @@ class Session:
         groups = sessions(db, uid, day, self.daily)
         self.choices = [dict(key=k, label=sheet.title_for(db, rows) or (rows[0]["name"] if rows else "当天训练"))
                         for k, rows in groups.items()]
+        if not session and not current and self.clock:
+            current = self.clock.get("lastId")
         if session and session not in groups:
             raise StaleWorkout(STALE)
         if not session and current:
@@ -72,7 +86,7 @@ class Session:
             sheet.display(self.original[0], self.catalog) + "训练" if self.original else "训练计划")
         self.ended = self.calendar["status"] in ("skipped", "done") or (
             bool(self.original) and all(r["done"] for r in self.original))
-        self.started = bool(self.clock or self.calendar["status"] == "active"
+        self.started = bool(len(groups) == 1 and (self.clock or self.calendar["status"] == "active")
                             or any(r["completedSets"] or r.get("failed") for r in self.records))
         self.pending = bool(next_training._sync_pending(db, uid, day))
         self.grant = diary_guard.stamp(db, uid)
@@ -91,7 +105,11 @@ class Session:
         self.rating = metrics[0].get("fatigue") if metrics else None
         self.version = digest([self.base, data and data[0], self.feedback, self.ask_first,
                                self.clock and self.clock["version"], self.pending])
-        self.draft = self.state.get("draft")
+        pointer = self.state.get("draft")
+        self.draft = None
+        if pointer:
+            self.draft = next((v for v in reversed(self.state.get("versions", []))
+                               if v["index"] == pointer.get("index", self.state.get("index"))), None)
         self.stale = bool(self.draft and self.draft["base"] != self.base)
         self.items = self.draft["items"] if self.draft and not self.stale else self.original
         self.subject = self.draft["title"] if self.draft and not self.stale else self.title
@@ -125,13 +143,18 @@ class Session:
         dirty = self.db.execute("SELECT 1 FROM diary_dirty WHERE user_id=? AND day=?", (self.uid, self.day))
         if dirty.fetchone() or not self.records:
             return "本机已保存 · 等待同步"
-        matched = self.db.execute("""SELECT count(*) FROM workouts w JOIN diary_identity i ON
+        matched = dict(self.db.execute("""SELECT w.id,b.fingerprint FROM workouts w JOIN diary_identity i ON
               i.user_id=w.user_id AND i.kind='work' AND i.local_id=CAST(w.id AS TEXT)
               JOIN diary_base b ON b.user_id=i.user_id AND b.local_id=i.stable_id AND b.kind='work'
                 AND b.day=w.date AND b.protected=0
-              JOIN diary_head h ON h.user_id=w.user_id AND h.day=w.date
-              WHERE w.user_id=? AND w.date=?""", (self.uid, self.day)).fetchone()[0]
-        return "日记已核对可同步字段" if matched == len(self.daily) else "本机已保存 · 待核对"
+              JOIN diary_head h ON h.user_id=w.user_id AND h.day=w.date AND h.version>0
+              WHERE w.user_id=? AND w.date=? AND length(h.fingerprint)=64""", (self.uid,self.day)))
+        try:
+            verified = all(not w.get("videoTiming") and matched.get(w["id"]) ==
+                           digest(diary_records.work_wire(w,False)) for w in self.daily)
+        except ValueError:
+            verified = False
+        return "日记已核对可同步字段" if verified else "本机已保存 · 待核对"
 
     def guard(self, *, recording=False):
         if self.pending or self.calendar.get("timeHeld"):
@@ -213,17 +236,25 @@ class Session:
         new = [r for r in items if r["key"] not in existing]
         if any(r.get("id") or r.get("done") for r in new):
             raise StaleWorkout(UNSAFE)
+        if self.session.startswith("s"):
+            # A local edit can invalidate a remote position certificate. Retain
+            # its last verified grouping for this local plan, never as wire data.
+            sheet.label(db, [w["id"] for w in self.records], self.title, self.session)
         undo = dict(changed=[], deleted=[], created=[], grant=self.grant, title=sheet.title_for(db, self.records),
                     until=int(time()) + next_training.UNDO_SECONDS)
         groups = defaultdict(list)
         for atom in self.original:
             groups[atom["id"]].append(atom)
         # Allocate first so a removed row ID cannot be mistaken for a new set.
+        aliases = {}
         if new:
             prepared = [dict(sheet.fields(r), date=self.day, sets=1, completedSets=0) for r in new]
             undo["created"] = workout_import._store_prescriptions(db, uid, self.store, prepared, True)
             sheet.label(db, undo["created"], title, self.session)
+            aliases.update({r["key"]:f"w{ident}.1" for r,ident in zip(new,undo["created"],strict=True)})
         to_remove = []
+        clock = dict(self.clock) if self.clock else None
+        split_actual = False
         for record in self.records:
             before = groups[record["id"]]
             if not before or all(r["done"] for r in before):
@@ -248,10 +279,14 @@ class Session:
             if len(expanded) != len(updated):
                 raise StaleWorkout(STALE)
             for prior, actual, wanted in zip(before, expanded, updated):
-                if prior["key"] in self.state.get("focus", []):
-                    focus = self.state["focus"]
-                    focus[focus.index(prior["key"])] = f'w{actual["id"]}.1'
+                aliases[prior["key"]] = f'w{actual["id"]}.1'
+                if prior["done"] != bool(actual["completedSets"]):
+                    raise StaleWorkout(UNSAFE)
                 if actual["completedSets"]:
+                    split_actual = True
+                    if (clock and clock["lastId"] == record["id"]
+                            and prior["slot"] == record["completedSets"]):
+                        clock["lastId"] = actual["id"]
                     continue
                 if wanted is None:
                     to_remove.append(actual)
@@ -259,6 +294,12 @@ class Session:
                     self._replace(actual, dict(wanted, sets=1), undo)
         for row in to_remove:
             self._remove(row, undo)
+        if split_actual and clock:
+            # Only a legacy representation changed. Keep the original wall clock.
+            focus_clock._write(db,uid,self.day,clock["startedAt"],clock["lastId"],clock["restUntil"])
+        for field in ("focus", "changed"):
+            if field in self.state:
+                self.state[field] = [aliases.get(k,k) for k in self.state[field]]
         ids = undo["created"] + [i for i, _ in undo["changed"]]
         undo["stamps"] = dict(workout_sets._versions(db, uid, ids))
         if ids or undo["deleted"]:

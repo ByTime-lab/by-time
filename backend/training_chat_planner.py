@@ -53,7 +53,7 @@ def history_answer(ctx, text):
     values = history(ctx, target or None)
     if not values:
         return "最近九十天没有对应的正式组实绩，不能推算上次重量。"
-    return "上次实做：" + "；".join(historical_text(w) for w in values[:4]) + "。"
+    return "上次实做 " + "。".join(historical_text(w) for w in values[:4]) + "。"
 
 
 def profile_context(ctx):
@@ -189,7 +189,7 @@ def _build(ctx, text, exercises, candidates, history_rows, minutes):
                 items.extend(new_rows(ctx.catalog, eid, 1, **lead))
         items.extend(new_rows(ctx.catalog, eid, amount, reps=reps, **basis))
     rows = fit(items, exercises[0], minutes)
-    grounding = "上次实做 " + "；".join(comparisons[:2]) + "。" if comparisons else "近期没有可比实绩，未填重量请自行核对。"
+    grounding = "上次实做 " + "。".join(comparisons[:2]) + "。" if comparisons else "近期没有可比实绩，未填重量请自行核对。"
     return rows, grounding
 
 

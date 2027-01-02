@@ -316,7 +316,7 @@ def _option(row, actual, recovery, seasoned, reported_fatigue=False):
             "exerciseId": row["exerciseId"], "name": row["name"], "planned": baseline if record is not None else None,
             "completedSets": row.get("completedSets", 0),
             "remainingSets": row["sets"] - row.get("completedSets", 0),
-            **{field: row[field] for field in ("targets", "setRole", "setGroup", "setIndex") if record and field in row},
+            **{field: row[field] for field in ("targets", "setRole", "setGroup", "setIndex", "technique") if record and field in row},
             "actual": actual, "proposal": proposal, "reasons": reasons, "canApply": record is None or proposal != baseline}
 
 

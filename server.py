@@ -585,6 +585,8 @@ class Handler(BaseHTTPRequestHandler):
                         local_agenda.attach(db,uid,state)
                         state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
+                        from backend.training_chat_store import focus_sessions
+                        focus_sessions(db,uid,state)
                         state["benchFeedback"] = bench_feedback.state(db,uid,state["workouts"],state["today"])
                     if route=="report":
                         from backend.reports import build_report

@@ -96,6 +96,17 @@ await runBrowser(async ({js,send,view,wait,click,fill,shot,url,sleep})=>{
   assert.equal(await count('[data-tc-row]'),9);
   await say('怎么把 115 改到 120 了？');
   assert.equal((await read()).text,sample.expected);
+  await js(`document.querySelector('.tc-inline').open=true`);
+  const old=await paste('.tc-inline [data-tc^=past-]');
+  assert.match(old,/第 1 版（历史草稿快照）/);
+  assert.equal(old.slice(old.indexOf('\n')+1),sample.expected);
+  assert.equal((await read()).text,sample.expected);
+  await js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});true`);
+  await click('.tc-tools [data-tc=copy]');
+  await click('[data-tc=all]');
+  assert.equal(await js(`(()=>{const box=document.querySelector('dialog[open] textarea[readonly]');return box.value.slice(box.selectionStart,box.selectionEnd)})()`),sample.expected);
+  await js(`document.querySelector('dialog[open] textarea[readonly]').closest('dialog').querySelector('[data-close]').click();
+    delete navigator.clipboard`);
   await view(480,760);
   await fill(input,'还想问个问题');
   await click('[data-tc=toggle]');
@@ -114,6 +125,10 @@ await runBrowser(async ({js,send,view,wait,click,fill,shot,url,sleep})=>{
   assert.match(await text('[data-tc-rest]'),/休息/);
   await say('停顿卧推第二组加到82.5');
   assert.equal((await api('state')).focus.restUntil,clock.restUntil);
+  await click('.tc-exports>summary');
+  const remaining=await paste('[data-tc=remaining]');
+  assert.doesNotMatch(remaining,/60kg 1×5/);
+  assert.match(remaining,/82.5kg 1×4/);
   await click('[data-tc=start]');
   await wait(()=>visible('.focus-rest'),'返回后休息丢失');
   console.log('训练对话四轮、确认回读、中文输入、窄屏、剪贴板、文件、重新导入、专注计时通过');

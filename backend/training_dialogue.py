@@ -13,11 +13,11 @@ NUM = r"\d{1,4}(?:\.\d{1,2})?"
 INDEX = r"[\d一二三四五六七八九十两]{1,3}"
 CONFIRM = re.compile(r"^(?:好[的啊]?[,，]?)?(?:就|那就)?(?:按这[一]?版(?:改|执行|来|保存)?|用这版|确认(?:修改|采用|保存|应用)?|采用(?:计划|这版)?|应用修改|可以了|就这样|保存这版)(?:[,。! ]*(?:给我|再给我|要|直接)?(?:纯文字|文字版|可复制的?|复制版|导出|直接复制))?[。! ]*$")
 COPY = re.compile(r"复制|文字版|纯文字|导出|可粘贴|txt", re.I)
-DISCUSS = re.compile(r"如果|假如|假设|会不会|怎么样|怎么办|要不要|为什么|为何|怎么|为啥|能不能|是不是|合适吗|行吗|可以吗|呢[?。 ]*$|[?？]|只(?:问|讨论|看看|聊)|先别改|先不改")
-NEGATE = re.compile(r"不要(?:给我)?(?:改|加|降|减|调|动|删|换|升|去掉)|不(?:更改|要更改|变动|调整|要调整|用改|用动|加重|要加重)|别(?:再)?(?:改|换|加|动|降|删|调|减)|不用更改|保持原样|取消修改")
+DISCUSS = re.compile(r"如果|假如|假设|要是|会不会|怎么样|怎么办|要不要|为什么|为何|怎么|为啥|能不能|是不是|是否|也许|可能会|原来想|打算|想知道|想问|考虑|原因|(?:呢|吗|么)[?。!]*$|[?？]|只(?:问|讨论|看看|聊)|先别改|先不改")
+NEGATE = re.compile(r"(?:不要|别|没说|没有说|不是要|不是让|不用|禁止|暂不|不必|先不)[^,。;!]{0,12}(?:改|加|降|减|调|动|删|换|升|去掉|记|录入|补记)|不(?:更改|变动|调整|改|加|减|升|降|记)|保持(?:原样|不变)|取消修改")
 STOP = re.compile(r"疼|痛|不适|受伤|停练|停止训练|先停|不练了|结束训练|不舒服")
 UPDATE = re.compile(r"(?:改|调|升|加|降|减|提|换|增|减轻|上|下调|提高|增加|降低|设置)(?:为|成|至|到)|(?:再)?(?:加|减|升|降)(?:重)?(?:一点|一些|\d)|不做|去掉|移除|取消|删掉?|换成|换为|不要做|不想做|不用做|修改|只改|只做|改成")
-WEIGHT = re.compile(rf"(?P<verb>提高|增加|降低|调高|调低|下调|上调|改|升|降|加|减|用|换|调|提|设|拉|推|上)(?P<to>到|至|为|成)?(?P<n>{NUM})(?![\d.]|次|组|分钟|秒|下|%|级)")
+WEIGHT = re.compile(rf"(?P<verb>提高|增加|降低|调高|调低|下调|上调|改|升|降|加|减|用|换|调|提|设|[拉推上](?=到|至))(?P<to>到|至|为|成)?(?P<n>{NUM})(?![\d.]|次|组|分|秒|小时|下|%|级|轮|米|磅|lb)")
 ORDINAL = re.compile(rf"第({INDEX})组")
 REMOVE = re.compile(r"不做|不想做|不要做|不用做|去掉|删掉?|移除|取消|跳过|不练")
 RECORD = re.compile(r"帮我记|记下|记上|记录(?:一下|这|刚|到|本)|记入|记一[下笔]|补记|录入")
@@ -72,7 +72,7 @@ def question(ctx, items):
 
 def can_modify(text):
     return not (DISCUSS.search(text) or NEGATE.search(text) or STOP.search(text)
-                or re.search(r"(?:说的|指的|改的)是昨天|^昨天|明天|以后都|长期|每次都", text))
+                or re.search(r"(?:说的|指的|改的)是昨天|^昨天|明天|后天|上周|下周|以后都|长期|每次都", text))
 
 
 def lookup(items, key):
@@ -201,14 +201,22 @@ def find_rows(ctx, items, text, *, record=False, eid=None):
     phase = next((stage for stage, word in (
         ("warmup", r"热身"), ("top", r"顶[单组]|重单"), ("backoff", r"回[退落]"), ("work", r"正式|工作组"))
                   if re.search(word, text)), None)
-    if not record and not phase and "热身" in text:
-        phase = "warmup"
+    nth = ORDINAL.search(text)
+    remaining = re.search(r"剩余|剩下|余下|余组|没做|未做", text)
     focused = ctx.state.get("focus", [])
-    candidates = [w for w in items if (not eid or eid == w["exerciseId"]) and (record or not w["done"])]
+    # Count completed slots when addressing an absolute ordinal. Never shift a
+    # request for an already completed set to the next unfinished one.
+    candidates = [w for w in items if (not eid or eid == w["exerciseId"])
+                  and (record or not w["done"] or nth and not remaining)]
     if not eid and not phase and not record and focused:
         matched = [r for r in candidates if r["key"] in focused]
-        if matched:
+        if nth and matched:
+            blocks = {(w["block"],w.get("setRole", w["phase"])) for w in matched}
+            candidates = [w for w in candidates if (w["block"],w.get("setRole",w["phase"])) in blocks]
+        elif matched:
             candidates = matched
+        elif not nth:
+            raise Clarify("刚才那组已经完成或有变化。现在要改哪一组？")
     if phase:
         candidates = [w for w in candidates if w.get("setRole", w["phase"]) == phase
                       or phase == "work" and w["phase"] == "work"]
@@ -227,15 +235,48 @@ def find_rows(ctx, items, text, *, record=False, eid=None):
                 "的组" in text or "多组" in text or "剩" in text or record):
             candidates = [w for w in candidates if w["key"] in backoffs[0]["keys"]]
             groups = backoffs
-    nth = ORDINAL.search(text)
     if nth:
         n = ordinal(nth[1])
-        if not 1 <= n <= len(candidates):
+        scopes = {(w["block"], w["exerciseId"], w.get("setRole",w["phase"])) for w in candidates}
+        if len(scopes) != 1 or not 1 <= n <= len(candidates):
             raise Clarify(ask_target(ctx, groups))
+        if not record and candidates[n-1]["done"]:
+            raise Clarify("这组已经练过，已保留实绩。要改剩余的哪一组？")
         return [candidates[n-1]]
     if len(groups) != 1:
+        if not record and len(groups)>1:
+            ctx.state["options"] = [group["keys"] for group in groups[:3]]
         raise Clarify(ask_target(ctx, groups))
     return candidates
+
+
+def follow_up(ctx, text):
+    """Resume one pending, version-scoped question. Never infer a new dose."""
+    state = ctx.state
+    pending = state.pop("pendingEdit", None)
+    if not pending or pending["base"] != ctx.base or pending["edition"] != state.get("edition"):
+        return text
+    if pending.get("weight"):
+        which = re.fullmatch(rf"(?:是|指的是|改|就)?第?({INDEX})(?:个|项|行)[。!]*", text)
+        target = re.fullmatch(r"(?:指的是|是|就|改|只改|我说的是)?(顶单|顶组|回退组?|热身组?|工作组|正式组)[。!]*",text)
+        opts = pending["options"]
+        if which and 1 <= ordinal(which[1]) <= len(opts):
+            state["focus"] = opts[ordinal(which[1])-1]
+            return pending["weight"]
+        if target:
+            return pending["exercise"] + target[1] + pending["weight"]
+    elif re.fullmatch(rf"{NUM}(?:kg|公斤|千克)?[。!]*", text):
+        return "改到" + text
+    return text
+
+
+def ask_dose(ctx, text):
+    selection = find_rows(ctx, ctx.items, text)
+    ctx.state["focus"] = [r["key"] for r in selection]
+    ctx.state["pendingEdit"] = dict(base=ctx.base, edition=ctx.state.get("edition"))
+    row = selection[0]
+    weight = "负重待填" if row.get("weightUnknown") else f'{row["weight"]:g}kg'
+    return f'这组是{sheet.display(row,ctx.catalog)}，原来{weight}。要改到多少公斤？'
 
 
 def change_weight(ctx, text, items, *, suggestion=None):
@@ -243,12 +284,19 @@ def change_weight(ctx, text, items, *, suggestion=None):
     parts = [x for x in re.split(r"[,。!;、]|然后|并且", text) if x]
     changes, removals = {}, set()
     selected, use_draft, reason = [], False, ""
+    coupled = "热身" in text and re.search(r"对应|跟着|一起|相应|热身也|也(?:改|加|调).*热身", text)
+    work_targets = []
+    unresolved = []
     for part in parts:
         hits = exercise_mentions(part, ctx.catalog)
         if not hits:
+            if REMOVE.search(part):
+                unresolved.append(part)
             continue
         if REMOVE.search(part) or ("昨天" in part and re.search(r"做过|做了|练过|练了", part)
                                    and ("修改" in text or UPDATE.search(text))):
+            if len(hits)>1 and not re.search(r"都不做|全部移除|都去掉",part):
+                raise Clarify("这句提到多个动作，要去掉哪一个？")
             for eid, _, _ in hits:
                 matches = [r for r in items if not r["done"] and r["exerciseId"] == eid]
                 if not matches:
@@ -262,17 +310,37 @@ def change_weight(ctx, text, items, *, suggestion=None):
             scope = ""
             continue
         matches = list(WEIGHT.finditer(part))
+        if re.search(r"休息|间歇|次数|rpe|强度|秒|分钟|小时|每组|\d次|(?<!第)\d组|磅|lb", part) and (
+                matches or UPDATE.search(part)):
+            unresolved.append(part)
+            continue
         if len(matches) > 1:
             raise Clarify("请把各档单独写清楚，例如「热身从原重改到新重」。")
         vague = re.search(r"(?:再)?(加|减|升|降)(?:重)?(?:一点|一些)", part)
         if not matches and not vague:
+            if re.search(r"改一下|改改|也改|也调|加重|减重|提高|降低|上调|下调|增加|减少|调一下", part) and not (
+                    coupled and "热身" in part):
+                unresolved.append(part)
             if ORDINAL.search(part) or exercise_mentions(part, ctx.catalog) or re.search(r"热身|回退|顶单", part):
                 scope = part
             continue
         match = matches[0] if matches else vague
-        selection = find_rows(ctx, items, scope + part)
+        expr = scope + part
+        ctx.state.pop("options", None)
+        try:
+            selection = find_rows(ctx, items, expr)
+        except Clarify:
+            options = ctx.state.pop("options", None)
+            if options and matches and len(parts)==1 and not removals:
+                target = exercise_mentions(expr,ctx.catalog)
+                if target:
+                    ctx.state["pendingEdit"] = dict(base=ctx.base, edition=ctx.state.get("edition"),
+                        options=options, weight=match[0], exercise=target[0][2])
+            raise
         scope = ""
         selected = [r["key"] for r in selection]
+        if selection[0]["phase"] == "work":
+            work_targets.append(selection[0])
         for r in selection:
             if r["key"] in changes or r["key"] in removals:
                 raise Clarify("同一组出现两种改法，最后要用多少公斤？")
@@ -284,8 +352,12 @@ def change_weight(ctx, text, items, *, suggestion=None):
             value = r["weight"] + (-num if match[1] in ("减", "降", "降低", "下调", "调低") else num) if relative else num
             changes[r["key"]] = edit(r, {"weight": value}, ctx.catalog, "推算" if not matches else "指定")
             use_draft |= not bool(matches)
-    if selected and "热身" in text and re.search(r"对应|也|跟着|一起|相应", text):
-        work = lookup(items, selected[0])
+    if unresolved and (changes or removals):
+        raise Clarify("还有一项没定位清楚，整批没有应用。要改哪行、改成多少？")
+    if coupled and work_targets:
+        if len({r["exerciseId"] for r in work_targets}) != 1:
+            raise Clarify("这次动了几个动作的重量。热身要跟着哪一个调？")
+        work = work_targets[0]
         if work["phase"] == "work" and not any(r["phase"] == "warmup" for r in changes.values()):
             warms = [r for r in items if r["exerciseId"] == work["exerciseId"] and not r["done"]
                      and r["phase"] == "warmup" and not r.get("weightUnknown")]
@@ -329,16 +401,19 @@ def record(ctx, text, request):
         return None
     chunks = re.split(r"(?:剩下|剩余|其余|后面|余下|余组)", text, maxsplit=1)
     direct = chunks[0]
-    if re.search(r"没做|不要记|不记|别记|不记录|取消", direct):
+    if re.search(r"没做|未做完|没练|漏了|跳过|不要记|不记|别记|不记录|取消", direct):
         raise Clarify("没有记录。要补哪一组，可以告诉我动作、重量和实际次数。")
     weight = re.search(rf"(?<![.\d])({NUM})(?:kg|公斤|千克|(?=第))", direct)
-    reps = re.search(r"(\d+)(?:次|下)", direct)
+    reps = re.search(r"(?<![\d.])(\d+)(?:次|下)", direct)
     effort = re.search(rf"(?:rpe|强度)[:=]?({NUM})", direct)
     failed = re.search(r"失败|未完成|没起来", direct)
     if not weight or not reps or not re.search(r"做完|完成|做了|成功|拉了|推了|练了|失败|没起来", direct):
         raise Clarify("请说明实际重量、成功次数和具体组号。未做完的次数请单独说明。")
-    if failed and int(reps[1]) != 0:
+    miss = re.search(r"(?:失败|没起来|未完成)(\d+)(?:次|下)", direct)
+    if failed and (not miss or int(miss[1]) < 1 or int(reps[1]) != 0 or len(chunks)>1):
         raise Clarify("成功几次、失败几次？也可以在专注训练点「未完成」分别填。")
+    if not failed and (not int(reps[1]) or len(re.findall(r"\d+(?:次|下)",direct)) > 1):
+        raise Clarify("这一组实际成功了几次？没有写入实绩。")
     if ctx.draft:
         raise Clarify("还有未采用草稿。请先确认正在执行的版本，再记实绩。")
     actual = float(weight[1])
@@ -366,13 +441,13 @@ def record(ctx, text, request):
         new_weight = number(change["n"], "余组重量", 0, 1200)
     values = {"weight": actual}
     if failed:
-        values["failedReps"] = 1
+        values["failedReps"] = int(miss[1])
     else:
         values["reps"] = int(reps[1])
     if effort:
         values["effort"] = float(effort[1])
     result = ctx.step(row, values, request, failed=bool(failed))
-    reply = ("已另记失败尝试，不增加成功次数。" if failed else
+    reply = (f'已另记未完成 {values["failedReps"]} 次，不增加成功次数。' if failed else
              f'已记录 {sheet.display(row, ctx.catalog)} {actual:g}kg × {values["reps"]} 次' +
              (f'，RPE {values["effort"]:g}' if effort else "") + "。")
     ctx.state["lastActual"] = result["id"]
@@ -385,10 +460,12 @@ def record(ctx, text, request):
         rest = [r for r in fresh.original[fresh.original.index(saved)+1:] if not r["done"]
                 and r["exerciseId"] == saved["exerciseId"] and r["block"] == saved["block"]
                 and r["phase"] == saved["phase"] and r.get("setRole") == saved.get("setRole")]
-        if failed or len(rest) != len(remain):
+        if len(rest) != len(remain):
             raise ValueError("无法核对余组，这次没有记入，请在专注训练分组核对。")
         patched = [edit(r, {"weight": new_weight}, ctx.catalog) if r in rest else r for r in fresh.original]
         fresh.apply(patched, fresh.title)
         ctx.state["focus"] = [w["key"] for w in rest]
+        ctx.state.update(justSaved=True,changed=ctx.state["focus"],
+                         recent=f'余下 {len(rest)} 组已调到 {new_weight:g}kg')
         reply += f"余下 {len(rest)} 组已调到 {new_weight:g}kg。"
     return reply

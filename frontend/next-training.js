@@ -295,7 +295,7 @@
       value="${escape(row.key)}" ${extra}><span>${title}</span></label>`;
     return `<li data-next-training-item data-nt-key="${escape(row.key)}">
       <div class="nt-item-head">${window.ByTimeExerciseMotion.icon(row)}
-        <div class="nt-option-main"><h4>${escape(line([row.name,stage]))}</h4>
+        <div class="nt-option-main"><h4>${escape(line([window.ByTimeTrainingImport.displayName(row),stage]))}</h4>
           ${row.completedSets?`<small>已完成 ${row.completedSets} 组</small>`:''}
           ${baseline && row.canApply ? `<p class="nt-was">原定剩余 · ${escape(prescription(baseline))}</p>`:''}
           <p class="nt-prescription">${baseline&&row.canApply?'建议 · ':''}${escape(proposal)}</p></div>
@@ -319,7 +319,7 @@
   function calendarGroup(group) {
     const first=group[0], entries=[];
     for(const row of group){
-      const item={...row.proposal,setRole:row.setRole,targets:row.targets};
+      const item={...row.proposal,exerciseId:row.exerciseId,setRole:row.setRole,targets:row.targets,technique:row.technique};
       const key=JSON.stringify(item);
       if(entries.at(-1)?.key===key)entries.at(-1).item.sets+=item.sets;
       else entries.push({key,item});
@@ -332,7 +332,7 @@
       window.ByTimeTrainingImport.phaseLabel(item),window.ByTimeTrainingImport.rowDescription(item,'plan')]))+'</p>').join('');
     const past=group.find(row=>row.actual)?.actual;
     return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(first)
-      +'<div class="nt-option-main"><h4>'+escape(first.name)+'</h4><p class="nt-prescription">'+escape(line(phases))+'</p></div>'
+      +'<div class="nt-option-main"><h4>'+escape(window.ByTimeTrainingImport.displayName(first))+'</h4><p class="nt-prescription">'+escape(line(phases))+'</p></div>'
       +'<span class="nt-unchanged">沿用已安排</span></div><details class="nt-option-detail"><summary>查看组次和目标</summary>'
       +details+(past?'<p class="fx-note">首个有记录组别的上次表现</p>'+performance(past):'')
       +'</details>'+window.ByTimeBenchFeedback.hint(group.find(row=>row.benchCue)?.benchCue)+'<details class="nt-option-detail"><summary>逐组修改</summary><ul class="nt-options nt-set-list">'

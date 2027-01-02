@@ -52,10 +52,12 @@
       data.messages.map((m,i)=>{
         const latest=i===data.messages.length-1;
         const version=data.versions.find(v=>v.index===m.edition);
-        const show=m.showText && (latest ? data.text : version?.text);
-        const copy=show?`<details class="tc-inline" ${latest&&!data.draft?'open':''}>
-          <summary>${latest?(data.draft?'草稿':'纯文字'):('第 '+m.edition+' 版快照')}</summary>
-          <pre>${esc(show)}</pre>${button(latest?'copy':'old-'+m.edition,latest?(data.draft?'复制草稿':'复制训练单'):'复制此版本')}</details>`:'';
+        const show=m.showText&&(m.snapshot??version?.text);
+        const current=latest&&show===data.text&&!!m.wasDraft===data.draft;
+        const caption=m.edition?'第 '+m.edition+' 版'+(m.wasDraft?'草稿快照':'采用时快照'):'第 '+(i+1)+' 条回复时的已保存快照';
+        const copy=show?`<details class="tc-inline" ${current&&!data.draft?'open':''}>
+          <summary>${current?(data.draft?'草稿':'纯文字'):caption}</summary>
+          <pre>${esc(show)}</pre>${button(current?'copy':'past-'+i,current?(data.draft?'复制草稿':'复制训练单'):'复制此版本')}</details>`:'';
         return `${m.user?`<div class="tc-user">${esc(m.user)}</div>`:''}
           <div class="tc-answer"><div class="tc-by">${icon('spark',15)}小步 <small>${esc(m.engine)}</small></div>
           <p>${esc(m.reply)}</p>${copy}
@@ -308,9 +310,14 @@
       };
     }
     async function copy(key){
-      const old=key.startsWith('old-')?data.versions.find(v=>v.index===Number(key.slice(4))):null;
-      const text=old?`第 ${old.index} 版（历史快照）\n${old.text}`:key==='bt'?data.btText:
-        key==='remaining'?data.remainingText:data.text;
+      const index=key.startsWith('past-')?Number(key.slice(5)):null;
+      const message=index!=null?data.messages[index]:null;
+      const old=key.startsWith('old-')||message?data.versions.find(v=>v.index===(message?.edition??Number(key.slice(4)))):null;
+      if((key.startsWith('old-')||message)&&!old&&!message?.snapshot)return notice('这条消息的快照已经过期');
+      const snapshot=message?.snapshot?`第 ${index+1} 条回复时的已保存快照\n${message.snapshot}`:
+        old?`第 ${old.index} 版（历史${message?.wasDraft?'草稿':''}快照）\n${old.text}`:'';
+      const text=snapshot|| (key==='bt'?data.btText:
+        key==='remaining'?data.remainingText:data.text);
       if(!text)return;
       if(key==='txt'){
         const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
@@ -319,7 +326,7 @@
         body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
         notice('已请求保存，请核对文件位置');return;
       }
-      try{await navigator.clipboard.writeText(text);notice('已复制'+(old?'历史快照':data.draft?'草稿':'训练单'))}
+      try{await navigator.clipboard.writeText(text);notice('已复制'+(snapshot?'历史快照':data.draft?'草稿':'训练单'))}
       catch{
         const layer=window.ByTimeFeatures.layer('选中文字复制','剪贴板不可用',
           '<label class="fx-field"><span>训练单</span><textarea readonly rows="12"></textarea></label>'+button('all','全选文字'),modal);
@@ -368,13 +375,20 @@
         if(key==='send')return send();
         if(key.startsWith('quick-'))return send(b.textContent);
         if(key==='fresh'||key==='tired')return send(b.textContent);
-        if(['copy','bt','txt','remaining'].includes(key)||key.startsWith('old-'))return await copy(key);
+        if(['copy','bt','txt','remaining'].includes(key)||key.startsWith('old-')||key.startsWith('past-'))return await copy(key);
         if(key==='start'){
-          if(options.fromFocus){modal.finish();return}
+          const query=new URLSearchParams({date,session:data.session});
+          const checked=await call('training-chat?'+query);
+          if(!valid())return;
+          if(checked.version!==data.version||!checked.canStart){
+            draw(checked);notice('训练已有更新，请核对后继续。');return;
+          }
+          const scope=data.sessions.length>1?data.session:'';
+          if(options.fromFocus){closed=true;modal.finish();options.resumeSession?.(scope);return}
           const state=await ctx.refresh();
           if(!state||!valid()||state.today!==date)throw Error('日期或档案已变化，请重新打开。');
           closed=true;modal.finish();options.parent?.finish();
-          return window.ByTimeFocus.open({...ctx,state});
+          return window.ByTimeFocus.open({...ctx,state},{session:scope});
         }
         await change(key);
       }catch(error){modal.error(error.message)}

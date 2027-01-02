@@ -12,7 +12,7 @@ from backend.store import Store
 from scripts.training_chat_demo import EXPECTED, FIRST, FOURTH, PLAN, RECORD, SECOND, THIRD, populate
 
 
-class ChatCase(TestCase):
+class ChatFixture:
     uid = 2
 
     def setUp(self):
@@ -51,6 +51,8 @@ class ChatCase(TestCase):
         selected = selected or self.today
         return self.store.records(self.db, self.uid, "workouts", selected, selected)
 
+
+class ChatCase(ChatFixture, TestCase):
     def test_four_turns(self):
         self.assertEqual(self.start()["text"], PLAN)
         history, original = self.records(self.yesterday), self.records()

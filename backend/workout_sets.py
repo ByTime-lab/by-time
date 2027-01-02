@@ -514,6 +514,8 @@ def _split_linked_step(store, db, uid, workout):
               "flowAnchor","flowMove","flowStart","flowPosition","flowSize")}
     pending.update(sets=workout["sets"]-1,completedSets=0)
     rid=store.write(db,uid,"workouts","POST",None,pending)["id"]
+    from . import training_sheet
+    training_sheet.inherit(db,ident,rid)
     stable=diary_sync.digest(["remaining/1",workout["date"],linked[0]])[:32]
     if db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND stable_id=?",
                   (uid,stable)).fetchone():
@@ -595,6 +597,9 @@ def _split_legacy(store, db, uid, workout):
         row.update(date=workout['date'], exerciseId=workout['exerciseId'], sets=1,
                    completedSets=int(row['done']), phase=workout.get('phase', 'work'))
         written = store.write(db, uid, 'workouts', 'PUT' if ident else 'POST', ident, row)['id']
+        if not ident:
+            from . import training_sheet
+            training_sheet.inherit(db,workout['id'],written)
         db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)', (written, group, i, row['phase']))
     return group
 
@@ -644,6 +649,8 @@ def _record_failure(store, db, uid, row, changes):
         data.pop("weightUnknown",None)
     data.update(changes,sets=1,completedSets=0,failed=True)
     attempt_id=store.write(db,uid,"workouts","POST",None,data)["id"]
+    from . import training_sheet
+    training_sheet.inherit(db,row["id"],attempt_id)
     _remember(db,uid,attempt_id,{"extraAttempt":True,"rest":row.get("rest")})
     return attempt_id
 

@@ -212,7 +212,8 @@
   const muscleButton=w=>'<button type="button" class="bt-see-muscle" data-bt-muscle="'+w.exerciseId+'" data-bt-through="'+esc(w.date)+'">查看肌肉</button>';
   function selectedSet(w){
     const planned=!recorded(w),adjusted=planned&&window.ByTimeTrainingImport.adjustedValues(w);
-    const notes=[planned&&w.targets?.effort?'目标强度 '+w.targets.effort.join('–')+' 级':w.effort!=null?'强度 '+fmt(w.effort,2)+(w.effortMax?' 至 '+fmt(w.effortMax,2):'')+' 级':'',
+    const notes=[planned&&w.targets?.effort?(w.technique?.ceiling?'目标强度不超过 ':'目标强度 ')+w.targets.effort.join('–')+' 级':w.effort!=null?'强度 '+fmt(w.effort,2)+(w.effortMax?' 至 '+fmt(w.effortMax,2):'')+' 级':'',
+      planned&&window.ByTimeTrainingImport.cue(w),
       w.reserve!=null?'余力 '+fmt(w.reserve,2)+' 次':'',w.rest!=null?'休息 '+fmt(w.rest,2)+' 秒':'',
       adjusted?'已预填 '+adjusted:!planned&&w.targets?'原定 '+window.ByTimeTrainingImport.targetLabel(w):''].filter(Boolean).join(' · ');
     return '<div class="bt-selected-set"><div><b>第 '+w.setIndex+' 组</b>　'+setPhase(w)+' · '+esc(setDose(w))
@@ -251,7 +252,7 @@
       uniform?setDose(focus[0]):load,!uniform&&focus.some(w=>w.weightUnknown)?'部分负重待补':'',
       !uniform&&misses?'未完成 '+fmt(misses)+' 次':'',failed?fmt(failed)+' 组未完成':''].filter(Boolean).join(' · ');
     return '<div class="bt-record bt-set-group'+(pending?' has-next':'')+'" data-bt-set-group="'+first.setGroup+'" data-rv-row="'+rows.map(w=>w.id).join(",")+'">'
-      +'<details class="bt-set-details"><summary>'+motion(first)+'<span class="bt-rec-main"><strong>'+esc(first.name)+'</strong>'
+      +'<details class="bt-set-details"><summary>'+motion(first)+'<span class="bt-rec-main"><strong>'+esc(window.ByTimeTrainingImport.displayName(first))+'</strong>'
       +'<small>'+esc(line)+'</small></span><span class="bt-set-chevron"><span class="sr-only">组次明细</span>'+icon('chevron',16)+'</span></summary>'
       +'<div class="bt-set-bands">'+setBands(rows,chosen)+'</div><div class="bt-set-focus" aria-live="polite">'+selectedSet(chosen)+'</div></details>'
       +'<div class="bt-record-actions">'+(pending?button('完成下一组','complete','secondary','check',pending.id):'')
@@ -264,7 +265,7 @@
     $(panel,'.bt-set-focus').innerHTML=selectedSet(w);
   }
   function exerciseRows(ctx,records,showDate=false){
-    const legacy=w=>'<div class="bt-record" data-rv-row="'+w.id+'">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(w.name)+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+muscleButton(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
+    const legacy=w=>'<div class="bt-record" data-rv-row="'+w.id+'">'+motion(w)+'<div class="bt-rec-main"><strong>'+esc(window.ByTimeTrainingImport.displayName(w))+'</strong><small>'+esc((showDate?short(w.date)+' · ':'')+info(w))+'</small>'+(w.notes?'<small class="bt-record-note">'+esc(w.notes)+'</small>':'')+timingDetails(w)+muscleButton(w)+'</div><div class="bt-record-actions"><span class="bt-status'+(w.failed?' is-failed':'')+'">'+status(w)+'</span>'
       +(!w.failed&&completed(w)<w.sets?button('完成一组','complete','secondary','check',w.id):'')+(completed(w)?button('撤销一组','undo','secondary','undo',w.id):'')+window.ByTimeBenchFeedback.launch([w],ctx.state.benchFeedback)+button('编辑','edit-workout','secondary','',w.id)+button('删除','delete-workout','secondary','',w.id)+'</div></div>';
     const groups=groupSets(records),row=rows=>rows[0].setGroup!=null?groupedRecord(rows,showDate,ctx.state.benchFeedback):legacy(rows[0]);
     return groups.slice(0,6).map(row).join('')+(groups.length>6?'<details class="fx-more"><summary>查看其余 '+fmt(groups.length-6)+' 项</summary>'+groups.slice(6).map(row).join('')+'</details>':'');

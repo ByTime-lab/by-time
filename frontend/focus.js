@@ -56,11 +56,12 @@
       ${field('reserve','reserve','剩余次数',editing?w.reserve:null,0,10)}</div>`;
   }
   const collect=form=>Object.fromEntries([...new FormData(form)].filter(([,v])=>v!=='').map(([k,v])=>[k,Number(v)]));
-  async function open(ctx){
+  async function open(ctx,options={}){
     const m=window.ByTimeFeatures.layer('专注训练',ctx.mode==='demo'?'演示数据':'今日计划','正在读取训练…');
     m.dialog.classList.add('focus-dialog');
     const host=m.body,date=ctx.state.today;
     let session,current,previous,restUntil=0,timer,busy=false,editing=false,dirty=false,checking=false,pending=null;
+    let scope=options.session||'',scopeTotal;
     const task=()=>session.agenda.items.find(t=>t.key==='training');
     const held=()=>task().timeHeld;
     const attempts=s=>JSON.stringify([s.retryChoices||[],s.retryFeedback||[]]);
@@ -102,7 +103,7 @@
       document.removeEventListener('visibilitychange',verify);
     },{once:true});
     function progress(){
-      const a=session.agenda;
+      const a=scopeTotal||session.agenda;
       return (held()?'<p class="fx-note">时段待核对 · 仅记录实际组次</p>':'')+
         `<div class="focus-progress"><progress value="${a.completed}" max="${a.total||1}" aria-label="训练进度"></progress>
         <span>${a.completed} / ${a.total} 组</span>${current&&session.focus?'<span data-focus-time></span>':''}</div>`;
@@ -159,9 +160,20 @@
     function draw(){
       stop();m.error('');dirty=false;editing=false;
       const {agenda,exercises,workouts,focus}=session;
-      const list=workouts.filter(w=>w.date===date);
+      const today=workouts.filter(w=>w.date===date);
+      const sessions=session.trainingSessions;
+      if(!scope&&sessions&&focus?.lastId){
+        scope=Object.keys(sessions).find(k=>sessions[k].includes(focus.lastId))||'';
+      }
+      const ids=scope&&sessions?.[scope];
+      if(scope&&!ids)return showError('训练场次已变化，请从今天的训练单重新进入。');
+      const byId=new Map(today.map(w=>[w.id,w]));
+      const list=ids?ids.map(id=>byId.get(id)).filter(Boolean):today;
+      scopeTotal=ids?list.reduce((a,w)=>{
+        if(!w.failed){a.total+=w.sets;a.completed+=w.completedSets}return a;
+      },{total:0,completed:0}):null;
       const groups=window.ByTimeTraining.groupSets(list.filter(w=>!w.failed));
-      current=list.find(w=>w.id===agenda.exercise&&!w.done&&!w.failed);
+      current=list.find(w=>(ids||w.id===agenda.exercise)&&!w.done&&!w.failed);
       const attemptsHere=(session.retryChoices||[]).filter(c=>c.id===current?.id);
       const retry=attemptsHere[0];
       const group=groups.find(g=>g.includes(current));
@@ -182,12 +194,12 @@
         ${previous.historyPending?'<small>本机记录 · 待同步核对</small>':''}
         <strong>${esc(shown(previous))}</strong>${guarded&&!guarded.canUndo&&!retry?'<small>修改或撤销请到原日记核对。</small>':''}</div>${canCorrect?button('correct','更正'):''}</div>`:'';
       const tools=`<footer>${canUndo?button('undo',icon('undo',16)+(previous.failed?'撤销尝试':'撤销一组')):''}
-        ${current&&!finished&&!held()&&!retry?button('shorten','只改余组'):''}
+        ${current&&!finished&&!held()&&!retry&&!ids?button('shorten','只改余组'):''}
         ${current&&!finished?button('chat','调整余组 · 和小步聊训练'):''}
-        ${retry?button('close','关闭'):button('end',held()||finished?'关闭':'结束训练')}</footer>`;
+        ${retry||ids?button('close','关闭'):button('end',held()||finished?'关闭':'结束训练')}</footer>`;
       if(!current||finished){
         const review=window.ByTimeBenchFeedback.launch(rows,session.benchFeedback);
-        host.innerHTML=progress()+`<h3>${current?'本次训练已结束':agenda.total?'今日计划已完成':'暂无待训练动作'}</h3>`+
+        host.innerHTML=progress()+`<h3>${current?'本次训练已结束':ids?'本场计划已完成':agenda.total?'今日计划已完成':'暂无待训练动作'}</h3>`+
           last+review+(current?button('resume','继续未完成的组','fx-primary'):'')+tools;
       }else if(retry&&(attemptsHere.length!==1||!retry.canRetry)){
         host.innerHTML=progress()+`<h3>${esc(current.name)} · 失败组待核对</h3>
@@ -342,7 +354,11 @@
       if(e.detail>1){e.preventDefault();return}
       const a=b.dataset.focusDo;
       if(a==='chat')return window.ByTimeTrainingChat.open({...ctx,state:session},{
-        parent:m,date,current:current.id,afterChange:verify,fromFocus:true
+        parent:m,date,current:current.id,afterChange:verify,fromFocus:true,
+        resumeSession:key=>{
+          if(key!==scope&&key){scope=key;perform('reload')}
+          else verify();
+        }
       });
       if(a==='close')return m.finish();
       if(a==='shorten'){

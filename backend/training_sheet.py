@@ -63,6 +63,12 @@ def label(db, ids, title, session="day"):
                    [(i, title.strip(), session) for i in ids])
 
 
+def inherit(db, old, new):
+    """Keep the same local session when native execution expands a row."""
+    db.execute("""INSERT OR IGNORE INTO training_sheet_titles
+                  SELECT ?,title,session FROM training_sheet_titles WHERE workout_id=?""", (new,old))
+
+
 def fields(row):
     out = {k: row[k] for k in FIELDS if row.get(k) is not None and row[k] is not False}
     out.setdefault("phase", "work")
@@ -176,8 +182,11 @@ def duplicate(db, uid, records, proposed):
     if not records:
         return []
     expected = [fields(w) for w in proposed for _ in range(w["sets"])]
-    current = atoms(db, uid, records)
-    for pool in (current, [w for w in current if not w["done"]]):
-        if expected and [fields(w) for w in pool] == expected:
-            return list(dict.fromkeys(w["id"] for w in pool))
+    from .training_chat_store import sessions
+    groups = sessions(db,uid,records[0]["date"],records)
+    for rows in ([records, *groups.values()] if len(groups)>1 else [records]):
+        current = atoms(db, uid, rows)
+        for pool in (current, [w for w in current if not w["done"]]):
+            if expected and [fields(w) for w in pool] == expected:
+                return list(dict.fromkeys(w["id"] for w in pool))
     return []
