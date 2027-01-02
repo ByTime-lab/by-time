@@ -36,7 +36,14 @@ def clean(raw):
 
 
 def ordinal(s):
-    return int(next_training._text_number(s))
+    try:
+        return int(next_training._text_number(s))
+    except (KeyError, ValueError):
+        raise Clarify("请用数字写明组号或版本号。") from None
+
+
+def viewing(text):
+    return bool(re.search(r"今天练什么|练啥|计划.*是什么|看看.*计划|回到.*计划|今天.*安排.*什么", text))
 
 
 def exercise_mentions(text, catalog):
@@ -289,18 +296,26 @@ def change_weight(ctx, text, items, *, suggestion=None):
             ratio = changes[work["key"]]["weight"] / work["weight"]
             # Scale only heavier lead-ins relative to the original working load,
             # round to a loadable step and never step past a planned top single.
+            higher = [r for r in warms if r["weight"] >= work["weight"] * .8]
+            previous = None
             for r in warms:
                 if r["weight"] < work["weight"] * .8:
+                    previous = r["weight"]
                     continue
                 value = round(r["weight"] * ratio / 2.5) * 2.5
                 if suggestion and r["key"] in suggestion:
                     value = suggestion[r["key"]]
-                if top and value >= top["weight"] or value < 0:
-                    raise Clarify("热身可能碰到顶组重量。最后一档热身打算用多少公斤？")
+                if (top and value >= top["weight"] or value < 0 or previous is not None and value < previous
+                        or ratio > 1 and value < r["weight"] or ratio < 1 and value > r["weight"]):
+                    raise Clarify("热身建议与原来的梯度或顶组不符。重的几档想用多少公斤？")
                 if value != r["weight"]:
                     changes[r["key"]] = edit(r, {"weight": value}, ctx.catalog, "推算")
+                previous = value
+            if not higher:
+                raise Clarify("还不能确定要联动的热身档位。想动哪几档？")
             use_draft = True
-            reason = "热身是按工作重量比例估的建议，请核对后一起采用。"
+            inferred = any(r["key"] in (suggestion or {}) for r in higher)
+            reason = ("重档热身参考模型建议，" if inferred else "热身由本机按工作重量比例估算，") + "请核对后一起采用。"
     if not changes and not removals:
         return None
     if selected:

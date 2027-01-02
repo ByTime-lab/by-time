@@ -107,6 +107,7 @@ def desktop_temporary_directory(directory):
 
 class DesktopHandler(Handler):
     timeout = 20
+    desktop_chat = True
 
     def log_message(self, format, *args):
         pass
@@ -211,7 +212,7 @@ def show_window(paths, port):
 
         window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile,
                       open_private_diary, open_assistant, diary.auto_diary, diary.estimate_meal_photo,
-                      diary.cancel_meal_photo)
+                      diary.cancel_meal_photo, diary.send_training_text)
         window.events.before_show += lambda: attach_tray(window, companion, reminders)
         # The tray gets first refusal on the close button. Only a real exit
         # should dispose the authenticated WebView before the main form closes.

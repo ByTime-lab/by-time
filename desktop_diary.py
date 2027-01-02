@@ -375,6 +375,39 @@ class DesktopDiary:
                 event.set()
         return event is not None
 
+    def send_training_text(self, selected, data):
+        """The desktop UI passes a bound, one-shot text request, never a media grant."""
+        from backend import training_chat_model as model
+        from backend.store import day
+        from backend.workout_sets import StaleWorkout
+        from System import Action
+        epoch = self.epoch
+
+        def active():
+            return self.personal and not self.closed and self.epoch == epoch
+
+        local = []
+        def check_window():
+            if active() and self.local() and self.host.Visible:
+                local.append(True)
+
+        try:
+            if (not isinstance(data, dict) or data.get("engine") != "codex"
+                    or not self.host or self.host.IsDisposed or not active()):
+                return {"error": model.CONSENT}
+            self.host.Invoke(Action(check_window))
+            if not local:
+                return {"error": model.CONSENT}
+            with closing(self.store.connect()) as db:
+                return model.send(self.store, db, 2, day(selected), data, desktop=True, active=active)
+        except StaleWorkout:
+            return {"error": "训练或档案已更新，请重新核对。", "status": 409}
+        except ValueError as exc:
+            public = {model.OFFLINE, model.INVALID, model.CONSENT, model.NOT_SENT}
+            return {"error": str(exc) if str(exc) in public else model.INVALID}
+        except Exception:
+            return {"error": model.OFFLINE}
+
     def estimate_meal_photo(self, data, request_id=None):
         """Never accept a path or URL. The native owner verifies the exact pixels on every call."""
         from backend import desktop_meal_model as model

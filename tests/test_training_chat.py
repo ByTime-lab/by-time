@@ -1,33 +1,15 @@
 """All conversations in this suite belong to a fresh disposable diary."""
 from contextlib import closing
 from datetime import date, timedelta
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 from uuid import uuid4
 
-from backend import training_chat as chat, workout_import, workout_sets, focus_clock
-from backend.store import Store, day
+from backend import training_chat as chat, workout_sets, focus_clock
+from backend.store import Store
 
-
-SAMPLE = json.loads(Path(__file__).with_name('training_chat_sample.json').read_text(encoding='utf-8'))
-PLAN, EXPECTED, RECORD = SAMPLE['plan'], SAMPLE['expected'], SAMPLE['record']
-FIRST, SECOND, THIRD, FOURTH = SAMPLE['turns']
-
-
-def populate(store, db, uid, today):
-    yesterday = (date.fromisoformat(today)-timedelta(days=1)).isoformat()
-    store.write(db, uid, "profile", "PUT", None, dict(equipment="健身房", goals=["提升力量"]))
-    for eid, sets, reps, minutes in [(24, 8, 15, None), (52, 1, 1, 85)]:
-        store.write(db, uid, "workouts", "POST", None, dict(
-            date=yesterday, exerciseId=eid, sets=sets, reps=reps, minutes=minutes, done=True))
-    parsed = workout_import.preview_request(dict(kind="plan", text=PLAN), store.exercises(db, uid))
-    assert len(parsed["rows"]) == 10 and not parsed["warnings"], parsed
-    workout_import.apply_batch(db, uid, dict(kind="plan", date=today, rows=parsed["rows"],
-        title=parsed["title"], individualSets=True, confirm=True), store, day)
-    store.write(db, uid, "workouts", "POST", None, dict(
-        date=yesterday, exerciseId=parsed["rows"][-1]["exerciseId"], sets=3, reps=10, weight=12, done=True))
+from scripts.training_chat_demo import EXPECTED, FIRST, FOURTH, PLAN, RECORD, SECOND, THIRD, populate
 
 
 class ChatCase(TestCase):

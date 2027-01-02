@@ -1,0 +1,150 @@
+/* Runs only in the test instance created by desktop_webview.mjs, never the user's running app. */
+import assert from 'node:assert/strict';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+
+export async function trainingChat({project, fixture, day, url, run, environment, openWindow, quitWindow,
+                                   waitFor, command, evaluate:js, sleep, live}) {
+  const sample=JSON.parse(await readFile(join(project,'tests','training_chat_sample.json'),'utf8'));
+  const output=join(project,'test-results',live?'desktop-model':('desktop-training-'+crypto.randomUUID()));
+  await mkdir(output,{recursive:true});
+  const val=JSON.stringify;
+  const find=q=>`document.querySelector(${val(q)})`;
+  const visible=q=>js(`!!${find(q)}?.getClientRects().length`);
+  const label=q=>js(`${find(q)}?.textContent||''`);
+  const count=q=>js(`document.querySelectorAll(${val(q)}).length`);
+  const wait=q=>waitFor(()=>visible(q),'未找到 '+q,10000);
+  const read=()=>js(`fetch('/api/training-chat?mode=personal',{headers:{'X-ByTime':'training-chat'}}).then(r=>r.json())`);
+  const click=async q=>{
+    await wait(q);
+    const pos=await js(`(()=>{const el=${find(q)};el.scrollIntoView({block:'nearest'});
+      const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...pos});
+  };
+  const input='[data-tc-input]', choice='[data-tc-engine]', send='[data-tc=send]';
+  const enter=async (modifiers=0)=>{
+    for(const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',
+      {type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,modifiers,...(type==='keyDown'?{text:'\r'}:{})});
+  };
+  const shot=async name=>writeFile(join(output,name+'.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  const engine=async name=>{
+    if(!await visible(choice))return assert.equal(name,'local');
+    const selected=await js(`(()=>{const el=${find(choice)};el.value='${name}';el.dispatchEvent(new Event('change'));return el.value})()`);
+    assert.equal(selected,name);
+    if(name==='local')assert.equal(await label(send),'发送');
+  };
+  const open=async ()=>{
+    await openWindow();
+    await js(`document.querySelector('[data-intro-experience="experienced"]')?.click()`);
+    await js(`localStorage.setItem('bytime-mode','personal');location.replace('/?training-test=1')`);
+    await waitFor(()=>js(`location.search==='?training-test=1'&&!!window.pywebview?.api?.send_training_text&&!!document.querySelector('[data-action=training-chat]')`),'未加载临时训练档案或桌面接口');
+    await command('Emulation.setFocusEmulationEnabled',{enabled:true});
+    await js(`document.querySelector('[data-intro-experience="experienced"]')?.click()`);
+    await click('[data-action=training-chat]');
+    await wait('[data-tc-row]');
+    await engine('local');
+    assert.equal((await read()).mode,'personal');
+  };
+  const fill=async text=>{
+    await js(`(()=>{const t=${find(input)};t.focus();t.select()})()`);
+    await command('Input.insertText',{text});
+  };
+  const submitted=async n=>waitFor(async()=>await count('.tc-answer')===n&&await visible(send+':enabled'),'本机没有得到训练回复');
+  const say=async (n,text)=>{
+    assert.equal(await label(send),'发送');
+    await fill(text);
+    await enter();
+    await submitted(n);
+  };
+  await run('python',['-B',join(project,'scripts','training_chat_demo.py'),'--webview-test',fixture],
+    {cwd:project,env:environment,windowsHide:true});
+  try {
+    await open();
+    assert.equal((await read()).savedText,sample.plan);
+    assert.equal(await count('[data-tc-row]'),10);
+    await click(input);
+    await command('Input.imeSetComposition',{text:'硬拉',selectionStart:2,selectionEnd:2});
+    await enter();
+    await command('Input.insertText',{text:'硬拉'});
+    await sleep(130);
+    await enter(8);
+    await sleep(100);
+    assert.equal((await read()).messages.length,0,'候选词或换行误发送');
+    assert.match(await js(`${find(input)}.value`),/硬拉[\r\n]/);
+    await say(1,sample.turns[0]);
+    await say(2,sample.turns[1]);
+    assert.match(await label('.tc-sub'),/今天没有明显疲惫感/);
+    const codex=await js(`!!document.querySelector('[data-tc-engine] option[value=codex]')`);
+    if(codex||live){
+      await engine('codex');
+      await fill(sample.turns[2]);
+      await wait('[data-tc-outbound] pre');
+      const preview=JSON.parse(await label('[data-tc-outbound] pre'));
+      assert.equal(preview.问题,sample.turns[2]);
+      assert.equal(preview.训练单.length,10);
+      assert.doesNotMatch(JSON.stringify(preview),/临时训练示例|用户编号|账号|备注|密钥|照片|个人档案/);
+      await shot('before-send');
+      if(live){
+        assert.equal(await label(send),'发送给 GPT');
+        // An explicit, single-use test flag. Never retry a send, even if the response is lost.
+        await writeFile(join(project,'.cache','training-live-used'),day,{flag:'wx'});
+        await click(send);
+        await waitFor(async()=>await count('.tc-answer')===3||/未确认保存/.test(await label('[data-tc-state]')),
+          '单次实测超时，禁止自动重发',170000);
+        await shot('response');
+        const result=await read();
+        console.log('单次合成模型联调',JSON.stringify({engine:result.messages.at(-1).engine,draft:result.draft,
+          savedUnchanged:result.savedText===sample.plan,weights:result.rows.slice(0,6).map(r=>r.load),lines:result.rows.length,
+          reply:result.messages.at(-1).reply,notice:await label('[data-tc-state]'),
+          error:await label('.tc-dialog .fx-error')}));
+        assert.equal(result.messages.at(-1).engine,'模型');
+        assert.equal(result.savedText,sample.plan);
+        assert.ok(result.draft);
+        await quitWindow();
+        console.log('模型实测完成',output);
+        return;
+      }
+      await engine('local');
+      console.log('已检查真实桌面 GPT 发送摘要，本次离线检查不发送。');
+    }
+    await say(3,sample.turns[2]);
+    await shot('draft');
+    assert.equal((await read()).savedText,sample.plan);
+    await say(4,sample.turns[3]);
+    assert.equal((await read()).savedText,sample.expected);
+    await shot('saved');
+    await click('.tc-tools [data-tc=copy]');
+    await waitFor(async()=>/已复制/.test(await label('[data-tc-state]')),'未能写入 Windows 剪贴板',3500);
+    const {stdout}=await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Write((Get-Clipboard -Raw))'],{windowsHide:true});
+    assert.equal(stdout.replaceAll('\r\n','\n'),sample.expected);
+    await command('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:output});
+    await click('[data-tc=txt]');
+    const txt=await waitFor(()=>readFile(join(output,day+'-硬拉力量＋背部.txt'),'utf8'),'桌面没有保存 TXT',6000);
+    assert.equal(txt,sample.expected);
+    await click('[data-tc=start]');
+    await click('[data-focus-complete]');
+    await wait('.focus-rest');
+    await click('[data-focus-do=chat]');
+    await wait('[data-tc-row]');
+    const before=await read();
+    assert.equal(before.completed,1);
+    assert.ok(before.restUntil);
+    await shot('training');
+    await quitWindow();
+    await open();
+    const after=await read();
+    assert.equal(after.savedText,sample.expected);
+    assert.equal(after.completed,1);
+    assert.equal(after.restUntil,before.restUntil);
+    await click('[data-tc=start]');
+    await wait('.focus-rest');
+    await shot('resumed');
+    await quitWindow();
+    console.log('Windows 窗口四轮对话、中文组合输入、换行、系统剪贴板、TXT、托盘退出再开及训练接续通过',output);
+  }catch(e){
+    await shot('failed').catch(()=>{});
+    console.error('测试目录',output);
+    throw e;
+  }
+}

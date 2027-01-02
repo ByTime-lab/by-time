@@ -23,7 +23,7 @@ from backend.store import Store, Missing, FOODS, DISH_REFERENCES, day
 from backend import daily_tasks, local_agenda, companion, meal_preview, metric_changes, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
-from backend import training_chat
+from backend import training_chat, training_chat_model
 
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
@@ -390,18 +390,26 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
-                if route=="training-chat":
+                if route in ("training-chat","training-chat/preview","training-chat/model"):
                     if (self.headers.get("X-ByTime")!="training-chat" or forwarded_request(self.headers)
                             or method!="GET" and self.headers.get("Origin")!="http://"+raw_host):
                         raise Problem(403,"请在本机训练面板操作。")
-                    if method=="GET":
+                    if method=="GET" and route=="training-chat":
                         db.execute("BEGIN")
                         current=query_integer(q["current"],"当前组") if q.get("current") else None
                         result=training_chat.read(self.store,db,uid,selected,q.get("session"),current)
+                        result["providers"]=training_chat_model.providers(db,uid,desktop=getattr(self,"desktop_chat",False))
                     elif method=="POST":
                         data=self.data(limit=16000)
-                        db.execute("BEGIN IMMEDIATE")
-                        result=training_chat.change(self.store,db,uid,selected,data)
+                        if route=="training-chat/preview":
+                            db.execute("BEGIN")
+                            result=training_chat_model.preview(self.store,db,uid,selected,data,
+                                                               desktop=getattr(self,"desktop_chat",False))
+                        elif route=="training-chat/model":
+                            result=training_chat_model.send(self.store,db,uid,selected,data)
+                        else:
+                            db.execute("BEGIN IMMEDIATE")
+                            result=training_chat.change(self.store,db,uid,selected,data)
                     else:
                         raise Problem(405,"操作方式不受支持。")
                     db.commit()

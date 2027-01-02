@@ -153,6 +153,11 @@ async function quitWindow() {
 
 try {
   if(!source)assert.equal(await native('icon', app, join(project, 'frontend', 'brand.ico')), true);
+  if (process.argv[3] === '--training-chat') {
+    const { trainingChat } = await import('./desktop_training_chat.mjs');
+    await trainingChat({ project, fixture, day, url, run, environment, openWindow, quitWindow,
+      waitFor, command, evaluate, sleep, live: process.argv[4] === '--live-once' });
+  } else {
   await openWindow();
   const nativeWindow = await waitFor(() => native('status', child.pid), '未找到步时原生窗口。');
   assert.equal(nativeWindow.icon, true, '原生窗口缺少图标。');
@@ -448,6 +453,7 @@ try {
   await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未能取消待确认的浏览器授权。');
   await quitWindow();
   console.log('桌面图标、独立透明桌宠、托盘及后台提醒、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
+  }
 } finally {
   websocket?.close();
   if (child?.exitCode === null) {

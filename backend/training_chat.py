@@ -160,8 +160,8 @@ def _say(ctx, raw, request, model=None):
         return _undo(ctx)
     if re.search(r"我说的是昨天|指的是昨天|^昨天|改明天|明天练", text):
         return "当前日期没有变化。请切换到对应日期，我再按那天的记录核对。"
-    viewing = re.search(r"今天练什么|练啥|计划.*是什么|看看.*计划|回到.*计划|今天.*安排.*什么", text)
-    if language.DISCUSS.search(text) and not viewing:
+    viewing = language.viewing(text)
+    if language.DISCUSS.search(text) and (not viewing or language.UPDATE.search(text)):
         if ("上一组" in text or "上组" in text) and "计划" not in text:
             return _last_set(ctx)
         if "怎么" in text or "为什么" in text:
@@ -203,6 +203,14 @@ def _say(ctx, raw, request, model=None):
     if any(t in text for t in ("根据疲劳", "按疲劳", "恢复情况", "昨天练得", "看状态", "根据昨天")):
         if not ctx.feedback and ctx.rating is None and ctx.ask_first:
             return language.question(ctx, items) or "还没有今天的反馈，先保留原安排。"
+    if model and model["intent"] == "clarify":
+        return model["answer"]
+    if model and model["choices"] and not items:
+        from .training_chat_model import compose
+        proposed, title, note = compose(ctx, text, model)
+        return _draft(ctx, proposed, title=title, note=note)
+    if model and not items and model["intent"] == "answer":
+        return model["answer"]
     if (not items or re.search(r"分钟|小时|换成|改用|用大剪刀|按上次安排|缩短|换为", text)):
         from .training_chat_planner import plan
         result = plan(ctx, text, model)
@@ -210,9 +218,17 @@ def _say(ctx, raw, request, model=None):
             items, title, note = result
             return _draft(ctx, items, title=title, note=note)
     if language.can_modify(text):
-        adjusted = language.change_weight(ctx, text, items)
+        proposed = {}
+        if model:
+            groups = sheet.fold(items, ctx.catalog)
+            for op in model["edits"]:
+                if op["field"] == "weight" and not op["slot"]:
+                    proposed.update({k:op["value"] for k in groups[op["row"]-1]["keys"]})
+        adjusted = language.change_weight(ctx, text, items, suggestion=proposed)
         if adjusted:
             proposed, suggest, reason = adjusted
+            if model and suggest:
+                reason = reason + model["answer"]
             return _draft(ctx, proposed, direct=not (ctx.draft or suggest), note=reason)
     if model:
         from .training_chat_model import respond
@@ -308,6 +324,11 @@ def _change(ctx, data, model=None):
     if reply:
         state["reply"] = reply
         message = dict(user=raw.strip(), reply=reply, engine="模型" if model else "本机")
+        if raw and action=="say":
+            mentioned = language.exercise_mentions(language.clean(raw), ctx.catalog)
+            names = [ctx.catalog[i]["name"] for i,_,_ in mentioned if not ctx.catalog[i].get("custom")]
+            message["context"] = dict(动作=names[:4], 有草稿=bool(state.get("draft")),
+                                      时长=state.get("minutes"), 讨论=bool(language.DISCUSS.search(raw)))
         if language.COPY.search(raw):
             message.update(showText=True, edition=state.get("index", 0))
         state.setdefault("messages", []).append(message)

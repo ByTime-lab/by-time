@@ -137,6 +137,72 @@
     let owner='', closed=false;
     const valid=()=>modal.dialog.isConnected&&ctx.isCurrent?.()!==false;
     const call=(route,fields)=>ctx.api(route,{headers,...(fields?{method:'POST',body:JSON.stringify(fields)}:{})});
+    const engineNode=find('[data-tc-model]'),sendButton=find('[data-tc=send]');
+    let engine='', services=[], draftRequest=null, previewId=0, debounce;
+    function engines(result){
+      if(result.providers){
+        services=result.providers.filter(p=>p.engine!=='codex'||window.pywebview?.api?.send_training_text);
+        if(!engine||(engine!=='local'&&!services.some(p=>p.engine===engine)))engine=services[0]?.engine||'local';
+        engineNode.innerHTML=services.length?`<div class="tc-engine"><select aria-label="训练对话方式" data-tc-engine>
+          <option value="local">本机模式</option>${services.map(p=>`<option value="${p.engine}">${esc(p.label)}</option>`).join('')}
+          </select><span data-tc-scope></span></div><div data-tc-outbound></div>`:
+          `本机模式 · ${ctx.mode==='demo'?'演示档案不外发':'未接入文字模型，可在「我的」配置'}`;
+        if(services.length){
+          const select=find('[data-tc-engine]');
+          select.value=engine;
+          select.onchange=()=>{engine=select.value;preview()};
+        }
+      }
+      preview();
+    }
+    function preview(){
+      const ticket=++previewId;
+      draftRequest=null;clearTimeout(debounce);
+      const scope=find('[data-tc-scope]'),out=find('[data-tc-outbound]');
+      const service=services.find(p=>p.engine===engine);
+      if(!busy)notice('回车发送 · 换行请按上档键和回车');
+      if(out)out.replaceChildren();
+      if(!service){
+        if(scope)scope.textContent='仅此电脑 · 不发送给模型';
+        sendButton.textContent='发送';return;
+      }
+      const text=input.value.trim();
+      const gpt=engine==='codex'||/gpt/i.test(service.label);
+      scope.textContent=service.destination+' · 讨论训练与修改草稿';
+      sendButton.textContent=gpt?'发送给 GPT':'发送给模型';
+      out.textContent='仅发送本轮问题和必要训练摘要，使用所选服务额度。';
+      if(!text||!data?.session)return;
+      const fields={text,engine,action:'say',session:data.session,version:data.version,requestId:crypto.randomUUID()};
+      out.textContent='正在本机准备本次摘要…';
+      debounce=setTimeout(async()=>{
+        try{
+          const result=await call('training-chat/preview?date='+date,fields);
+          if(!valid()||ticket!==previewId||input.value.trim()!==text)return;
+          if(result.localOnly){
+            draftRequest={fields,localOnly:true};
+            sendButton.textContent='本机处理';
+            out.textContent='此操作只读写本机，不发送给外部模型。';
+          }else{
+            draftRequest={fields,previewToken:result.previewToken};
+            out.innerHTML=`<details><summary>本次发送问题、训练单、相关实绩和对话摘要 · 展开核对</summary>
+              <p>点击发送仅授权这一次，可能消耗服务额度。不会读取其他聊天。</p><pre></pre></details>`;
+            out.querySelector('pre').textContent=JSON.stringify(JSON.parse(result.summary),null,2);
+          }
+        }catch(e){
+          if(ticket===previewId&&valid())out.textContent=e.message+' 可以切回本机模式。';
+        }
+      },160);
+    }
+    input.addEventListener('input',preview);
+    async function external(request){
+      const fields={...request.fields,previewToken:request.previewToken,confirm:true};
+      if(fields.engine==='codex'){
+        const response=await window.pywebview.api.send_training_text(date,fields);
+        if(!response||response.error)throw Object.assign(Error(response?.error||'未收到本机回复，请核对训练单。'),{status:response?.status});
+        return response;
+      }
+      return call('training-chat/model?date='+date,fields);
+    }
     const remember=()=>{
       if(owner)inputMemory.set(owner,{text:input.value,scroll:log.scrollTop,sheet:find('.tc-sheet-scroll')?.scrollTop||0});
     };
@@ -164,6 +230,7 @@
       owner=ctx.mode+'|'+date+'|'+(data.session||'');
       const memory=inputMemory.get(owner);
       if(entering)input.value=memory?.text||'';
+      engines(result);
       const sessions=data.sessions.length>1?`<select data-tc-session aria-label="训练场次">
         <option value="" disabled ${!data.session?'selected':''}>选一场训练</option>${data.sessions.map((s,i)=>
           `<option value="${esc(s.key)}" ${s.key===data.session?'selected':''}>${i+1} · ${esc(s.label)}</option>`).join('')}</select>`:'';
@@ -186,7 +253,7 @@
         find('.tc-sheet-scroll').scrollTop=entering?memory?.sheet||0:before||0;
       });
       input.disabled=!data.session;
-      if(!entering)notice(data.sync);
+      if(!entering)notice('训练记录 · '+data.sync);
     }
     async function load(session, current){
       const callId=++generation;
@@ -203,13 +270,14 @@
         }
       }finally{if(valid()&&callId===generation)lock(false)}
     }
-    async function change(action, extra={}){
+    async function change(action, extra={}, request=null){
       if(busy||!data?.session)throw Error('请先核对当前场次。');
       const fields={action,version:data.version,session:data.session,requestId:crypto.randomUUID(),...extra};
       const callId=++generation;
       lock(true);modal.error('');notice('正在核对训练单…');
       try{
-        const result=await call('training-chat?date='+date,fields);
+        if(request)notice('正在等模型回复，停止等待无法撤回已发送的内容');
+        const result=request?await external(request):await call('training-chat?date='+date,fields);
         if(!valid()||callId!==generation)return;
         if(action==='say'||action==='clear')input.value='';
         if(action==='clear')inputMemory.delete(owner);
@@ -221,6 +289,7 @@
         }
       }catch(e){
         if(valid()&&e.status===409)await load();
+        else if(valid()&&request)preview();
         throw e;
       }finally{if(valid()&&callId===generation)lock(false)}
     }
@@ -263,9 +332,18 @@
       const text=(value??input.value).trim();
       if(!text||busy||!valid())return;
       if(value!=null && input.value.trim()){
-        input.value+='\n'+value;input.focus();return;
+        input.value+='\n'+value;preview();input.focus();return;
       }
-      try{await change('say',{text});input.focus({preventScroll:true})}
+      if(engine!=='local'&&value!=null){
+        input.value=text;preview();input.focus();notice('核对摘要后发送');return;
+      }
+      if(engine!=='local'&&(!draftRequest||draftRequest.fields.text!==text)){
+        notice('请先核对本次发送摘要');return;
+      }
+      try{
+        await change('say',{text},engine==='local'||draftRequest.localOnly?null:draftRequest);
+        input.focus({preventScroll:true});
+      }
       catch(e){modal.error(e.message);notice('未确认保存，请核对最新训练单')}
     }
     input.oncompositionstart=()=>{composing=true};
