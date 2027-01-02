@@ -117,6 +117,8 @@ class ChatSync(ChatFixture,TestCase):
         self.assertEqual(len(view["sessions"]),1)
         self.assertEqual(view["completed"],2)
         self.assertEqual(view["total"],7)
+        self.assertEqual([w["weight"] for w in view["rows"]],[95,70,75,70,15])
+        self.assertIn("练过",self.say("卧推第三组改到77")["reply"])
         before = self.records()
         with self.assertRaises(workout_sets.StaleWorkout):
             self.say("今天不做卧推")

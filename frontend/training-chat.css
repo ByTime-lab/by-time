@@ -58,6 +58,9 @@
 [data-tc-outbound] details {font-size:12px}
 [data-tc-outbound] pre {overflow-wrap:anywhere;white-space:pre-wrap}
 .tc-bottom {justify-content:space-between;margin-top:6px}
+.tc-bottom [data-tc-cancel][hidden] {display:none}
+.tc-bottom [data-tc-cancel]:not([hidden]) {color:var(--lime)}
+.tc-bottom:has([data-tc-cancel]:not([hidden])) [data-tc=preferences] {display:none}
 .tc-bottom .tc-btn {background:none;border:none;padding:3px 0;color:inherit;font-size:12px;flex-shrink:0}
 .tc-plan {border-left:1px solid var(--line)}
 .tc-sheet-head {padding:14px var(--tc-inset);justify-content:space-between}

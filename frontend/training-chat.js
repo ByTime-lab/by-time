@@ -9,6 +9,19 @@
   const headers = {'X-ByTime':'training-chat'};
   const empty = '先告诉我今天想练什么、能练多久，也可以从上次做过的动作开始。';
   const inputMemory = new Map();
+  const shouldSend=(e,composing)=>e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!composing&&e.keyCode!==229&&!e.repeat;
+  const exportName=data=>data.date+'-'+data.title.replace(/[<>:"/\\|?*\x00-\x1F]/g,'_')+(data.draft?'-草稿':'')+'.txt';
+  function exportText(data,key){
+    if(key==='bt')return data.btText;
+    if(key==='remaining')return data.remainingText;
+    if(key==='txt'||key==='copy')return data.text;
+    const index=key.startsWith('past-')?Number(key.slice(5)):null;
+    const m=index!=null?data.messages[index]:null;
+    if(m?.snapshot)return `第 ${index+1} 条回复时的已保存快照\n${m.snapshot}`;
+    const v=data.versions.find(item=>item.index===(m?.edition??Number(key.slice(4))));
+    if(!v||(!m&&!key.startsWith('old-')))return '';
+    return `第 ${v.index} 版（历史${m?.wasDraft?'草稿':''}快照）\n${v.text}`;
+  }
   const flags = data => [data.status, data.draft && data.edition ? '第 '+data.edition+' 版' : '',
     data.minutes ? data.minutes+' 分钟' : '', data.failed ? data.failed+' 次未完成尝试' : ''].filter(Boolean).join(' · ');
   const actions = data => `<div class="tc-tools">
@@ -127,6 +140,7 @@
           <div class="tc-input"><textarea rows="2" data-tc-input aria-label="说说这次训练" placeholder="想怎么练，或想改哪一组？" maxlength="1200"></textarea>
           ${button('send','发送','tc-primary')}</div>
           <div class="tc-bottom"><span data-tc-state role="status">回车发送 · 换行请按上档键和回车</span>
+          <button type="button" class="tc-btn" data-tc-cancel hidden>停止等待</button>
           ${button('preferences','偏好与对话')}</div>
         </div>
       </section>
@@ -140,7 +154,8 @@
     const valid=()=>modal.dialog.isConnected&&ctx.isCurrent?.()!==false;
     const call=(route,fields)=>ctx.api(route,{headers,...(fields?{method:'POST',body:JSON.stringify(fields)}:{})});
     const engineNode=find('[data-tc-model]'),sendButton=find('[data-tc=send]');
-    let engine='', services=[], draftRequest=null, previewId=0, debounce;
+    let engine='', services=[], draftRequest=null, previewId=0, debounce, waiting=null;
+    const stopButton=find('[data-tc-cancel]');
     function engines(result){
       if(result.providers){
         services=result.providers.filter(p=>p.engine!=='codex'||window.pywebview?.api?.send_training_text);
@@ -162,6 +177,7 @@
       draftRequest=null;clearTimeout(debounce);
       const scope=find('[data-tc-scope]'),out=find('[data-tc-outbound]');
       const service=services.find(p=>p.engine===engine);
+      sendButton.disabled=busy||!data?.session||!!service&&!!input.value.trim();
       if(!busy)notice('回车发送 · 换行请按上档键和回车');
       if(out)out.replaceChildren();
       if(!service){
@@ -190,6 +206,7 @@
               <p>点击发送仅授权这一次，可能消耗服务额度。不会读取其他聊天。</p><pre></pre></details>`;
             out.querySelector('pre').textContent=JSON.stringify(JSON.parse(result.summary),null,2);
           }
+          sendButton.disabled=busy;
         }catch(e){
           if(ticket===previewId&&valid())out.textContent=e.message+' 可以切回本机模式。';
         }
@@ -198,6 +215,9 @@
     input.addEventListener('input',preview);
     async function external(request){
       const fields={...request.fields,previewToken:request.previewToken,confirm:true};
+      waiting={fields,date};
+      stopButton.hidden=false;
+      stopButton.disabled=false;
       if(fields.engine==='codex'){
         const response=await window.pywebview.api.send_training_text(date,fields);
         if(!response||response.error)throw Object.assign(Error(response?.error||'未收到本机回复，请核对训练单。'),{status:response?.status});
@@ -205,13 +225,47 @@
       }
       return call('training-chat/model?date='+date,fields);
     }
+    async function cancel(visible){
+      const task=waiting;
+      if(!task)return;
+      stopButton.disabled=true;
+      try{
+        // Address the original profile even if the UI has just switched owner.
+        // This endpoint can only retire an existing request, never send one.
+        const resp=await fetch('/api/training-chat/cancel?mode=personal&date='+task.date,{
+          method:'POST',headers:{...headers,'Content-Type':'application/json'},
+          body:JSON.stringify(task.fields),keepalive:true
+        });
+        if(!resp.ok)throw Error();
+        const result=await resp.json();
+        if(!visible||!valid()||waiting!==task)return;
+        waiting=null;stopButton.hidden=true;
+        ++generation;
+        if(!result.cancelled){
+          await load(data.session);
+          notice('回复已经到达，请核对最新训练单。');return;
+        }
+        lock(false);preview();notice('已停止等待，不会采用迟到的回复。已发送的内容无法撤回。');
+      }catch{
+        if(visible&&valid()&&waiting===task){
+          stopButton.disabled=false;
+          notice('未收到停止回执，请稍后重试。');
+        }
+      }
+    }
+    const abandon=()=>cancel(false);
+    stopButton.onclick=()=>cancel(true);
+    window.addEventListener('pagehide',abandon);
     const remember=()=>{
-      if(owner)inputMemory.set(owner,{text:input.value,scroll:log.scrollTop,sheet:find('.tc-sheet-scroll')?.scrollTop||0});
+      if(owner)inputMemory.set(owner,{text:input.value,engine,expanded:body.classList.contains('tc-expanded'),
+        scroll:log.scrollTop,sheet:find('.tc-sheet-scroll')?.scrollTop||0});
+      if(inputMemory.size>12)inputMemory.delete(inputMemory.keys().next().value);
     };
     const lock=value=>{
       busy=value;
       for(const b of body.querySelectorAll('button:not(.tc-done),input,select'))b.disabled=value;
       input.readOnly=value;
+      if(!value)sendButton.disabled=!data?.session||engine!=='local'&&!!input.value.trim()&&!draftRequest;
     };
     const tick=()=>{
       const timer=find('[data-tc-rest]');
@@ -222,16 +276,21 @@
     };
     const ticker=setInterval(tick,500);
     modal.dialog.addEventListener('close',()=>{
-      clearInterval(ticker);remember();
+      clearInterval(ticker);clearTimeout(debounce);remember();
+      window.removeEventListener('pagehide',abandon);abandon();
       if(!closed && modified)options.afterChange?.();
     },{once:true});
 
     function draw(result, entering=false){
       const before=entering?0:find('.tc-sheet-scroll')?.scrollTop;
       data=result;
-      owner=ctx.mode+'|'+date+'|'+(data.session||'');
+      owner=[ctx.mode,ctx.state.journalVersion,date,data.session].join('|');
       const memory=inputMemory.get(owner);
-      if(entering)input.value=memory?.text||'';
+      if(entering){
+        input.value=memory?.text||'';
+        if(memory?.engine)engine=memory.engine;
+        body.classList.toggle('tc-expanded',!!memory?.expanded);
+      }
       engines(result);
       const sessions=data.sessions.length>1?`<select data-tc-session aria-label="训练场次">
         <option value="" disabled ${!data.session?'selected':''}>选一场训练</option>${data.sessions.map((s,i)=>
@@ -244,6 +303,7 @@
           ${data.stale?'草稿依据已变化，已显示最新日历。'+button('discard','放弃旧草稿'):''}
           ${data.locked?' · 原计划已锁定':''}${data.held?' · 等待日记核对':''}</div>`;
       const dateInput=find('[data-tc-date]');
+      if(body.classList.contains('tc-expanded'))find('[data-tc=toggle]').textContent='返回对话';
       dateInput.onchange=()=>{if(dateInput.value){remember();date=dateInput.value;load()}};
       if(sessions)find('[data-tc-session]').onchange=e=>{remember();load(e.target.value)};
       tick();
@@ -290,10 +350,14 @@
           try{await ctx.refresh()}catch{notice('已保存，请重新读取主页')}
         }
       }catch(e){
-        if(valid()&&e.status===409)await load();
-        else if(valid()&&request)preview();
+        if(!valid()||callId!==generation)return;
+        if(e.status===409){remember();await load(data.session)}
+        else if(request)preview();
         throw e;
-      }finally{if(valid()&&callId===generation)lock(false)}
+      }finally{
+        if(waiting&&waiting.fields.requestId===request?.fields.requestId){waiting=null;stopButton.hidden=true}
+        if(valid()&&callId===generation)lock(false);
+      }
     }
     function settings(){
       const layer=window.ByTimeFeatures.layer('偏好与对话','本机 · 当前档案',
@@ -310,19 +374,13 @@
       };
     }
     async function copy(key){
-      const index=key.startsWith('past-')?Number(key.slice(5)):null;
-      const message=index!=null?data.messages[index]:null;
-      const old=key.startsWith('old-')||message?data.versions.find(v=>v.index===(message?.edition??Number(key.slice(4)))):null;
-      if((key.startsWith('old-')||message)&&!old&&!message?.snapshot)return notice('这条消息的快照已经过期');
-      const snapshot=message?.snapshot?`第 ${index+1} 条回复时的已保存快照\n${message.snapshot}`:
-        old?`第 ${old.index} 版（历史${message?.wasDraft?'草稿':''}快照）\n${old.text}`:'';
-      const text=snapshot|| (key==='bt'?data.btText:
-        key==='remaining'?data.remainingText:data.text);
-      if(!text)return;
+      const text=exportText(data,key);
+      const snapshot=key.startsWith('past-')||key.startsWith('old-');
+      if(!text)return notice(snapshot?'这条消息的快照已经过期':'当前没有可复制的训练单');
       if(key==='txt'){
         const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
         const link=document.createElement('a');link.href=url;
-        link.download=date+'-'+data.title.replace(/[<>:"/\\|?*\x00-\x1F]/g,'_')+(data.draft?'-草稿':'')+'.txt';
+        link.download=exportName(data);
         body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
         notice('已请求保存，请核对文件位置');return;
       }
@@ -335,20 +393,20 @@
       }
     }
 
-    async function send(value){
+    async function send(value,local=false){
       const text=(value??input.value).trim();
       if(!text||busy||!valid())return;
       if(value!=null && input.value.trim()){
         input.value+='\n'+value;preview();input.focus();return;
       }
-      if(engine!=='local'&&value!=null){
+      if(!local&&engine!=='local'&&value!=null){
         input.value=text;preview();input.focus();notice('核对摘要后发送');return;
       }
-      if(engine!=='local'&&(!draftRequest||draftRequest.fields.text!==text)){
+      if(!local&&engine!=='local'&&(!draftRequest||draftRequest.fields.text!==text)){
         notice('请先核对本次发送摘要');return;
       }
       try{
-        await change('say',{text},engine==='local'||draftRequest.localOnly?null:draftRequest);
+        await change('say',{text},local||engine==='local'||draftRequest.localOnly?null:draftRequest);
         input.focus({preventScroll:true});
       }
       catch(e){modal.error(e.message);notice('未确认保存，请核对最新训练单')}
@@ -356,13 +414,14 @@
     input.oncompositionstart=()=>{composing=true};
     input.oncompositionend=()=>{composing=false};
     input.onkeydown=e=>{
-      if(e.key!=='Enter'||e.shiftKey||e.isComposing||composing||e.keyCode===229||e.repeat)return;
+      if(!shouldSend(e,composing))return;
       e.preventDefault();send();
     };
     body.onclick=async e=>{
       const b=e.target.closest('button');
       if(!b||busy||e.detail>1)return;
       const key=b.dataset.tc;
+      if(!key&&!b.hasAttribute('data-tc-row'))return;
       try{
         if(key==='reload')return load();
         if(!data?.session)return;
@@ -373,8 +432,8 @@
         }
         if(key==='preferences')return settings();
         if(key==='send')return send();
-        if(key.startsWith('quick-'))return send(b.textContent);
-        if(key==='fresh'||key==='tired')return send(b.textContent);
+        if(key.startsWith('quick-'))return send(b.textContent,key!=='quick-1');
+        if(key==='fresh'||key==='tired')return send(b.textContent,true);
         if(['copy','bt','txt','remaining'].includes(key)||key.startsWith('old-')||key.startsWith('past-'))return await copy(key);
         if(key==='start'){
           const query=new URLSearchParams({date,session:data.session});
@@ -396,5 +455,5 @@
     await load(null,options.current);
     if(valid())input.focus({preventScroll:true});
   }
-  window.ByTimeTrainingChat=Object.freeze({open});
+  window.ByTimeTrainingChat=Object.freeze({open,shouldSend,exportName,exportText});
 })();

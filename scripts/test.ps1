@@ -73,7 +73,7 @@ try {
                              'tests/browser_retry_focus.mjs',
                              'tests/browser_week_agent.mjs', 'tests/browser_day_agent.mjs', 'tests/browser_day_recheck.mjs',
                              'tests/browser_agent_route.mjs', 'tests/browser_training_chat.mjs', 'tests/browser_chat_sessions.mjs',
-                             'tests/browser_shortcuts.mjs')) {
+                             'tests/browser_chat_model.mjs', 'tests/browser_shortcuts.mjs')) {
             & node $suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

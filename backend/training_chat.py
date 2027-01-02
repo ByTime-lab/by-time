@@ -26,9 +26,10 @@ def _view(ctx):
     active = next((w for w in rows if not w["done"]), None)
     current = ""
     if active and not ctx.ended:
-        group = [w for w in ctx.items if w["block"] == active["block"]]
+        group = [w for w in ctx.items if w["block"] == active["block"] and
+                 w.get("setRole",w["phase"]) == active.get("setRole",active["phase"])]
         index = next(i for i, w in enumerate(group, 1) if w["key"] == active["key"])
-        current = f'{active["name"]} · {active["stage"]} {index}/{len(group)}'
+        current = f'{active["name"]} · {active["stage"]} 第 {index}/{len(group)} 组'
     main = next((w for w in rows if w["phase"] == "work"), rows[0] if rows else None)
     undo = state.get("undo", {})
     return dict(date=day, today=ctx.today, session=ctx.session, sessions=ctx.choices, version=ctx.version,
@@ -64,14 +65,23 @@ def _diff(ctx, items, before=None):
     for row in sheet.fold(changed, ctx.catalog):
         old = previous.get(row["key"])
         name = row["name"] + row["stage"]
-        if old and old["weight"] != row["weight"] and not old.get("weightUnknown"):
-            name += f' {old["weight"]:g} → {row["load"]}'
-        else:
-            name += f' {row["load"]}'
-        summary.append(name + " " + row["dose"] + ("（推算）" if row.get("source") == "推算" else ""))
+        detail = []
+        if old:
+            prior = sheet.describe(dict(old,sets=row["sets"]))
+            if prior["load"] != row["load"]:
+                detail.append(prior["load"] + " → " + row["load"])
+            if prior["breakText"] != row["breakText"]:
+                detail.append(row["breakText"] or "休息待填")
+            if prior["intensity"] != row["intensity"]:
+                detail.append(row["intensity"] or "不设目标强度")
+            if prior["cue"] != row["cue"] and row["cue"]:
+                detail.append(row["cue"])
+        if not detail:
+            detail.append(row["load"])
+        summary.append(" ".join([name,*detail,row["dose"]]) + ("（推算）" if row.get("source") == "推算" else ""))
     for row in sheet.fold(removed, ctx.catalog):
         summary.append(f'移除{row["name"]} {row["sets"]} 组')
-    return [w["key"] for w in changed], "，".join(summary[:5])
+    return [w["key"] for w in changed], "，".join(summary[:5]) + (f"等 {len(summary)} 处" if len(summary)>5 else "")
 
 
 def _version(ctx, items, title, adopted):
@@ -105,11 +115,23 @@ def _draft(ctx, items, *, title=None, note="", direct=False):
         state["justSaved"] = True
         return "本机已更新。" + summary + "。" + note
     state["draft"] = dict(index=state["edition"], base=ctx.base)
-    top = next((w for w in items if w.get("setRole") == "top" and w["key"] not in changed), None)
-    kept = f'保留 {top["weight"]:g}kg 顶单。' if top and not top.get("weightUnknown") else ""
     if not ctx.original:
         return "已排好第 " + str(state["index"]) + " 版草稿。" + note
-    return kept + (summary + "。" if summary else "") + (note or "这是草稿，核对后可以一起应用。")
+    amended = sheet.fold([w for w in items if w["key"] in changed],ctx.catalog)
+    work = [w for w in amended if w.get("setRole") == "backoff"]
+    warms = [w for w in amended if w["phase"]=="warmup" and w.get("source")=="推算"]
+    if len(work)==1 and warms and len(amended)==1+len(warms):
+        top = next((w for w in items if w.get("setRole") == "top" and
+                    w["exerciseId"] == work[0]["exerciseId"] and not w.get("weightUnknown")), None)
+        kept = f'保留 {top["weight"]:g}kg 顶单，' if top else ""
+        ids = {w["key"] for w in items}
+        removed = list(dict.fromkeys(sheet.display(w,ctx.catalog) for w in ctx.items if w["key"] not in ids))
+        omission = "，今天去掉" + "、".join(removed) if removed else ""
+        who = "模型" if "模型建议" in note else "本机"
+        return (f'{kept}回退用 {work[0]["load"]} 做 {work[0]["dose"]}{omission}。' +
+                who + "建议把重档热身调到 " + "、".join(r["load"] for r in warms) +
+                "。可直接复制，点「按这版改」再一起保存。")
+    return (summary + "。" if summary else "") + (note or "这是草稿，核对后可以一起应用。")
 
 
 def _adopt(ctx, index=None):
@@ -178,8 +200,10 @@ def _say(ctx, raw, request, model=None):
     if language.DISCUSS.search(text) and (not viewing or language.UPDATE.search(text)):
         if "怎么" in text or "为什么" in text:
             recent = state.get("recent")
-            if recent:
-                return "这次改动是" + recent + "。热身单次和正式回退分别安排，提问不会改动训练。"
+            if recent and ("改" in text or "调" in text or "刚才" in text):
+                if "热身" in recent and "回退" in recent:
+                    return recent + "。原来的热身单次与正式回退是两档，顶单不变。"
+                return recent + "。" + (model["answer"] if model else "没有再修改。")
         if model and model.get("answer"):
             return model["answer"]
         if "rpe" in text or "累" in text:
@@ -199,17 +223,16 @@ def _say(ctx, raw, request, model=None):
         return "这涉及长期偏好。想从以后所有计划排除，还是只改这次？当前训练没变。"
     if language.NEGATE.search(text) or "刚才那个不动" in text:
         return "保留当前主项和计划。" + (feeling + "。" if feeling else "") + ("以后调整前先确认当日疲劳。" if pref else "")
-    if feeling and not language.UPDATE.search(text) or pref and not feeling:
-        return (feeling + "。") + "保留当前计划。" + ("以后调整前先确认当日疲劳。" if pref else "")
+    if feeling and not language.planning_request(text) or pref and not feeling:
+        return (feeling + "。" if feeling else "") + "保留当前计划。" + ("以后调整前先确认当日疲劳。" if pref else "")
     if ctx.stale and (language.UPDATE.search(text) or language.RECORD.search(text)):
         raise StaleWorkout(STALE)
     if language.RECORD.search(text):
         return language.record(ctx, text, request)
     if language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text):
         return "可以直接复制这版草稿。" if ctx.draft else "可以直接复制当前训练单。" if items else "还没有训练单可复制。"
-    if any(t in text for t in ("根据疲劳", "按疲劳", "恢复情况", "昨天练得", "看状态", "根据昨天")):
-        if not ctx.feedback and ctx.rating is None and ctx.ask_first:
-            return language.question(ctx, items) or "还没有今天的反馈，先保留原安排。"
+    if language.needs_feedback(ctx, text):
+        return language.question(ctx, items) or "还没有今天的反馈，先保留原安排。"
     if model and model["intent"] == "clarify":
         return model["answer"]
     if model and model["choices"] and not items:
@@ -218,7 +241,8 @@ def _say(ctx, raw, request, model=None):
         return _draft(ctx, proposed, title=title, note=note)
     if model and not items and model["intent"] == "answer":
         return model["answer"]
-    if (not items or re.search(r"分钟|小时|换成|改用|用大剪刀|按上次安排|缩短|换为", text)):
+    if (not items or re.search(r"分钟|小时|换成|改用|用大剪刀|按上次安排|缩短|换为", text)
+            and not re.search(r"休息|间歇|组间|歇一|歇久",text)):
         from .training_chat_planner import plan
         result = plan(ctx, text, model)
         if result:
@@ -227,7 +251,7 @@ def _say(ctx, raw, request, model=None):
     if language.can_modify(text):
         if (items and language.ORDINAL.search(text) and "改" in text
                 and not language.WEIGHT.search(text) and not language.REMOVE.search(text)
-                and not re.search(r"加|减|升|降|休息|rpe|次|秒", text)):
+                and not re.search(r"加|减|升|降|休息|间歇|组间|歇|rpe|次|秒", text)):
             return language.ask_dose(ctx,text)
         proposed = {}
         if model:
@@ -246,7 +270,7 @@ def _say(ctx, raw, request, model=None):
         outcome = respond(ctx, text, model)
         if outcome:
             return _draft(ctx, outcome, note=model["answer"])
-        return model["answer"] or "没有可核对的计划改动。"
+        return model["answer"] if model["intent"]=="answer" else "没有明确指定要改的动作，保留当前计划。"
     if language.UPDATE.search(text) and not "只改剩余组" in text:
         return "要改哪个动作、哪一组？可以直接点右边的训练行，或写明动作和新重量。"
     if not items:
@@ -352,10 +376,18 @@ def _change(ctx, data, model=None):
         state["reply"] = reply
         message = dict(user=raw.strip(), reply=reply, engine="模型" if model else "本机")
         if raw and action=="say":
-            mentioned = language.exercise_mentions(language.clean(raw), ctx.catalog)
+            clean = language.clean(raw)
+            mentioned = language.exercise_mentions(clean, ctx.catalog)
             names = [ctx.catalog[i]["name"] for i,_,_ in mentioned if not ctx.catalog[i].get("custom")]
+            topics = [name for name,pattern in (
+                ("组间歇",r"赶|休息|间歇|歇"),("负重",r"公斤|kg|重量|加重|减重|升到"),
+                ("次数",r"次|重复"),("当日状态",r"累|疲惫|疲劳|不适"),("强度",r"rpe|强度"),
+                ("历史表现",r"上次|之前|历史"),("动作节奏",r"节奏|停顿|落地"),("时间安排",r"分钟|小时"),
+                ("热身",r"热身"),("顶单",r"顶单|重单"),("回退",r"回退")) if re.search(pattern,clean)]
             message["context"] = dict(动作=names[:4], 有草稿=bool(state.get("draft")),
-                                      时长=state.get("minutes"), 讨论=bool(language.DISCUSS.search(raw)))
+                                      主题=topics, 时长=state.get("minutes"), 讨论=bool(language.DISCUSS.search(clean)))
+            if model and model["answer"] in reply:
+                message["modelNote"] = model["answer"][:140]
         if language.COPY.search(raw):
             edition = state.get("edition", 0)
             version = next((v for v in state.get("versions", []) if v["index"] == edition), None)

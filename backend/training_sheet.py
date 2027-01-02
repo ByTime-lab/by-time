@@ -95,11 +95,16 @@ def atoms(db, uid, records):
     """A stable address per set, including legacy records with a completed prefix."""
     from .workout_sets import _prescription
     rows = []
+    occupied = {}
+    for w in records:
+        if w.get("flowStart") and w.get("flowPosition") and w["completedSets"] and not w.get("failed"):
+            occupied.setdefault(w["flowStart"],set()).add(w["flowPosition"])
     for w in order(records):
         if w.get("failed"):
             continue
         saved = _prescription(db, uid, w) if w["completedSets"] and w["sets"] == 1 else None
         base = fields({**w, **saved, "completedSets": 0} if saved else w)
+        position = w.get("flowPosition")
         for index in range(1, w["sets"] + 1):
             item = dict(base, key=f'w{w["id"]}.{index}', id=w["id"], slot=index,
                         done=index <= w["completedSets"])
@@ -110,10 +115,19 @@ def atoms(db, uid, records):
                 item["block"] = f'g{w["setGroup"]}'
             elif w.get("flowStart"):
                 item["block"] = f'f{w["flowStart"]}'
+                if position:
+                    used = occupied.setdefault(w["flowStart"],set())
+                    if not item["done"]:
+                        while position in used:
+                            position += 1
+                        used.add(position)
+                    item["position"] = position
+                    position += 1
             else:
                 item["block"] = f'w{w["id"]}'
             rows.append(item)
-    return rows
+    return [r for _, group in groupby(rows,key=lambda r:r["block"])
+            for r in sorted(group,key=lambda r:r.get("position",0))]
 
 
 def display(row, catalog):

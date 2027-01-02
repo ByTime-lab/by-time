@@ -69,7 +69,7 @@ def local_only(text):
         rf"(?:按|采用|就按|用)第?{language.INDEX}版(?:来|执行|改)?[。!]*", text)
         or re.match(r"^(?:撤回|撤销|回退|取消修改|清除)", text)
         or language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text)
-        or language.RECORD.search(text) or language.feedback(text) and not language.UPDATE.search(text)
+        or language.RECORD.search(text) or language.feedback(text) and not language.planning_request(text)
         or language.NEGATE.search(text) or language.STOP.search(text)
         or language.viewing(text) and not language.UPDATE.search(text))
 
@@ -118,7 +118,17 @@ def _summary(ctx, raw):
                    训练偏好="因疲劳调整前先问当日情况" if ctx.ask_first else "按当日明确反馈",
                    上次实做=past, 昨日做过=recent, 可用分钟=ctx.state.get("minutes") or profile["minutes"],
                    已排除=[ctx.catalog[i]["name"] for i in sorted(excluded) if i in ctx.catalog and not ctx.catalog[i].get("custom")])
-    context["讨论摘要"] = [m["context"] for m in ctx.state.get("messages", [])[-5:] if m.get("context")]
+    recent_messages = ctx.state.get("messages", [])[-5:]
+    context["讨论摘要"] = [m["context"] for m in recent_messages if m.get("context")]
+    if re.search(r"刚才|上一|你说|你提|上面|这样|那[个样两]|接着|为什么|为何|原因|你的建议",text):
+        # Only a direct follow-up may refer to a previous model explanation.
+        # Never forward the raw local conversation, unrelated prose or notes.
+        last = next((m for m in reversed(recent_messages) if m.get("modelNote")), None)
+        if last:
+            try:
+                context["上一条相关解释"] = redact(ctx,last["modelNote"])[:140]
+            except ValueError:
+                pass
     if not rows or re.search(r"换|替代|安排|生成|器械|目标|计划|分钟|小时|下一练", text):
         context.update(目标=profile["goal"], 分化=profile["split"], 已知器械=profile["equipment"], 下次重点=profile["next"])
         context["候选动作"] = {str(i): e["name"] for i,e in ctx.catalog.items() if not e.get("custom")
@@ -138,7 +148,7 @@ def _bind(ctx, data, desktop):
             or set(data) - {"action","version","session","text","requestId","engine","confirm","previewToken"}):
         raise ValueError(CONSENT)
     training_chat.request_key(ctx, data)
-    if local_only(language.clean(raw)):
+    if local_only(language.clean(raw)) or language.needs_feedback(ctx,language.clean(raw)):
         return dict(localOnly=True), None
     engine = data.get("engine")
     if engine == "text":
@@ -159,6 +169,8 @@ def _bind(ctx, data, desktop):
 
 
 def preview(store, db, uid, selected, data, *, desktop=False):
+    if not isinstance(data,dict):
+        raise ValueError(CONSENT)
     ctx = Session(store, db, uid, selected, data.get("session"))
     return _bind(ctx, data, desktop)[0]
 
@@ -237,9 +249,34 @@ def parse(answer, summary):
     return out
 
 
+def cancel(store, db, uid, selected, data):
+    """Cancel a single already-bound request. Racing the start is safe."""
+    if uid != 2 or not isinstance(data,dict) or data.get("engine") not in ("codex","text"):
+        raise ValueError(CONSENT)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        ctx = Session(store, db, uid, selected, data.get("session"))
+        key, signature = training_chat.request_key(ctx,data)
+        db.execute("""INSERT OR IGNORE INTO training_chat_receipts VALUES(?,?,?,'cancelled')""",
+                   (uid,key,signature))
+        prior = db.execute("SELECT signature,state FROM training_chat_receipts WHERE user_id=? AND request_key=?",
+                           (uid,key)).fetchone()
+        if prior[0] != signature:
+            raise StaleWorkout(STALE)
+        _finish(db,uid,key,"cancelled")
+        return dict(cancelled=prior[1]!="done")
+
+
+def _finish(db,uid,key,state):
+    db.execute("""UPDATE training_chat_receipts SET state=?
+               WHERE user_id=? AND request_key=? AND state='pending'""",(state,uid,key))
+    db.execute("DELETE FROM training_chat_inflight WHERE user_id=? AND request_key=?",(uid,key))
+
+
 def send(store, db, uid, selected, data, *, desktop=False, active=lambda: True):
     """Reserve once under lock, release SQLite for inference, then bind the reply to the same version."""
-    if data.get("confirm") is not True or (data.get("engine") == "codex" and not desktop) or not active():
+    if (uid != 2 or not isinstance(data,dict) or data.get("confirm") is not True or
+            data.get("engine") == "codex" and not desktop or not active()):
         raise ValueError(CONSENT)
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -256,12 +293,20 @@ def send(store, db, uid, selected, data, *, desktop=False, active=lambda: True):
         if (bound.get("localOnly") or not isinstance(token, str)
                 or not hmac.compare_digest(token.encode(), bound["previewToken"].encode())):
             raise ValueError(CONSENT)
+        older = db.execute("SELECT request_key FROM training_chat_inflight WHERE user_id=? AND day=? AND session=?",
+                           ctx.params).fetchone()
+        if older:
+            _finish(db,uid,older[0],"superseded")
         db.execute("INSERT INTO training_chat_receipts VALUES(?,?,?,'pending')", (uid, key, signature))
+        db.execute("INSERT INTO training_chat_inflight VALUES(?,?,?,?)",(*ctx.params,key))
+    def current():
+        return active() and db.execute("""SELECT 1 FROM training_chat_inflight
+               WHERE user_id=? AND day=? AND session=? AND request_key=?""",(*ctx.params,key)).fetchone() is not None
     try:
         try:
-            if not active():
+            if not current():
                 raise ValueError
-            answer = _codex(bound["summary"], active) if conn is None else modelservice.complete_text(conn, [
+            answer = _codex(bound["summary"], current) if conn is None else modelservice.complete_text(conn, [
                 {"role":"system","content":_SYSTEM}, {"role":"user","content":bound["summary"]}])
         except NotSent:
             raise ValueError(NOT_SENT) from None
@@ -270,13 +315,14 @@ def send(store, db, uid, selected, data, *, desktop=False, active=lambda: True):
         model = parse(answer, bound["summary"])
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if not active() or preview(store, db, uid, selected, data, desktop=desktop) != bound:
+            if not current() or preview(store, db, uid, selected, data, desktop=desktop) != bound:
                 raise StaleWorkout(STALE)
-            return training_chat.change(store, db, uid, selected, data, model=model)
+            result = training_chat.change(store, db, uid, selected, data, model=model)
+            _finish(db,uid,key,"done")
+            return result
     except Exception:
         with db:
-            db.execute("""UPDATE training_chat_receipts SET state='failed'
-                       WHERE user_id=? AND request_key=? AND state='pending'""", (uid, key))
+            _finish(db,uid,key,"failed")
         raise
 
 
@@ -321,14 +367,31 @@ def respond(ctx, text, model):
     """Apply a model patch to a working copy, never to workouts. Confirmation remains local."""
     if not model["edits"] or not language.can_modify(text):
         return None
+    if not language.UPDATE.search(text) and not re.search(
+            r"帮我|麻烦|请|建议|改|调|换|缩|适当|往上|往下|多点|少点|留|放宽|延长|延到|压到|放慢|轻点|重些|提高|加长|拉长|间歇.*长|再来一组", text):
+        return None
     if not ctx.items:
         raise ValueError(INVALID)
     folded = sheet.fold(ctx.items, ctx.catalog)
+    mentioned = {i for i,_,_ in language.exercise_mentions(text,ctx.catalog)}
     patch, removed = {}, set()
     seen = set()
     for op in model["edits"]:
         row = folded[op["row"]-1]
         field, num, slot = op["field"], op["value"], op["slot"]
+        if (mentioned and row["exerciseId"] not in mentioned and field!="replace" or
+                field=="remove" and not language.REMOVE.search(text) or
+                field=="replace" and not re.search(r"换|替|改用|改成",text) or
+                field=="weight" and re.search(r"休息|间歇|次数|rpe|节奏",text) and
+                not re.search(r"重量|负重|加重|减重|公斤|kg|轻点|重些",text)):
+            raise ValueError(INVALID)
+        if re.search(r"只(?:改|动|调)?第",text) and language.ORDINAL.search(text):
+            single = language.find_rows(ctx,ctx.items,text)
+            if len(single) != 1 or single[0]["key"] not in row["keys"]:
+                raise ValueError(INVALID)
+            requested = row["keys"].index(single[0]["key"])+1
+            if len(row["keys"])>1 and slot != requested:
+                raise ValueError(INVALID)
         if row["done"] or slot > len(row["keys"]) or (field == "sets" and (slot or num > row["sets"])):
             raise ValueError(INVALID)
         keys = [row["keys"][slot-1]] if slot else row["keys"]

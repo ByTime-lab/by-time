@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS training_chat_receipts(
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, request_key TEXT NOT NULL,
     signature TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(user_id,request_key)
 );
+CREATE TABLE IF NOT EXISTS training_chat_inflight(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day TEXT NOT NULL, session TEXT NOT NULL, request_key TEXT NOT NULL,
+    PRIMARY KEY(user_id,day,session)
+);
 """
 STALE = "训练、档案或对话有更新，请重读后再核对这次修改。"
 UNSAFE = "这组有其他变动或已关联日记，请核对最新进度。"
@@ -103,7 +108,7 @@ class Session:
         self.feedback = answer[0] if answer else ""
         metrics = store.records(db, uid, "metrics", day, day)
         self.rating = metrics[0].get("fatigue") if metrics else None
-        self.version = digest([self.base, data and data[0], self.feedback, self.ask_first,
+        self.version = digest([self.today, self.base, data and data[0], self.feedback, self.rating, self.ask_first,
                                self.clock and self.clock["version"], self.pending])
         pointer = self.state.get("draft")
         self.draft = None
@@ -209,6 +214,7 @@ class Session:
                          effort=None, effortMax=None, minutes=None)
         if "weightUnknown" in delta:
             delta["weightUnknown"] = bool(proposed.get("weightUnknown"))
+            delta["weight"] = proposed["weight"]
         for k in ("technique", "targets"):
             if k in delta and not delta[k]:
                 delta[k] = {}

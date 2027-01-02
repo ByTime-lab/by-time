@@ -390,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
-                if route in ("training-chat","training-chat/preview","training-chat/model"):
+                if route in ("training-chat","training-chat/preview","training-chat/model","training-chat/cancel"):
                     if (self.headers.get("X-ByTime")!="training-chat" or forwarded_request(self.headers)
                             or method!="GET" and self.headers.get("Origin")!="http://"+raw_host):
                         raise Problem(403,"请在本机训练面板操作。")
@@ -407,6 +407,8 @@ class Handler(BaseHTTPRequestHandler):
                                                                desktop=getattr(self,"desktop_chat",False))
                         elif route=="training-chat/model":
                             result=training_chat_model.send(self.store,db,uid,selected,data)
+                        elif route=="training-chat/cancel":
+                            result=training_chat_model.cancel(self.store,db,uid,selected,data)
                         else:
                             db.execute("BEGIN IMMEDIATE")
                             result=training_chat.change(self.store,db,uid,selected,data)

@@ -32,7 +32,8 @@
     const plan=kind==='plan', parts=[];
     const quantity=k=>plan&&row.targets?.[k]?spanLabel(row.targets[k]):row[k]==null?'待填':format(row[k]);
     const amount=row.measure==='seconds'?quantity('durationSeconds')+' 秒':quantity('reps')+' 次';
-    if(row.weight>0||row.targets?.weight)parts.push(quantity('weight')+' 公斤');
+    if(row.weightUnknown)parts.push('负重待填');
+    else if(row.weight>0||row.targets?.weight)parts.push(quantity('weight')+' 公斤');
     if(row.measure!=='activity')parts.push(format(row.sets)+' 组 × '+amount+(row.perSide?'／侧':''));
     if(row.measure==='activity'&&!row.distanceMeters)parts.push('仅记动作');
     if(row.distanceMeters>0)parts.push((row.measure==='activity'&&row.sets>1?format(row.sets)+' 组 × ':'')+format(row.distanceMeters)+' 米');
@@ -136,7 +137,7 @@
         '<div class="fx-fieldgrid">'+field('匹配已有动作','<select data-import-field="exerciseId">'+option('','请选择动作',row.exerciseId)+movement+'</select>')+
         field('记录单位','<select data-import-field="measure">'+choices(measureLabels,row.measure)+'</select>')+
         field('组数',numeric('sets',row.sets,1,100))+field(actual?'实做次数／组':'每组次数',numeric('reps',row.reps,1,500))+
-        field(actual?'实做重量（公斤）':'预填重量（公斤）',numeric('weight',row.weight,0,1200,'any'))+
+        field(actual?'实做重量（公斤）':'预填重量（公斤）',numeric('weight',row.weightUnknown?'':row.weight,0,1200,'any'))+
         field('每组用时（秒）',numeric('durationSeconds',row.durationSeconds,0.01,86400,'any'))+
         field('组间休息（秒）',numeric('rest',row.rest,0,3600))+
         field('距离（米）',numeric('distanceMeters',row.distanceMeters,0.01,200000,'any'))+
@@ -151,6 +152,9 @@
       const problem=row.invalid?row.warning:!row.exerciseId&&!row.newExercise?'待匹配':row.newExercise?'待新增':'';
       node.querySelector('[data-import-description]').textContent=[problem,!row.invalid&&rowDescription(row,kind.value)].filter(Boolean).join(' · ');
       const reps=node.querySelector('[data-import-field="reps"]');
+      const weight=node.querySelector('[data-import-field="weight"]');
+      weight.required=!row.weightUnknown;
+      weight.placeholder=row.weightUnknown?'负重待填':'';
       reps.closest('label').hidden=row.measure!=='reps';
       reps.disabled=row.measure!=='reps';
       node.querySelector('[data-import-field="durationSeconds"]').required=row.measure==='seconds';
@@ -323,6 +327,10 @@
       }else if(key){
         const prior=row[key];
         row[key]=target.type==='checkbox'?target.checked:target.type==='number'?target.value===''?null:Number(target.value):target.value;
+        if(key==='weight'&&row.weightUnknown){
+          if(row.weight===null)row.weight=0;
+          else delete row.weightUnknown;
+        }
         if(key==='sets')row.completedSets=prior===row.completedSets&&!row.failed?row.sets:Math.min(row.completedSets,row.sets);
         if(key==='failed')row.completedSets=row.failed?0:row.sets;
         if(key==='measure'){

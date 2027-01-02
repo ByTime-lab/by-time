@@ -1,9 +1,11 @@
 """No network. The only model transports in these tests are controlled peers."""
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase, mock
 from uuid import uuid4
 
@@ -122,3 +124,154 @@ class ModelTests(TestCase):
         self.assertTrue(peer.calls["thread/start"]["ephemeral"])
         self.assertNotIn("餐盘",str(peer.calls))
         self.complete.assert_not_called()
+
+    def test_cancel_before_dispatch_and_while_waiting_never_creates_a_draft(self):
+        data = self.authorize()
+        self.assertTrue(model.cancel(*self.args,data)["cancelled"])
+        with self.assertRaises(StaleWorkout):
+            model.send(*self.args,data)
+        self.complete.assert_not_called()
+        other = self.authorize()
+        def delayed(*_):
+            with closing(self.store.connect()) as db, db:
+                self.assertTrue(model.cancel(self.store,db,2,self.day,other)["cancelled"])
+            return response()
+        self.complete.side_effect=delayed
+        with self.assertRaises(StaleWorkout):
+            model.send(*self.args,other)
+        self.assertFalse(training_chat.read(*self.args)["draft"])
+        self.assertEqual(len(self.rows()),21)
+
+    def test_duplicate_and_older_turn_superseded_even_when_newer_fails(self):
+        first,second=self.authorize(),self.authorize()
+        def older(*_):
+            with closing(self.store.connect()) as db, db:
+                with self.assertRaises(StaleWorkout):
+                    model.send(self.store,db,2,self.day,first)
+                with mock.patch.object(modelservice,"complete_text",side_effect=TimeoutError()):
+                    with self.assertRaises(ValueError):
+                        model.send(self.store,db,2,self.day,second)
+            return response()
+        self.complete.side_effect = older
+        with self.assertRaises(StaleWorkout):
+            model.send(*self.args,first)
+        self.complete.assert_called_once()
+        self.assertFalse(training_chat.read(*self.args)["draft"])
+
+    def test_history_profile_or_day_changed_during_wait(self):
+        original=self.rows()
+        def history_change(*_):
+            with closing(self.store.connect()) as db, db:
+                self.store.write(db,2,"workouts","POST",None,
+                    dict(date=(date.today()-timedelta(days=1)).isoformat(),exerciseId=5,
+                         sets=1,reps=6,weight=79,effort=9,done=True))
+            return response()
+        self.complete.side_effect=history_change
+        with self.assertRaises(StaleWorkout):
+            model.send(*self.args,self.authorize())
+        self.complete.side_effect=None
+        alive=True
+        def close_profile(*_):
+            nonlocal alive
+            alive=False
+            return response()
+        self.complete.side_effect=close_profile
+        with self.assertRaises(StaleWorkout):
+            model.send(*self.args,self.authorize(),active=lambda:alive)
+        cmd=self.authorize()
+        with mock.patch('backend.training_chat_store.date',wraps=date) as calendar:
+            calendar.today.return_value=date.today()+timedelta(days=1)
+            with self.assertRaises(StaleWorkout):
+                model.send(*self.args,cmd)
+        self.assertEqual(original,self.rows())
+        self.assertFalse(training_chat.read(*self.args)["draft"])
+
+    def test_grounded_explanation_and_model_suggestions_are_separate(self):
+        self.complete.return_value=response(answer="先让间歇更充足。",edits=[
+            dict(row=7,slot=2,field="rest",value=175)])
+        first=model.send(*self.args,self.authorize("卧推第二组有点赶，帮我把组间歇放宽些"))
+        self.assertTrue(first["draft"])
+        self.assertIn("休息175秒",first["text"])
+        self.assertNotIn("175秒",first["savedText"])
+        msg=self.make("刚才为什么只给那一组加休息？")
+        preview=json.loads(model.preview(*self.args,msg)["summary"])
+        self.assertIn("间歇",str(preview["讨论摘要"]))
+        self.assertNotIn("合成私密",json.dumps(preview,ensure_ascii=False))
+        self.assertEqual(preview["上轮定位行"],[8])
+        self.assertFalse(any(w["completedSets"] for w in self.rows()))
+
+    def test_no_unrelated_amendments_or_unsupported_consent(self):
+        original=self.rows()
+        for text in ("如果卧推休息少一点呢？","谢谢","别改了","只说说卧推的动作节奏"):
+            data=self.make(text)
+            if model.preview(*self.args,data).get("localOnly"):
+                continue
+            result=model.send(*self.args,self.authorize(text))
+            self.assertFalse(result["draft"])
+            self.assertEqual(original,self.rows())
+        self.complete.return_value=response(edits=[dict(row=5,slot=0,field="weight",value=240)])
+        with self.assertRaises(ValueError):
+            model.send(*self.args,self.authorize("卧推的组间歇放宽些"))
+        self.assertEqual(original,self.rows())
+
+    def test_no_history_generated_weights_are_not_invented(self):
+        with self.db:
+            training_chat.change(*self.args,dict(self.make("今天不练"),action="clear"))
+        # Use a different training day with no matching bench press actual.
+        self.day=(date.today()+timedelta(days=1)).isoformat()
+        self.args=(self.store,self.db,2,self.day)
+        self.complete.return_value=response("draft",edits=[],choices=[
+            dict(candidate=4,sets=3,reps=6,weight=95,rest=120,effort=6,phase="work")])
+        first=model.send(*self.args,self.authorize("练卧推，有35分钟，帮我排一版"))
+        self.assertTrue(first["draft"])
+        self.assertTrue(first["rows"][0]["weightUnknown"])
+        self.assertFalse(first["savedText"])
+        self.assertIn("没有",first["reply"])
+
+
+class TextTransport(TestCase):
+    def test_actual_configured_completion_posts_to_only_the_confirmed_loopback_receiver(self):
+        sent=[]
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self,*args):
+                pass
+
+            def do_POST(self):
+                sent.append((self.path,json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                out = response("answer",answer="一组一组核对，先保留当前安排。",edits=[])
+                body=json.dumps({"choices":[{"message":{"content":out}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with TemporaryDirectory() as root, HTTPServer(("127.0.0.1",0),Peer) as server:
+            store=Store(Path(root)/"model.db")
+            today=date.today().isoformat()
+            thread=Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                with closing(store.connect()) as db, db:
+                    args=(store,db,2,today)
+                    populate(*args)
+                    dest=f"http://127.0.0.1:{server.server_port}/v1"
+                    modelservice.update(db,2,dict(baseUrl=dest,model="training-test"))
+                    db.commit()
+                    view=training_chat.read(*args)
+                    data=dict(action="say",session=view["session"],version=view["version"],engine="text",
+                              requestId=uuid4().hex,text="硬拉和深蹲为什么要分开考虑？")
+                    preview=model.preview(*args,data)
+                    self.assertEqual(preview["recipient"],dest)
+                    self.assertEqual(sent,[])
+                    confirmed=dict(data,confirm=True,previewToken=preview["previewToken"])
+                    result=model.send(*args,confirmed)
+                    self.assertIn("一组一组核对",result["reply"])
+                    self.assertTrue(model.send(*args,confirmed)["replayed"])
+                    self.assertEqual(len(sent),1)
+                    self.assertEqual(sent[0][0],"/v1/chat/completions")
+                    self.assertEqual(sent[0][1]["messages"][1]["content"],preview["summary"])
+                    self.assertEqual(view["savedText"],result["savedText"])
+            finally:
+                server.shutdown()
+                thread.join(2)

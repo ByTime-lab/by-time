@@ -55,12 +55,30 @@ def exercise_mentions(text, catalog):
 
 
 def feedback(text):
-    if FEEL_GOOD.search(text):
-        return "今天没有明显疲惫感"
-    if FEEL_BAD.search(text):
-        return "今天有疲惫感"
-    level = re.search(r"(?:疲劳(?:程度)?|疲惫)(?:是|打)?(10|[1-9])(?:分|级)?(?!\d)", text)
-    return "今天自述疲劳 " + level[1] + " 分" if level else ""
+    # Corrections are common in spoken Chinese. Ignore past-day clauses and
+    # use only the last unambiguous statement about this training day.
+    for clause in reversed(re.split(r"[,。!;]|其实|更正",text)):
+        if re.search(r"昨天|之前|上次|明天|上周|是不是|如果|假如",clause):
+            continue
+        if FEEL_GOOD.search(clause) and not re.search(r"不是不累|不是没",clause):
+            return "今天没有明显疲惫感"
+        if FEEL_BAD.search(clause):
+            return "今天有疲惫感"
+        level = re.search(r"(?:疲劳(?:程度)?|疲惫)(?:是|打)?(10|[1-9])(?:分|级)?(?!\d)", clause)
+        if level:
+            return "今天自述疲劳 " + level[1] + " 分"
+    return ""
+
+
+def planning_request(text):
+    return bool(UPDATE.search(text) or RECORD.search(text) or WEIGHT.search(text) or
+                re.search(r"安排|给我排|生成|帮我练|做计划|分钟|调整",text))
+
+
+def needs_feedback(ctx, text):
+    return (ctx.day==ctx.today and ctx.ask_first and not ctx.feedback and ctx.rating is None
+            and not feedback(text) and bool(re.search(
+                r"根据疲劳|按疲劳|恢复情况|昨天练得|看状态|根据昨天|考虑昨天|按.*状态|依据.*负荷|结合.*疲劳|因.*疲劳", text)))
 
 
 def question(ctx, items):
@@ -417,9 +435,20 @@ def record(ctx, text, request):
     if ctx.draft:
         raise Clarify("还有未采用草稿。请先确认正在执行的版本，再记实绩。")
     actual = float(weight[1])
-    candidates = [w for w in ctx.items if not w.get("weightUnknown") and w["weight"] == actual]
-    if not candidates and exercise_mentions(direct, ctx.catalog):
-        candidates = ctx.items
+    hits = exercise_mentions(direct,ctx.catalog)
+    if len({eid for eid,_,_ in hits}) > 1:
+        raise Clarify("一条记录只能对应一组。要记哪个动作？")
+    pool = [w for w in ctx.items if not hits or w["exerciseId"] == hits[0][0]]
+    candidates = [w for w in pool if not w.get("weightUnknown") and w["weight"] == actual]
+    if not candidates and hits:
+        candidates = pool
+    elif ORDINAL.search(direct):
+        # A weight disambiguates the movement. It cannot renumber the sets
+        # after changing later doses or correcting an earlier actual.
+        def group_key(w):
+            return w["block"], w["exerciseId"], w.get("setRole", w["phase"])
+        matched = {group_key(w) for w in candidates}
+        candidates = [w for w in pool if group_key(w) in matched]
     selection = find_rows(ctx, candidates, direct, record=True)
     if not ORDINAL.search(direct) and len(selection) > 1:
         raise Clarify("这是第几组？先核对组号，避免重复记录。")
