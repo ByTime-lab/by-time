@@ -41,6 +41,29 @@ class RoundTrip(ChatFixture, TestCase):
         self.import_plan(preview,other)
         self.assertEqual(training_chat.read(self.store,self.db,2,other)["text"],initial["text"])
 
+    def test_compound_targets_each_side_and_timed_sets_round_trip_without_duplication(self):
+        entries = [
+            dict(exerciseId=29,side="left",weight=21.5,sets=3,reps=8,rest=75,
+                 targets=dict(reps=[8,12],effort=[6.5,7.5],rest=[75,95])),
+            dict(exerciseId=29,side="right",weight=22.5,sets=3,reps=8,rest=75,
+                 targets=dict(reps=[8,12],effort=[6,7],rest=[75,95])),
+            dict(exerciseId=20,measure="seconds",weight=0,sets=3,reps=1,durationSeconds=20,rest=30,
+                 targets=dict(durationSeconds=[20,40],rest=[30,50])),
+            dict(exerciseId=86,perSide=True,weight=12.5,sets=2,reps=10,rest=60,
+                 targets=dict(weight=[12.5,15],reps=[10,15],rest=[60,75])),
+        ]
+        with self.db:
+            for entry in entries:
+                self.store.write(self.db,2,"workouts","POST",None,dict(date=self.today,**entry))
+        original = self.records()
+        text = self.read()["btText"]
+        for payload in (text, text.replace("×","x").replace("，",", ")):
+            preview = self.parse(payload)
+            for entry,parsed in zip(entries,preview["rows"],strict=True):
+                self.assertEqual({key:parsed[key] for key in entry},entry)
+            self.assertTrue(self.import_plan(preview)["alreadyImported"])
+            self.assertEqual(self.records(),original)
+
     def test_an_empty_weight_is_not_zero_and_notes_are_never_exported(self):
         with self.db:
             for weight in ({},{"weight":0}):
