@@ -93,6 +93,7 @@
 .tc-dialog pre {background:var(--inset);padding:10px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.75;margin:6px 0}
 .tc-inline {font-size:13px;margin-top:6px}
 .tc-inline pre {font-family:inherit;font-size:13px}
+.tc-compose [data-tc-failure] {font-size:13px;line-height:1.5;padding:6px 0;overflow-wrap:anywhere;font-weight:600;max-height:6em;overflow:auto}
 .tc-dialog .fx-error {margin:0;font-size:13px}
 .tc-toggle {display:none}
 @media(max-width:930px){

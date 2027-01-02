@@ -237,6 +237,9 @@ def _say(ctx, raw, request, model=None):
         return "可以直接复制这版草稿。" if ctx.draft else "可以直接复制当前训练单。" if items else "还没有训练单可复制。"
     if language.needs_feedback(ctx, text):
         return language.question(ctx, items) or "还没有今天的反馈，先保留原安排。"
+    if language.sequence_request(text):
+        proposed = language.change_sequence(ctx, text, items)
+        return _draft(ctx, proposed, note="仅生成草稿，未列出的组保持原样。请核对后点「应用修改」。")
     if model and model["intent"] == "clarify":
         return model["answer"]
     if model and model["choices"] and not items:

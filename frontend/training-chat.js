@@ -143,6 +143,7 @@
           <div class="tc-bottom"><span data-tc-state role="status">回车发送 · 换行请按上档键和回车</span>
           <button type="button" class="tc-btn" data-tc-cancel hidden>停止等待</button>
           ${button('preferences','偏好与对话')}</div>
+          <div data-tc-failure role="alert" hidden></div>
         </div>
       </section>
       <section class="tc-plan" aria-label="训练单"></section></div>`,options.parent);
@@ -150,6 +151,11 @@
     const body=modal.body, find=q=>body.querySelector(q);
     const log=find('.tc-log'), input=find('[data-tc-input]'), top=find('[data-tc-top]'), plan=find('.tc-plan');
     const notice=s=>find('[data-tc-state]').textContent=s||'';
+    const failure=find('[data-tc-failure]');
+    function showFailure(message=''){
+      failure.textContent=message;
+      failure.hidden=!message;
+    }
     let date=options.date||ctx.state.today, data, busy=false, generation=0, composing=false, modified=false;
     let owner='', closed=false;
     const valid=()=>modal.dialog.isConnected&&ctx.isCurrent?.()!==false;
@@ -214,7 +220,7 @@
         }
       },160);
     }
-    input.addEventListener('input',preview);
+    input.addEventListener('input',()=>{showFailure();preview()});
     async function external(request){
       const fields={...request.fields,previewToken:request.previewToken,confirm:true};
       waiting={fields,date};
@@ -286,6 +292,7 @@
     function draw(result, entering=false){
       const before=entering?0:find('.tc-sheet-scroll')?.scrollTop;
       data=result;
+      showFailure();
       owner=[ctx.mode,ctx.state.journalVersion,date,data.session].join('|');
       const memory=inputMemory.get(owner);
       if(entering){
@@ -408,10 +415,15 @@
         notice('请先核对本次发送摘要');return;
       }
       try{
+        showFailure();
         await change('say',{text},local||engine==='local'||draftRequest.localOnly?null:draftRequest);
         input.focus({preventScroll:true});
       }
-      catch(e){modal.error(e.message);notice('未确认保存，请核对最新训练单')}
+      catch(e){
+        modal.error(e.message);
+        showFailure(e.message||'未收到回复，请核对训练单。输入已保留。');
+        notice('未确认保存，请核对最新训练单');
+      }
     }
     input.oncompositionstart=()=>{composing=true};
     input.oncompositionend=()=>{composing=false};

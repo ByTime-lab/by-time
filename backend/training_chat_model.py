@@ -65,7 +65,7 @@ def providers(db, uid, *, desktop=False):
 
 
 def local_only(text):
-    return bool(language.CONFIRM.fullmatch(text) or re.fullmatch(
+    return bool(language.sequence_request(text) or language.CONFIRM.fullmatch(text) or re.fullmatch(
         rf"(?:按|采用|就按|用)第?{language.INDEX}版(?:来|执行|改)?[。!]*", text)
         or re.match(r"^(?:撤回|撤销|回退|取消修改|清除)", text)
         or language.COPY.search(text) and not language.UPDATE.search(text) and not language.WEIGHT.search(text)

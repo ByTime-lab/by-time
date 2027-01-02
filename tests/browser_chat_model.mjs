@@ -86,6 +86,10 @@ try {
     await request('只讨论一下卧推为什么要停顿？',4);
     pending[3].answer({message:'无效结构'});
     await ready('.tc-dialog .fx-error:not([hidden])');
+    await ready('[data-tc-failure]:not([hidden])');
+    await wait(async()=>await js(`${q(submit)}.disabled===false`),'下一次预览未就绪');
+    assert.match(await text('[data-tc-failure]'),/无法核对/);
+    assert.equal(await js(`${q(input)}.value`),'只讨论一下卧推为什么要停顿？');
     assert.equal((await read()).savedText,changed.text);
     await fill('[data-tc-engine]','local');
     await fill(input,'给我可复制版');
@@ -174,6 +178,12 @@ try {
     assert.equal((await read()).savedText,second.text);
     assert.equal((await read()).completed,0);
     assert.equal(pending.length,3);
+    await fill(input,'调整硬拉 40×4→70×1');
+    await wait(()=>js(`${q(submit)}.textContent==='本机处理'`),'逐档输入应在本机核对');
+    await click(submit);
+    await wait(async()=>/档数与当前训练单不符/.test(await js(`${q('.tc-log')}.textContent`)),'缺少歧义说明');
+    assert.equal(pending.length,3);
+    assert.equal((await read()).savedText,second.text);
     console.log('模拟文字服务三轮生成与调整、逐轮脱敏摘要、历史实做、时长和排除项、按版采用通过');
   });
 } finally {

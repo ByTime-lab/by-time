@@ -116,6 +116,31 @@ export async function trainingChat({project, fixture, day, url, run, environment
     await open();
     assert.equal((await read()).savedText,sample.plan);
     assert.equal(await count('[data-tc-row]'),10);
+    if(!live&&process.argv[4]==='--ladder'){
+      const hasCodex=await js("!!document.querySelector('[data-tc-engine] option[value=codex]')");
+      if(hasCodex)await engine('codex');
+      await fill('根据这个来对应调整硬拉\n60×5→85×3→102.5×2→117.5×1→135kg 1×1');
+      if(hasCodex)await waitFor(async()=>await label(send)==='本机处理','不允许向模型发送逐档调整');
+      await wait(send+':enabled');
+      await click(send);
+      await submitted(1);
+      const draft=await read();
+      assert.equal(draft.messages[0].engine,'本机');
+      assert.equal(draft.savedText,sample.plan);
+      assert.equal(draft.draft,true);
+      assert.deepEqual(draft.rows.slice(0,6).map(r=>r.weight),[60,85,102.5,117.5,135,110]);
+      await shot('ladder');
+      await click('.tc-tools [data-tc=apply]');
+      await waitFor(async()=>(await read()).savedText===draft.text,'没有保存草稿');
+      await quitWindow();
+      await open();
+      const saved=await read();
+      assert.equal(saved.savedText,draft.text);
+      assert.equal(saved.completed,0);
+      await quitWindow();
+      console.log('逐档输入、仅本机草稿、确认应用、重启保留通过。Codex 选项可用',hasCodex);
+      return;
+    }
     await click(input);
     await command('Input.imeSetComposition',{text:'硬拉',selectionStart:2,selectionEnd:2});
     await enter();

@@ -312,6 +312,67 @@ def ask_dose(ctx, text):
     return f'这组是{sheet.display(row,ctx.catalog)}，原来{weight}。要改到多少公斤？'
 
 
+_ARROW = re.compile(r"(?:-+>|→|⇒|➡\ufe0f?)")
+_LOAD_STEP = re.compile(rf"(?P<weight>{NUM})(?:(?:kg|千克|公斤)(?P<sets>\d{{1,3}})?)?[×x*](?P<reps>\d{{1,3}})(?:次)?")
+
+
+def sequence_request(text):
+    """Explicit prescription lists are local edits, not a new model suggestion."""
+    return bool(_ARROW.search(text) and re.search(r"[×x*]\d", text)
+                and re.search(r"调整|修改|换成|改为|改成|改到|改下|改一下|改(?=[\u4e00-\u9fff])|照着改|这样改|按这个改", text)
+                and can_modify(text) and not RECORD.search(text))
+
+
+def change_sequence(ctx, text, items):
+    """Match complete warm-up ladders and an optional single. Never guess rows."""
+    steps = _ARROW.split(text.rstrip("。!"))
+    start = re.search(r"\d", steps[0])
+    if not start:
+        raise Clarify("请写明动作，再用箭头依次列出每档重量和次数。原计划未变。")
+    intro = steps[0][:start.start()]
+    steps[0] = steps[0][start.start():]
+    hits = exercise_mentions(intro, ctx.catalog)
+    if len(hits) != 1:
+        raise Clarify("请只指定一个动作，例如「调整硬拉」后换行写每档重量和次数。原计划未变。")
+    eid, offset, name = hits[0]
+    residual = intro[:offset]+intro[offset+len(name):]
+    if not re.fullmatch(r"(?:请|帮我|麻烦|根据|按照?|照着?|这个|这组|下面|以下|这样|来|对应|重新|把|今天|今日|的|"
+                        r"调整|修改|换成|改为|改成|改到|改下|改一下|改|为|成|热身|和|及|顶单|计划|重量|训练|[,:。!])*",residual):
+        raise Clarify("这段还包含其他要求。请把一个动作的热身和单次单独列出，原计划未变。")
+    parsed = [_LOAD_STEP.fullmatch(step) for step in steps]
+    if not all(parsed):
+        raise Clarify("有一档没读清。每档写「公斤数×次数」或「公斤数kg 组数×次数」，用箭头分隔，原计划未变。")
+    rows = [row for row in sheet.fold(items,ctx.catalog) if row["exerciseId"] == eid]
+    warmups = sum(row["phase"] == "warmup" for row in rows)
+    single = (warmups < len(rows) and rows[warmups]["phase"] == "work"
+              and rows[warmups].get("setRole") != "backoff"
+              and rows[warmups]["sets"] == rows[warmups].get("reps") == 1)
+    has_single = len(parsed) == warmups+1 and single
+    if (not warmups or any(r["phase"] != "warmup" for r in rows[:warmups])
+            or not (has_single or len(parsed)==warmups)
+            or ("顶单" in intro and not has_single)
+            or ("热身" in intro and "顶单" not in intro and has_single)):
+        raise Clarify("档数与当前训练单不符。请列出全部热身，可在最后加一档正式单次。原计划未变。")
+    changes = {}
+    for i, (row, step) in enumerate(zip(rows,parsed)):
+        weight, reps, sets = float(step["weight"]), int(step["reps"]), int(step["sets"] or 1)
+        if (sets != row["sets"] or row["measure"] != "reps" or not 0 < weight <= 1200
+                or not 1 <= reps <= 500 or i == warmups and reps != 1):
+            raise Clarify(f"第 {i+1} 档组次或重量不匹配，请核对原训练单。整批未修改。")
+        fields = {k:v for k,v in (("weight",weight),("reps",reps))
+                  if row.get(k)!=v or k in row.get("targets",{}) or k=="weight" and row.get("weightUnknown")}
+        if fields and row.get("done"):
+            raise Clarify(f"第 {i+1} 档已有实绩。请保留已做组的原值，整批未修改。")
+        if fields:
+            changes.update({key:fields for key in row["keys"]})
+    if not changes:
+        raise Clarify("这些档位与当前训练单一致，没有改动。")
+    proposed = [edit(item,changes[item["key"]],ctx.catalog) if item["key"] in changes else item
+                for item in items]
+    ctx.state["focus"] = list(changes)
+    return proposed
+
+
 def change_weight(ctx, text, items, *, suggestion=None):
     """One or more explicit local operations, followed by optional warm-up proposals."""
     parts = [x for x in re.split(r"[,。!;、]|然后|并且", text) if x]

@@ -70,6 +70,12 @@
 
 沿用已授权的结构化训练字段及已有日记通道。口述反馈、偏好、聊天、草稿、自由备注、媒体和新增的动作变式要求留在本机。旧端的器械、停顿、腹压要求及强度上限显示可能不完整。需要完整内容时使用本机训练单或新版 BT 导入版。
 
+## 逐档调整
+
+在已有训练单中输入「调整硬拉 40×5 → 60×3 → 75×2 → 85×1 → 95kg 1×1」一类明确指令时，即使已选 GPT，也会标为「本机处理」。依次对应同一动作的完整热身，可附第一档正式单次。支持乘号、x、* 和箭头、->。只有与当前档数、组数相符且不改变已做组时才会生成草稿。确认应用前保留原训练单。回退组及其他动作不联动。拆分动作、重排组数、多个动作或复杂条件可逐行编辑。
+
+外部请求失败时在输入框旁保留具体提示和原输入。重新预览不会自动重发。异常内容和个人训练资料不写入诊断日志。
+
 ## 复现命令
 
 在本工作树根目录运行。默认测试及下列窗口命令不请求真实模型。每次窗口测试使用独立端口和临时目录。
@@ -79,6 +85,8 @@ python -B -X utf8 -m unittest discover -s tests -p 'test_training_chat*.py' -v
 node --test tests/training_chat.test.mjs
 ./scripts/test.ps1 -Browser -Agent
 ./scripts/build-desktop.ps1 -StageOnly
+# 以下命令的路径替换为上一步输出的正式暂存程序，使用独立测试档案
+node tests/desktop_webview.mjs "暂存目录\ByTime.exe" --training-chat --ladder
 $testExe = (./scripts/build-desktop.ps1 -StageOnly -TrainingChatPreview | Select-Object -Last 1)
 node tests/desktop_webview.mjs "$testExe" --training-preview
 node tests/desktop_webview.mjs "$testExe" --training-demo

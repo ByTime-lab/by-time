@@ -53,6 +53,58 @@ class ChatFixture:
 
 
 class ChatCase(ChatFixture, TestCase):
+    def test_arrow_ladder_is_a_draft_even_with_codex_selected(self):
+        from backend import training_chat_model
+        initial=self.start()
+        records=self.records()
+        text="根据这个来对应调整硬拉\n60×5 → 85x3 → 102.5×2 → 117.5×1 → 135kg 1×1"
+        packet=self.request(text,engine="codex")
+        with mock.patch.object(training_chat_model,"_codex") as infer:
+            preview=training_chat_model.preview(self.store,self.db,self.uid,self.today,packet,desktop=True)
+            self.assertEqual(preview,{"localOnly":True})
+            result=self.say(text)
+            infer.assert_not_called()
+        self.assertTrue(result["draft"])
+        self.assertEqual(result["savedText"],initial["text"])
+        self.assertEqual(self.records(),records)
+        self.assertEqual([r["weight"] for r in result["rows"][:5]],[60,85,102.5,117.5,135])
+        self.assertEqual(result["rows"][5:],initial["rows"][5:])
+        self.assertEqual([r.get("rest") for r in result["rows"]],[r.get("rest") for r in initial["rows"]])
+        applied=self.say(action="apply")
+        self.assertEqual(applied["savedText"],result["text"])
+        self.assertFalse(applied["draft"])
+        self.assertEqual(applied["completed"],0)
+
+    def test_ladder_no_partial_updates_or_implicit_decisions(self):
+        initial=self.start()
+        for text in ("调整硬拉 45×5→75×3", "调整卧推 40×3→60×1",
+                     "调整硬拉 60×5→90×3→80×2→100×1→125kg 2×1",
+                     "如果调整硬拉 50×3→80×2→90×1→100×1 怎么样？",
+                     "不要调整硬拉 50×3→80×2→90×1→100×1",
+                     "调整硬拉 50×3→80×2→90×1→100×1，卧推也加重",
+                     "调整硬拉 45×5→75×3→90×2→100×1→135×3"):
+            view=self.say(text)
+            self.assertFalse(view["draft"],text)
+            self.assertEqual(view["savedText"],initial["text"])
+            self.assertTrue(view["reply"])
+        changed=self.say("请把硬拉热身改成：45kg x 4 -> 75公斤×3 -> 95×2 -> 110×1")
+        self.assertTrue(changed["draft"])
+        self.assertEqual(changed["rows"][0]["reps"],4)
+        self.assertEqual(changed["rows"][4:],initial["rows"][4:])
+
+    def test_ladder_never_rewrites_a_finished_warmup(self):
+        first=self.start()["rows"][0]
+        with self.db:
+            workout_sets.step(self.store, self.db, 2, dict(action="complete", requestId=uuid4().hex,
+                revision=workout_sets.revision(self.db, 2, self.store.records(self.db, 2, "workouts")),
+                date=self.today, id=first["id"], weight=55, reps=4))
+        self.read()
+        previous=self.records()
+        result=self.say("调整硬拉 50×4→85×3→100×2→115×1→135×1")
+        self.assertIn("已有实绩",result["reply"])
+        self.assertFalse(result["draft"])
+        self.assertEqual(previous,self.records())
+
     def test_four_turns(self):
         self.assertEqual(self.start()["text"], PLAN)
         history, original = self.records(self.yesterday), self.records()
