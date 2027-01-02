@@ -164,10 +164,11 @@
     const ws=s.workouts.filter(w=>w.date===s.today),groups=window.ByTimeTraining.groupSets(ws);
     const done=ws.reduce((sum,w)=>sum+workoutDoneSets(w),0),total=ws.reduce((sum,w)=>sum+(w.failed?0:Number(w.sets)),0);
     const pct=Math.round(part(done,total));
+    const video='<button class="lv-entry" type="button" data-action="lift-video">'+icon('video',16)+'动作分析</button>';
     const entries=groups.length?'<div class="work-heading"><h3>'+n(new Set(ws.map(w=>w.exerciseId)).size)+' 个动作</h3>'
-      +'<span class="work-sum">'+n(done)+' / '+n(total)+' 组</span></div>'
+      +video+'<span class="work-sum">'+n(done)+' / '+n(total)+' 组</span></div>'
       +'<ul class="work-list" data-list-key="'+esc(mode+s.today)+'" tabindex="0" aria-label="今日训练动作，可上下滚动">'+groups.map(workEntry).join('')+'</ul>'
-      :'<p class="empty-inline">今天还没有训练记录。</p><button class="quiet-button" data-action="library">记录第一个动作</button>';
+      :'<div class="work-heading"><h3>今天还没有训练记录。</h3>'+video+'</div><button class="quiet-button" data-action="library">记录第一个动作</button>';
     return '<section class="dash-card training-card entry-card">'+cardHead('barbell','今日训练','<div class="tc-home-actions"><button class="tc-entry" data-action="training-chat">'+icon('spark',16)+'和小步聊训练</button>'+entryButton('library','记训练')+'</div>')+entries
       +'<div class="work-progress"><div class="work-bottom"><span>训练完成度</span><strong>'+pct+'%</strong></div><div class="bar"><span style="width:'+pct+'%"></span></div></div></section>';
   }
@@ -316,6 +317,7 @@
       window.addEventListener('focus',()=>{if(mode==='personal'&&!document.querySelector('dialog[open]'))refresh().catch(e=>toast(e.message))},{once:true});
       return;
     }
+    if(action==='lift-video'){window.ByTimeLiftVideo.open(ctx);return}
     if(action==='bench-video'){window.ByTimeBench.open(ctx,b.dataset.rvDate);return}
     if(action==='motion'&&b.dataset.rvDate){window.ByTimeSquat.open({...ctx,entryDate:b.dataset.rvDate});return}
     if(action==='day-reviews'){window.ByTimeReviews.open(ctx,b.dataset.rvDate,b.dataset.rvKind||b.dataset.rvSection,b.dataset.rvInline,b.dataset.raId);return}

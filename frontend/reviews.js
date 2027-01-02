@@ -15,7 +15,8 @@
     const icon=n=>window.btIcon?.(n,17)||'';
     return '<div class="rv-tools"><button data-action="'+(training?'bench-video':'photo-review')+'" data-rv-date="'+day+'">'+
       icon(training?'video':'camera')+'<span>'+(training?'卧推视频分析':'照片分析')+'</span></button>'+
-      (training?'<button data-action="motion" data-rv-date="'+day+'">深蹲分析</button>':'')+
+      (training?'<button data-action="motion" data-rv-date="'+day+'">深蹲分析</button>'+
+        '<button data-action="lift-video" data-rv-date="'+day+'">'+icon('video')+'动作分析</button>':'')+
       (personal?'<button data-action="day-reviews" data-rv-date="'+day+'" data-rv-kind="'+kind+'">'+
         icon('chat')+'<span>智能分析</span><b data-rv-badge></b> ›</button>':'')+'</div>'+
       (personal?'<div class="ra-drafts" data-ra-drafts hidden></div>':'');

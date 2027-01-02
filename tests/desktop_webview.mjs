@@ -177,6 +177,10 @@ try {
     await trainingPreview({project, openWindow, quitWindow, command, evaluate, waitFor});
     await assert.rejects(realpath(database),{code:'ENOENT'});
     await realpath(join(dirname(portable),'TestProfile','database','training.sqlite3'));
+  } else if (process.argv[3] === '--lift-report') {
+    const { liftReport } = await import('./desktop_lift_report.mjs');
+    await liftReport({project, fixture, openWindow, quitWindow, command, evaluate, waitFor,
+      cancelConsent:()=>native('cancel-lift-consent', child.pid)});
   } else if (demoChat) {
     const { trainingDemo } = await import('./desktop_training_chat.mjs');
     await trainingDemo({project, openWindow, quitWindow, command, evaluate, waitFor});

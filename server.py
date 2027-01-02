@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
+import hashlib
 import json
 import mimetypes
 import os
@@ -28,6 +29,21 @@ from backend import training_chat, training_chat_model
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
 CACHE=ROOT/".cache"
+
+
+def review_landmarker():
+    """Serve only the pinned public model, or the bundled Lite model offline."""
+    directory = ROOT / 'pose-data' if getattr(sys, 'frozen', False) else CACHE / 'desktop-build/media'
+    full = directory / 'pose_landmarker_full.task'
+    try:
+        if full.resolve(strict=True) == full and full.is_file() and full.stat().st_size == 9398198:
+            with full.open('rb') as file:
+                data = file.read(9398199)
+            if hashlib.sha256(data).hexdigest() == '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1':
+                return data
+    except (OSError, RuntimeError):
+        pass
+    return (WEB / 'vendor/pose/pose_landmarker_lite.task').read_bytes()
 
 
 def forwarded_request(headers):
@@ -366,6 +382,9 @@ class Handler(BaseHTTPRequestHandler):
             if not path.startswith("/api/"):
                 if method!="GET":
                     raise Problem(405,"操作方式不受支持。")
+                if path == "/vendor/pose/pose_review.task":
+                    self.bytes_out(200, review_landmarker(), "application/octet-stream")
+                    return
                 file=(WEB/(path.lstrip("/") or "index.html")).resolve()
                 if not file.is_relative_to(WEB) or not file.is_file():
                     raise Problem(404,"页面不存在。")

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from backend import diary_auto as auto, diary_sync as sync
+from backend.lift_decode import Clip
 from desktop_browser import BrowserTab
 
 PAGE = "/sync/desktop"
@@ -253,6 +254,9 @@ class DesktopDiary:
         self.closed=self.personal=self.busy=False
         self._meal_lock = Lock()
         self._meal_requests = {}
+        self._clip = Clip()
+        self._lift_lock = Lock()
+        self._lift_active = {}
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
         self.last_visible=0
         self.checked_epoch=None
@@ -304,6 +308,7 @@ class DesktopDiary:
 
     def terminate(self):
         self.epoch+=1
+        self._clip.close()
         self.deadline=0
         self.busy=self.rerun=False
         self.proposal=None
@@ -366,6 +371,67 @@ class DesktopDiary:
         if not self.host.IsDisposed:
             self.host.Invoke(Action(invoke))
         return result[0] if result else None
+
+    def lift_video(self, action, key, data=None):
+        """Decode selected local phone video. This method cannot contact a model."""
+        if self.closed or not self.host or self.host.IsDisposed:
+            return None
+        from System import Action
+        epoch = self.epoch
+        approved = []
+        def check():
+            if self.local():
+                approved.append(True)
+        try:
+            self.host.Invoke(Action(check))
+            if approved:
+                return self._clip.command(action, key, data, lambda: not self.closed and self.epoch == epoch)
+        except Exception:
+            self._clip.close()
+        return None
+
+    def cancel_lift_review(self, request_id):
+        with self._lift_lock:
+            event = self._lift_active.get(request_id) if isinstance(request_id, str) else None
+            if event:
+                event.set()
+        return event is not None
+
+    def review_lift(self, data, request_id):
+        """A separate, single-use native decision for exactly four video stills."""
+        from backend import desktop_lift_model as model
+        from backend.lift_decode import KEY
+        if not isinstance(request_id,str) or not KEY.fullmatch(request_id):
+            return {"error":model.REJECTED}
+        epoch = self.epoch
+        stop = Event()
+
+        def active():
+            return self.personal and not self.closed and self.epoch==epoch and not stop.is_set()
+
+        def confirm(images, caption):
+            from System import Action
+            accepted = []
+            def show():
+                try:
+                    if active() and self.local() and self.host.Visible:
+                        accepted.append(model.confirm_window(self.host,images,caption)
+                                        and self.local() and self.host.Visible)
+                except Exception:
+                    accepted.clear()
+            if self.host and not self.host.IsDisposed:
+                self.host.Invoke(Action(show))
+            return accepted == [True]
+
+        with self._lift_lock:
+            if self._lift_active or not active():
+                return {"error":model.REJECTED}
+            self._lift_active[request_id]=stop
+        try:
+            return model.review(data,confirm,active)
+        finally:
+            with self._lift_lock:
+                self._lift_active.pop(request_id,None)
 
     def cancel_meal_photo(self, request_id):
         # A local window may abort only its own, still-running request.

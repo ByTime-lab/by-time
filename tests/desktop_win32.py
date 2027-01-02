@@ -114,10 +114,11 @@ def main():
     if not window:
         return None
     handle, thread, _, _ = window
-    if operation == "cancel-meal-consent":
+    if operation in ("cancel-meal-consent", "cancel-lift-consent"):
         # Never approve a model call. Close only the modal of this test process.
+        expected = "步时 · 确认本次餐图" if operation == "cancel-meal-consent" else "步时 · 核对本次动作画面"
         dialog = next((h for h, t, title, kind in windows(pid)
-                       if title == "步时 · 确认本次餐图" and t == thread
+                       if title == expected and t == thread
                        and kind.startswith("WindowsForms10.") and user.IsWindowVisible(h)), None)
         return bool(dialog and user.PostMessageW(dialog, 0x0010, 0, 0))
     if operation == "pet":
