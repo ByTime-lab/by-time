@@ -92,8 +92,9 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await language('餐次食材明细');
   await shot('balance-dish-390');
   await click('[data-n-portion]');
-  await wait(()=>js('document.activeElement.hasAttribute("data-grams")'),'未进入食材重量');
+  await wait(()=>js('document.activeElement.dataset.dishPortion==="0"'),'未进入单一食材的分量');
   await fill('dialog [data-items] [data-grams]',145);
+  assert.equal(await js('document.activeElement.value'),'145','改单一食材要更新菜品分量');
   await wait(async()=>/127.6 → 168.2 千卡/.test(await text('dialog .meal-day-preview summary')),'未显示编辑后的全天小计');
   assert.equal((await state()).summary.kcal,127.6);
   await click('dialog .meal-day-preview summary');
@@ -208,8 +209,11 @@ await runBrowser(async ({js,send,view,wait,click,fill,submit,language,shot,url})
   await js('location.hash="nutrition"');
   await wait(()=>js('!!document.querySelector("[data-n-retry]")'),'连续变化时未暂停自动重读');
   assert.equal(await js('window.races'),2);
+  assert.equal(await js("document.querySelector('[data-n-status]')?.dataset.nStatus"),'unavailable');
+  assert.equal(await js("!!document.querySelector('[data-n-confirm]')"),false);
   await js('window.endRaces()');
   await click('[data-n-retry]');await waitReady();await waitValue(475.6);
+  assert.equal(await js("!!document.querySelector('[data-n-confirm]')"),true);
   // Hold a real state response during navigation. The active profile remains
   // coherent while loading, then changes atomically after the response.
   await js('location.hash="profile"');

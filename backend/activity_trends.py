@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 import json
 
-from . import daily_tasks, diary_reviews
+from . import daily_tasks, diary_reviews, journal, nutrition_totals
 from .store import day
 
 
@@ -22,7 +22,7 @@ def _dose(row):
     if (not _formal(row) or row.get("measure", "reps") != "reps" or row.get("weightUnknown")
             or row.get("weight") is None):
         return None
-    return row["exerciseId"], row["reps"], row.get("perSide", False), row.get("setRole")
+    return row["exerciseId"], row["reps"], row.get("perSide", False), row.get("setRole"), row.get("side")
 
 
 def _prior(db, uid, start, wanted):
@@ -92,7 +92,7 @@ def _moves(records, prior, reviews):
             data["reps"] = row["reps"]
         if _formal(row) and row.get("videoTiming"):
             data["hasTiming"] = True
-        for field in ("setRole", "perSide", "durationSeconds", "distanceMeters", "minutes",
+        for field in ("setRole", "perSide", "side", "failedReps", "durationSeconds", "distanceMeters", "minutes",
                       "rest", "effort", "effortMax", "reserve", "targets"):
             if row.get(field) is not None:
                 data[field] = row[field]
@@ -134,7 +134,8 @@ def _row(db, uid, when, metric, records, prior, has_task, has_reviews):
     measured = [row["volume"] for row in counted if _dose(row) is not None]
     missing = sum(_completed(row) for row in counted if _dose(row) is None)
     known = round(sum(measured), 2) if measured else None
-    return dict(date=when, metricId=metric.get("id"), weight=metric.get("weight"), sleep=metric.get("sleep"),
+    return dict(date=when, metricId=metric.get("id"), weight=metric.get("weight"), waist=metric.get("waist"),
+                sleep=metric.get("sleep"),
                 sleepQuality=metric.get("sleepQuality"), fatigue=metric.get("fatigue"),
                 completedWorkouts=metric.get("completedWorkouts"), task=task, totalSets=total, completedSets=completed,
                 formalSets=sum(_completed(row) for row in formal) if records else None,
@@ -145,10 +146,15 @@ def _row(db, uid, when, metric, records, prior, has_task, has_reviews):
 
 def _summary(rows):
     sleeps = [r["sleep"] for r in rows if r["sleep"] is not None]
+    intake = [dict(date=r["date"], **r.get("nutrition", {})) for r in rows]
+    period = nutrition_totals.periods(intake, (len(rows),))[rows[-1]["date"]][str(len(rows))]
     work = [r for r in rows if r["moves"]]
     tasks = [r["task"] for r in rows if r["task"]]
     return dict(sleepDays=len(sleeps), averageSleep=sum(sleeps)/len(sleeps) if sleeps else None,
                 weightDays=sum(r["weight"] is not None for r in rows),
+                waistDays=sum(r["waist"] is not None for r in rows),
+                intakeDays=period["recordedDays"], validKcalDays=period["valid"]["kcal"],
+                averageKcal=period["mean"]["kcal"],
                 workDays=sum(r["completedSets"] > 0 for r in work), recordedDays=len(work), taskDays=len(tasks),
                 doneTasks=sum(t["status"] == "done" for t in tasks),
                 totalSets=sum(r["totalSets"] for r in work) if work else None,
@@ -161,8 +167,8 @@ def report(store, db, uid, end, days=7):
     """The caller opens one read transaction for a consistent cross-table snapshot."""
     if type(uid) is not int or uid not in (1, 2):
         raise ValueError("请选择有效的档案。")
-    if type(days) not in (str, int) or str(days) not in ("7", "28"):
-        raise ValueError("请选择七天或二十八天。")
+    if type(days) not in (str, int) or str(days) not in ("1", "7", "28"):
+        raise ValueError("请选择单日、七天或二十八天。")
     count = int(days)
     last = date.fromisoformat(day(end))
     first = last - timedelta(days=count-1)
@@ -170,6 +176,8 @@ def report(store, db, uid, end, days=7):
         raise ValueError("请选择有效的历史日期。")
     start = first.isoformat()
     metrics = {r["date"]: r for r in store.records(db, uid, "metrics", start, end)}
+    meals = store.records(db, uid, "meals", start, end)
+    energy = journal.energy_days(db, uid, meals, end, count)
     records = store.records(db, uid, "workouts", start, end)
     by_day = defaultdict(list)
     for record in records:
@@ -186,5 +194,13 @@ def report(store, db, uid, end, days=7):
         when = (first+timedelta(days=offset)).isoformat()
         rows.append(_row(db, uid, when, metrics.get(when, {}), by_day[when], prior,
                          when in tasks, when in reviews))
+        budget = energy[offset]["budget"]
+        if budget["mealCount"] or budget["plans"]:
+            # Date is the navigation key. Keep names, photos, slot identities, meal
+            # versions and user-provided text out of this numeric overview.
+            rows[-1]["nutrition"] = {key: budget[key] for key in
+                ("targets", "targetMode", "actual", "remaining", "available", "reserved", "mealCount",
+                 "status", "estimated", "completeByNutrient", "completed")}
+            rows[-1]["nutrition"]["planCount"] = len(budget["plans"])
     return dict(mode="personal" if uid == 2 else "demo", start=start, end=end, days=count,
                 rows=rows, summary=_summary(rows))

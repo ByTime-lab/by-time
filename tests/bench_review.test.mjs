@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 const window={};
-runInNewContext(readFileSync(new URL('../frontend/bench.js',import.meta.url),'utf8'),{window});
+runInNewContext(readFileSync(new URL('../frontend/bench.js',import.meta.url),'utf8'),{window,crypto:globalThis.crypto,TextEncoder});
 const {analyzeSamples,valid,times}=window.ByTimeBench;
 function pose(height,side=0,standing=false){
   const arm=[];
@@ -64,4 +64,24 @@ test('未标明推起起点时，分段显示整段时间并说明不能区分�
   const known=window.ByTimeBench.repCard({...rep,rise:3.6},0,false);
   assert.match(known,/推起 0.8(?:0)? 秒/);
   assert.match(known,/停顿 0.25 秒/);
+});
+test('原片核对按本机分析编号独立计算，改名可回看，同片长不同画面不通过',async()=>{
+  const bytes=new Uint8Array(4*1024*1024+13);
+  bytes[2]=64;
+  const make=name=>new File([bytes],name,{type:'video/webm'});
+  const proof=window.ByTimeBench.fileProof;
+  const initial=await proof(make('合成片段.webm'),'one');
+  assert.match(initial,/^[a-f0-9]{64}$/);
+  assert.equal(await proof(make('已改名.webm'),'one'),initial);
+  assert.notEqual(await proof(make('合成片段.webm'),'two'),initial);
+  bytes[bytes.length-1]=1;
+  assert.notEqual(await proof(make('合成片段.webm'),'one'),initial);
+  await assert.rejects(proof(make('合成片段.webm'),'one',()=>false));
+});
+test('复盘可按各个已标出的时间点定位，不补造没有标出的推起时间',()=>{
+  const row={start:.2,bottom:1,end:1.8};
+  const card=window.ByTimeBench.repCard(row,0,false);
+  for(const point of [.2,1,1.8])assert.ok(card.includes('data-rv-at="'+point+'"'));
+  assert.equal((card.match(/data-rv-at/g)||[]).length,3);
+  assert.ok(window.ByTimeBench.repCard({...row,rise:1.2},0,false).includes('data-rv-at="1.2"'));
 });

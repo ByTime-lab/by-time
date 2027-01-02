@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import bench_feedback, diary_guard, workout_sets
+from . import bench_feedback, diary_guard, video_evidence, workout_sets
 from .diary_records import KEY_RE, MEALS, fields, numeric, require, title
 from .workout_import import ALIAS_KEYS, key
 
@@ -41,7 +41,7 @@ CREATE TRIGGER IF NOT EXISTS diary_clear_reviews AFTER DELETE ON diary_consent
 BEGIN
  DELETE FROM diary_reviews WHERE user_id=OLD.user_id AND source='diary';
 END;
-"""
+""" + video_evidence.SCHEMA
 for _table in ("diary_reviews", "diary_review_links", "diary_manual_reviews"):
     for _op in ("INSERT", "DELETE", "UPDATE"):
         _ref = "OLD" if _op == "DELETE" else "NEW"
@@ -238,7 +238,8 @@ def _link_identity(data):
     elif data["kind"] == "动作视频":
         # Two clips of the same movement may even have the same duration.
         # A changed timeline requires the user to select the matching set again.
-        subject = (exercise_key(data["name"]), data["duration"], data["view"], data["reps"])
+        subject = (exercise_key(data["name"]), data["duration"], data["view"], data["reps"],
+                   [mark["at"] for mark in data["marks"]])
     else:
         subject = frozenset(exercise_key(m["name"]) for m in data["moves"])
     return data["kind"], subject, data.get("status") == "计划", frozenset(data["recordIds"])
@@ -278,6 +279,12 @@ def save(db, uid, day, rows, *, automatic=False):
             db.execute("""UPDATE diary_review_links SET kind=?,row_id=0
                           WHERE user_id=? AND day=? AND source='diary' AND review_id=?""",
                        (_link_kind(updated), uid, day, rid))
+        elif previous["kind"]=="动作视频" and any(
+                previous.get(k)!=updated.get(k) for k in ("marks","limits","sampleSeconds")):
+            # Wording can change the observation without moving its timeline.
+            # Preserve the user's chosen row, but re-confirm any dependent cue.
+            db.execute("DELETE FROM bench_video_sources WHERE user_id=? AND day=? AND source='diary' AND review_id=?",
+                       (uid,day,rid))
     db.executemany("""INSERT INTO diary_reviews VALUES(?,?,'diary',?,?)
         ON CONFLICT(user_id,day,source,review_id) DO UPDATE SET data=excluded.data""",
                    ((uid, day, r["id"], json.dumps(r, ensure_ascii=False)) for r in rows))
@@ -317,7 +324,11 @@ def _targets(store, db, uid, day):
             label += f" · 主观强度 {intensity} 级"
         if w.get("phase") == "warmup":
             label += " · 热身"
-        if w.get("failed"):
+        if w.get("side"):
+            label += " · 左侧" if w["side"] == "left" else " · 右侧"
+        if w.get("failedReps"):
+            label += f" · 未完成 {w['failedReps']} 次"
+        elif w.get("failed"):
             label += " · 未完成"
         detail = {}
         if bench_feedback.eligible(w) and w.get("completedSets"):
@@ -395,7 +406,8 @@ def _links(db, uid, day, targets):
         if data["kind"] == "动作视频":
             extra["unlinked"] = detached
             if data["name"] == "平板卧推":
-                extra["suggestedSeconds"] = None if detached else bench_feedback.suggested_seconds(data)
+                visible = data["reps"] or data["marks"]
+                extra["suggestedSeconds"] = bench_feedback.suggested_seconds(data) if visible and not detached else None
         result.append({**data, "source": source, "linked": ids, "via": via, "detached": detached, **extra})
     return result
 
@@ -411,9 +423,54 @@ def verify_source(store, db, uid, source, day, name, *, feedback=False):
     entry = next((r for r in _links(db, uid, day, targets) if r["source"] == source["source"]
                   and r["id"] == source["id"]), None)
     require(entry and entry["kind"] == "动作视频" and exercise_key(entry["name"]) == exercise_key(name)
-            and not entry["detached"] and (feedback or entry["reps"] and not entry["linked"]),
+            and not entry["detached"] and ((entry["reps"] or entry["marks"]) if feedback else
+                                            entry["reps"] and not entry["linked"]),
             "请选择对应的动作分析，已关联的记录无需再添加。")
     return entry
+
+
+def _save_video(db, uid, day, targets, payload):
+    """Store the markers and optional user-selected row together, never a workout."""
+    from datetime import date
+    fields(payload, ("date", "clip", "id", "evidence", "rowId", "revision"), ("clip", "id"))
+    require(day <= date.today().isoformat(), "不能将视频记在未来。")
+    clip = payload["clip"]
+    validate_video(clip)
+    require(clip["reps"] and clip["name"] == "平板卧推", "请至少确认一次完整卧推。")
+    rid = _key(payload["id"])
+    identity = (uid, day, rid)
+    require(not db.execute("SELECT 1 FROM diary_video_tombstones WHERE user_id=? AND day=? AND review_id=?",
+                           identity).fetchone(), "这份分析已删除，请重新选择视频。")
+    row = dict(id=rid, kind="动作视频", state="仅分析", recordIds=[], summary="卧推逐次复盘",
+               limits="依据画面时间点，不能判断触胸、负重或动作是否合格。", **clip)
+    proof = video_evidence.annotate(row, payload["evidence"]) if "evidence" in payload else None
+    if proof:
+        require(not db.execute("""SELECT 1 FROM diary_local_video_refs WHERE user_id=? AND day<>? AND review_id=?
+                                   UNION ALL SELECT 1 FROM diary_video_tombstones WHERE user_id=? AND day<>? AND review_id=?""",
+                               identity + identity).fetchone(), "本次分析已用于其他日期，请先核对原记录。")
+    target = payload.get("rowId")
+    require(("rowId" in payload) == ("revision" in payload))
+    if "rowId" in payload:
+        require(type(target) is int and isinstance(payload["revision"], str)
+                and any(v["id"] == target and _compatible(row, v) for v in targets["work"]),
+                "请选择当天已记录的对应卧推组。")
+    # A lost response may be retried with the pre-save revision. Never replay a
+    # previous assignment onto a clip that was subsequently detached or relinked.
+    previous = db.execute("""SELECT r.data, l.row_id FROM diary_reviews r
+        LEFT JOIN diary_review_links l USING(user_id,day,source,review_id)
+        WHERE r.user_id=? AND r.day=? AND r.source='local' AND r.review_id=?""", identity).fetchone()
+    if previous:
+        require(json.loads(previous[0]) == row and proof == video_evidence.existing(db, *identity)
+                and (target is None or previous[1] == target), "已保存的分析或对应组有变化，请重新打开。")
+        return
+    if target is not None:
+        require(payload["revision"] == _revision(db, uid, day, targets), "记录已变化，请重新选择对应组。")
+    db.execute("INSERT INTO diary_reviews VALUES(?,?,'local',?,?)",
+               (*identity, json.dumps(row, ensure_ascii=False)))
+    if proof:
+        db.execute("INSERT INTO diary_local_video_refs VALUES(?,?,'local',?,?)", (*identity, proof))
+    if target is not None:
+        db.execute("INSERT INTO diary_review_links VALUES(?,?,'local',?,'work',?)", (*identity, target))
 
 
 def dispatch(store, db, uid, action, payload):
@@ -422,25 +479,15 @@ def dispatch(store, db, uid, action, payload):
     day = valid_day(payload.get("date"))
     targets = _targets(store, db, uid, day)
     if action == "reviews":
-        fields(payload, ("date",))
+        fields(payload, ("date", "checkVideo"))
+        if "checkVideo" in payload:
+            query = payload["checkVideo"]
+            require(isinstance(query, dict))
+            review = next((v for v in _links(db, uid, day, targets)
+                           if v["id"] == query.get("id") and v["source"] == query.get("source")), None)
+            return video_evidence.check(db, uid, day, query, review, _revision(db, uid, day, targets))
     elif action == "review-video":
-        from datetime import date
-        fields(payload, ("date", "clip", "id"), ("clip", "id"))
-        require(day <= date.today().isoformat(), "不能将视频记在未来。")
-        clip = payload["clip"]
-        validate_video(clip)
-        require(clip["reps"] and clip["name"] == "平板卧推", "请至少确认一次完整卧推。")
-        # A retry with the same client id never duplicates a clip.
-        rid = _key(payload["id"])
-        require(not db.execute("SELECT 1 FROM diary_video_tombstones WHERE user_id=? AND day=? AND review_id=?",
-                               (uid, day, rid)).fetchone(), "这份分析已删除，请重新选择视频。")
-        row = dict(id=rid, kind="动作视频", state="仅分析", recordIds=[], summary="卧推逐次复盘",
-                   limits="依据画面时间点，不能判断触胸、负重或动作是否合格。", **clip)
-        db.execute("INSERT OR IGNORE INTO diary_reviews VALUES(?,?,'local',?,?)",
-                   (uid, day, rid, json.dumps(row, ensure_ascii=False)))
-        previous = db.execute("SELECT data FROM diary_reviews WHERE user_id=? AND day=? AND source='local' AND review_id=?",
-                              (uid, day, rid)).fetchone()
-        require(json.loads(previous[0]) == row, "已保存的时间点与本次不同，请另存。")
+        _save_video(db, uid, day, targets, payload)
     else:
         keys = ("date", "source", "id", "revision")
         fields(payload, (*keys, "rowId") if action == "review-link" else keys, keys)
@@ -473,7 +520,11 @@ def dispatch(store, db, uid, action, payload):
                 db.execute("INSERT OR REPLACE INTO diary_review_links VALUES(?,?,?,?,?,?)", (*where, kind, 0))
     from . import diary_assistant
     items = _links(db, uid, day, targets)
+    refs = {r[0] for r in db.execute("SELECT review_id FROM diary_local_video_refs WHERE user_id=? AND day=?",
+                                     (uid, day))}
     for item in items:
+        if item["source"] == "local" and item["kind"] == "动作视频":
+            item["localMatch"] = item["id"] in refs
         choices = targets[_link_kind(item)]
         item["candidates"] = [v["id"] for v in choices if _compatible(item, v)]
     return {"date": day, "targets": targets, "items": items,

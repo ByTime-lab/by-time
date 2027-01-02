@@ -107,6 +107,7 @@ def desktop_temporary_directory(directory):
 
 class DesktopHandler(Handler):
     timeout = 20
+    desktop_chat = True
 
     def log_message(self, format, *args):
         pass
@@ -140,14 +141,14 @@ class DesktopHTTPServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def desktop_service(paths, port, store=None, relay=None):
+def desktop_service(paths, port, store=None, relay=None, *, handler=DesktopHandler):
     try:
-        server = DesktopHTTPServer(("127.0.0.1", port), DesktopHandler)
+        server = DesktopHTTPServer(("127.0.0.1", port), handler)
     except OSError as error:
         raise StartupError("port") from error
     with server:
         server.diary_relay = relay or BrowserRelay()
-        server.RequestHandlerClass = partial(DesktopHandler, store=store or Store(paths.database), cache_dir=paths.cache)
+        server.RequestHandlerClass = partial(handler, store=store or Store(paths.database), cache_dir=paths.cache)
         service = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, name="ByTimeDesktopHTTP")
         service.start()
         try:
@@ -174,7 +175,7 @@ def has_webview2():
     return False
 
 
-def show_window(paths, port):
+def show_window(paths, port, *, handler=DesktopHandler):
     if sys.platform != "win32":
         raise StartupError("platform")
     if not has_webview2():
@@ -190,12 +191,14 @@ def show_window(paths, port):
     icon = WEB / "brand.ico"
     store = Store(paths.database)
     relay = BrowserRelay()
-    with desktop_service(paths, port, store, relay) as url:
+    with desktop_service(paths, port, store, relay, handler=handler) as url:
         window = webview.create_window("步时", url, width=1240, height=850, min_size=(460, 640),
                                       background_color="#111312", text_select=True)
         companion = Companion(cache_subdirectory(paths.cache, "step-window.json"), url)
         reminders = DesktopReminders(store, companion)
         diary = DesktopDiary(store, paths.cache, url, relay=relay)
+        # Notifications read connection freshness only. They cannot initiate a sync.
+        store.reminder_sync_status = diary.snapshot
         def open_private_diary():
             # Only the existing loopback UI, never an address from script arguments.
             import webbrowser
@@ -208,7 +211,9 @@ def show_window(paths, port):
             return webbrowser.open_new_tab("https://chatgpt.com/")
 
         window.expose(companion.pet_sync, companion.pet_toggle, companion.pet_status, reminders.reminder_profile,
-                      open_private_diary, open_assistant, diary.auto_diary)
+                      open_private_diary, open_assistant, diary.auto_diary, diary.estimate_meal_photo,
+                      diary.cancel_meal_photo, diary.send_training_text, diary.lift_video,
+                      diary.review_lift, diary.cancel_lift_review)
         window.events.before_show += lambda: attach_tray(window, companion, reminders)
         # The tray gets first refusal on the close button. Only a real exit
         # should dispose the authenticated WebView before the main form closes.
@@ -277,7 +282,7 @@ def desktop_diagnostics(log_file):
             logging.disable(previous_level)
 
 
-def main(argv=None):
+def main(argv=None, *, handler=None):
     parser = DesktopArguments(prog="步时", description="打开步时桌面版。", allow_abbrev=False)
     parser.add_argument("--port", type=desktop_port, default=DESKTOP_PORT)
     parser.add_argument("--data-dir", help="存放步时数据的目录。")
@@ -291,7 +296,10 @@ def main(argv=None):
         with desktop_temporary_directory(paths.temporary):
             log_file = cache_subdirectory(paths.cache, "desktop.log")
             with desktop_diagnostics(log_file):
-                show_window(paths, args.port)
+                if handler is None:
+                    show_window(paths, args.port)
+                else:
+                    show_window(paths, args.port, handler=handler)
     except StartupError as error:
         show_error(str(error))
         return 1

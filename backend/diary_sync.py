@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS diary_training_holds(
  user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
  day TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+-- Only remember whether the agreed slot carried an explicit duration.
+-- A reduced projection cannot prove a subsequent removal of that value.
+CREATE TABLE IF NOT EXISTS diary_window_baseline(
+ user_id INTEGER NOT NULL REFERENCES diary_consent(user_id) ON DELETE CASCADE,
+ day TEXT NOT NULL, PRIMARY KEY(user_id,day)
+);
 CREATE TABLE IF NOT EXISTS diary_work_splits(
  user_id INTEGER NOT NULL REFERENCES diary_auto(user_id) ON DELETE CASCADE,day TEXT NOT NULL,
  actual INTEGER PRIMARY KEY REFERENCES workouts(id) ON DELETE CASCADE,
@@ -62,6 +68,9 @@ for _event, _row in (("INSERT","NEW"),("DELETE","OLD")):
     END;
     """
 EMPTY="absent"
+# A comparable snapshot can still have the old, inseparable daily meal total.
+# Keep this local-only tag distinct from EMPTY (retry) and from a clean digest.
+LEGACY_MEALS="legacy-meals:"
 
 
 def stamp():
@@ -189,7 +198,7 @@ def match_value(kind,v):
 def workout_identity(v):
     """Loose link only for first contact with legacy rows missing exercise details."""
     core = ("name", "phase", "measure", "sets", "completedSets", "reps", "kg", "seconds",
-            "distanceM", "perSide", "failed")
+            "distanceM", "perSide", "failed", "side", "failedReps")
     return digest([v.get(k) for k in core])
 
 
@@ -202,10 +211,11 @@ def check_review_collisions(db, uid, day, fresh, reviews, local_hidden, remote_h
     cloud_slots = {by_slot.get(rid) for k, rid in remote_hidden if k == "meal"}
     local_slots = set()
     if any(k == "meal" for k, _ in local_hidden):
-        for stable, name in db.execute("""SELECT i.stable_id, m.name FROM meals m JOIN diary_identity i
+        for stable, revision, name in db.execute("""SELECT i.stable_id, v.revision, m.name FROM meals m
+            JOIN meal_revisions v ON v.meal_id=m.id LEFT JOIN diary_identity i
             ON m.user_id=i.user_id AND i.kind='meal' AND i.local_id=CAST(m.id AS TEXT)
             WHERE m.user_id=? AND m.date=?""", (uid, day)):
-            if ("meal", stable) in local_hidden:
+            if ("meal", records.hidden_meal_key(stable, revision)) in local_hidden:
                 local_slots.add(records.meal_plans.canonical_slot(name, None))
     buckets = {}
     held = False
@@ -625,8 +635,26 @@ def preview_apply(store,db,uid,day,pulls,analysis):
         db.execute("RELEASE validate_diary")
 
 
+def has_window(db,uid,plan):
+    if any(p["kind"]=="slot" and p["id"]=="training" and
+           any(v and "minutes" in v for v in (p["local"],p["cloud"])) for p in plan["pairs"]):
+        return True
+    return bool(db.execute("SELECT 1 FROM diary_window_baseline WHERE user_id=? AND day=?",
+                           (uid,plan["date"])).fetchone())
+
+
+def remember_window(db,uid,day,value):
+    if value and "minutes" in value:
+        db.execute("INSERT OR IGNORE INTO diary_window_baseline VALUES(?,?)",(uid,day))
+    else:
+        db.execute("DELETE FROM diary_window_baseline WHERE user_id=? AND day=?",(uid,day))
+
+
 def check_manual_steps(db,uid,config,plans):
     """A manual bundle cannot attach a timed correction or a new step link."""
+    if "schedule" in config["scopes"]:
+        require(not any(has_window(db,uid,plan) for plan in plans),
+                "手动交换无法核对单日训练时长，请改用自动同步，或取消勾选日程。")
     if "training" not in config["scopes"]:
         return
     for plan in plans:
@@ -708,6 +736,15 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
             state["reviews"]=plan["reviews"]
         if device:
             state["auto"]=device
+            if "training" in config["scopes"] and "retryMetadata" in plan:
+                state["retryMetadata"]=plan["retryMetadata"]
+                if plan.get("failedRetries"):
+                    state["failedRetries"]=plan["failedRetries"]
+            if plan.get("attemptDetails"):
+                state["attemptDetails"]=True
+            if plan.get("trainingMinutes") and any(kind=="slot" and lid=="training"
+                                                    for kind,lid,*_ in bases):
+                state["trainingMinutes"]=True
             if training_steps and "training" in config["scopes"]:
                 if plan.get("stepCorrections"):
                     state["stepCorrections"] = plan["stepCorrections"]
@@ -720,6 +757,8 @@ def stage(store,db,uid,config,plans,choices,*,device=None,assistant=False,traini
             if plan.get("releaseRead"):
                 state["releaseRead"]=True
         state["partial"]=plan.get("partial",False) or "check-meals" in plan["warnings"]
+        if "meals" in config["scopes"] and plan["version"] and "legacy-meals" in plan["warnings"]:
+            state["legacyMeals"]=True
         require(len(encode(pushes).encode())<330000,"这一天的内容较多，请分开选择同步类别。")
         db.execute("INSERT INTO diary_outbox VALUES(?,?,?,?)",(uid,batch,day,encode(state)))
     return outgoing(store,db,uid,batch,True,check_fresh=False) if plans else {"batch":None,"days":[]}
@@ -765,6 +804,57 @@ def outgoing(store,db,uid,batch,confirmed,*,check_fresh=True):
     return packet
 
 
+def before_handoff(store,db,config,request):
+    """Last local check before a queued upload, including a repeated browser poll."""
+    if request.get("action")!="upload":
+        return
+    from . import diary_auto as auto
+    args=request.get("args",{})
+    require(isinstance(args,dict))
+    if "operation" in args and ("failedSetRetry" in request or "failedRetries" in request):
+        raise auto.LinkError("editing")
+    if args.get("operation")=="confirmedPhotoMeal":
+        # A withdrawn photo confirmation expects the existing per-meal
+        # failure path. Never turn it into a generic retry.
+        from . import diary_photo_dispatch
+        diary_photo_dispatch.before_send(db,args)
+        return
+    try:
+        require(config and request.get("device")==config["device"] and request.get("account")==config["account"])
+        if args.get("operation")=="policy":
+            pending=auto.pending_policy(db)
+            require(pending and args==dict(operation="policy",confirm=True,previous=auto.scope_of(config),**pending))
+            return
+        require(not auto.pending_policy(db))
+        if args.get("operation")=="review":
+            from . import diary_assistant
+            pending=db.execute("SELECT * FROM diary_decision WHERE user_id=? AND state='queued'",(auto.UID,)).fetchone()
+            require(pending and encode(diary_assistant.approved_decision(store,db,config,pending))==encode(args))
+            return
+        batch=args.get("batch")
+        require(isinstance(batch,str) and "operation" not in args)
+        rows=db.execute("SELECT day,state FROM diary_outbox WHERE user_id=? AND batch=?",
+                        (auto.UID,batch)).fetchall()
+        require(len(rows)==1)
+        day,raw=rows[0]
+        state=json.loads(raw)
+        require(day>=config["first"] and state.get("auto")==config["device"]
+                and state.get("config")==auto.one(config,day))
+        if state.get("failedRetries"):
+            from . import diary_failed_set
+            require(type(request.get("failedSetRetry")) is int and request["failedSetRetry"]==1 and
+                    state["failedRetries"]==request.get("failedRetries") and
+                    auto.features(db).get("failedSetRetry") is True and
+                    diary_failed_set.verify_intents(db,auto.UID,day,state))
+        else:
+            require("failedSetRetry" not in request and "failedRetries" not in request)
+        require(encode(outgoing(store,db,auto.UID,batch,True))==encode(args))
+    except (KeyError,TypeError,ValueError,OverflowError) as exc:
+        # Keep the exact outbox for the next version comparison. An older
+        # in-flight packet may even have been accepted before its reply was lost.
+        raise auto.LinkError("editing") from exc
+
+
 def needs_workout_readback(state):
     # Only plan mutations can materialize extra actuals or new remainder IDs.
     # Editing the load of a completed workout leaves the representation alone.
@@ -788,6 +878,7 @@ def acknowledge(store,db,uid,obj):
     require(isinstance(batch,str) and KEY_RE.fullmatch(batch) and isinstance(obj.get("receipts"),list)
             and 0<len(obj["receipts"])<=31)
     done,stale,missing=[],[],[]
+    review={}
     for receipt in obj["receipts"]:
         fields(receipt,("date","version","status","batch"),("date","version","status","batch"))
         day=valid_day(receipt["date"])
@@ -807,10 +898,17 @@ def acknowledge(store,db,uid,obj):
                 receipt["version"]!=state["version"]+int(bool(state["pushes"]))):
             stale.append(day)
             db.execute("UPDATE diary_head SET fingerprint=? WHERE user_id=? AND day=?",(EMPTY,uid,day))
+            if state.get("auto") and state.get("failedRetries") and receipt["status"]=="stale":
+                # A lost acceptance followed by a journal correction can also
+                # produce this receipt. Keep the batch number for read-back.
+                continue
         else:
             consume_step_links(db,uid,day,state)
             records.apply_day(store,db,uid,day,state["pulls"],cfg["analysis"])
             if "schedule" in cfg["scopes"] and "trainingTimeHeld" in state:
+                if not state.get("auto") and state["trainingTimeHeld"]:
+                    # An independent manual review now owns the unresolved slot.
+                    db.execute("DELETE FROM diary_auto_window_wait WHERE user_id=? AND day=?",(uid,day))
                 hold_training(db,uid,day,state["trainingTimeHeld"])
             if "reviews" in state:
                 diary_reviews.save(db,uid,day,state["reviews"],automatic=bool(state.get("auto")))
@@ -825,6 +923,8 @@ def acknowledge(store,db,uid,obj):
                 storage_day="profile" if kind=="setting" else day
                 db.execute("DELETE FROM diary_base WHERE user_id=? AND day=? AND kind=? AND local_id=?",
                            (uid,storage_day,kind,lid))
+                if kind=="slot" and lid=="training" and state.get("trainingMinutes"):
+                    remember_window(db,uid,day,shaped.get((kind,lid)))
                 if signature!=EMPTY:
                     # Store only hashes in the long-lived baseline, never archived medical or meal values.
                     require((kind,lid) in shaped,"本机无法完整表示这条日记，已撤回本次写入。")
@@ -842,14 +942,27 @@ def acknowledge(store,db,uid,obj):
             # A timed session may project a grouped actual into individual
             # steps plus a remainder, with the same acknowledged version.
             # Never mark that projection as read before seeing it.
+            if not state.get("auto"):
+                # A receipt acknowledges the submitted delta only. A cloud
+                # projection can still split a grouped set at the same version.
+                for reason,needed in (("training",needs_workout_readback(state)),
+                                      ("trainingTime",state.get("trainingTimeHeld")),
+                                      ("legacyMeals",state.get("legacyMeals")),
+                                      ("remaining",state.get("partial"))):
+                    if needed:
+                        review.setdefault(reason,[]).append(day)
             if needs_workout_readback(state):
                 state["partial"]=True
+            fingerprint=EMPTY
+            if not state.get("partial") and not state.get("releaseRead"):
+                fingerprint=local_digest(shaped,blocked,day)
+                if state.get("legacyMeals"):
+                    fingerprint=LEGACY_MEALS+fingerprint
             db.execute("INSERT OR REPLACE INTO diary_head VALUES(?,?,?,?,?,?)",
-                       (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],
-                        EMPTY if state.get("partial") or state.get("releaseRead") else local_digest(shaped,blocked,day),stamp()))
+                       (uid,day,sync_scope(cfg,state.get("assistant",False)),receipt["version"],fingerprint,stamp()))
             done.append(day)
         db.execute("DELETE FROM diary_outbox WHERE user_id=? AND batch=? AND day=?",(uid,batch,day))
-    return dict(done=done,stale=stale,already=missing,pending=status(db,uid)["pending"])
+    return dict(done=done,stale=stale,already=missing,review=review,pending=status(db,uid)["pending"])
 
 
 def dispatch(store,db,uid,action,payload):

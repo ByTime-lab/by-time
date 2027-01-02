@@ -24,13 +24,25 @@
     if (row.unknownSets) return row.knownVolume == null ? '负重未知' : '已知 '+unit(row.knownVolume, '公斤');
     return row.volume == null ? '—' : unit(row.volume, '公斤');
   }
+  function food(row) {
+    const d=row.nutrition;
+    if(!d)return '';
+    const consumed=!d.mealCount?'未记餐':d.actual.kcal==null?'摄入待补':
+      (d.completeByNutrient.kcal?'实吃 ':'已知 ')+unit(d.actual.kcal,'千卡')+
+      (d.estimated?' · 估算':'')+(d.completed?'':' · 未记完');
+    const amount=d.available.kcal;
+    const balance=amount==null?'':(d.targetMode==='自动'?' · 估算':' · ')+
+      (amount<0?'超出 ':d.planCount?'可安排 ':'剩余 ')+unit(Math.abs(amount),'千卡');
+    return consumed+(d.planCount?' · 预留 '+unit(d.reserved.kcal,'千卡'):'')+balance;
+  }
   function describe(row) {
     return [dateText(row.date,true), status(row),
       row.totalSets == null ? '无训练记录' : `完成 ${row.completedSets} 组，清单共 ${row.totalSets} 组，正式 ${row.formalSets} 组`,
       row.failedSets ? row.failedSets+' 组未成功' : '',
       row.volume != null || row.unknownSets ? '正式组量 '+volume(row) : '',
       row.unknownSets ? row.unknownSets+' 组缺少负重' : '',
-      '睡眠 '+unit(row.sleep,'小时'), '体重 '+unit(row.weight,'公斤')].filter(Boolean).join('，');
+      '睡眠 '+unit(row.sleep,'小时'), '体重 '+unit(row.weight,'公斤'),
+      row.waist!=null?'腰围 '+unit(row.waist,'厘米'):'',food(row)].filter(Boolean).join('，');
   }
   function head(data, today) {
     const {start,end,days,summary:s} = data;
@@ -40,12 +52,12 @@
     const previous = start==='1900-01-01';
     return `<header class="at-head">
       <div><h2>训练与恢复</h2><span class="fx-mode-badge">${data.mode === 'demo' ? '演示数据' : '个人档案'}</span></div>
-      <div class="at-spans" role="group" aria-label="对照天数">${[7,28].map(n =>
-        button('span', n+' 天', `data-at-span="${n}" aria-pressed="${selected(days===n)}"`)).join('')}</div>
+      <div class="at-spans" role="group" aria-label="对照天数">${[1,7,28].map(n =>
+        button('span', n===1?'单日':n+' 天', `data-at-span="${n}" aria-pressed="${selected(days===n)}"`)).join('')}</div>
     </header>
     <div class="at-toolbar">
       ${button('earlier','‹', 'aria-label="前一时段"'+(previous ? ' disabled' : ''))}
-      ${button('calendar',`<b>${dateText(start,true)} 至 ${dateText(end,start.slice(0,4)!==end.slice(0,4))}</b>⌄`,
+      ${button('calendar',`<b>${dateText(start,true)}${days===1?'':' 至 '+dateText(end,start.slice(0,4)!==end.slice(0,4))}</b>⌄`,
         'aria-label="选择截止日期" aria-expanded="false"')}
       ${button('later','›','aria-label="后一时段"'+(end===today ? ' disabled' : ''))}
       ${button('today','今天')}
@@ -55,16 +67,19 @@
       <button type="submit">查看</button>
     </form>
     <p class="at-summary">${s.recordedDays?`<span>训练 <b>${s.workDays}</b> 天</span>`:''}<span>${count}</span>
-      <span>${checks}</span><span>${sleep}</span></p>`;
+      <span>${checks}</span><span>${sleep}</span>
+      ${s.intakeDays?`<span>饮食有效 ${s.validKcalDays} 天 · 日均 ${s.averageKcal==null?'—':unit(s.averageKcal,'千卡')}</span>`:''}</p>`;
   }
 
   // Each lane uses its own labelled scale. Only consecutive measured days are
   // joined, and a measured zero is drawn as a dot on the baseline.
   function lane(rows, key, title, unitName, counts) {
-    const values = rows.map(row => row[key]);
+    const energy=key==='kcal';
+    const values = rows.map(row => energy?row.nutrition?.actual.kcal:row[key]);
     const present = values.filter(v => v!=null);
-    let low=0, high=Math.max(1,...present);
-    if (key==='weight' && present.length) {
+    const planned = energy?rows.map(r=>r.nutrition?.reserved.kcal||0):[];
+    let low=0, high=Math.max(1,...present,...planned);
+    if ((key==='weight'||key==='waist') && present.length) {
       low = Math.floor(Math.min(...present)-0.5);
       high = Math.ceil(Math.max(...present)+0.5);
     }
@@ -72,7 +87,17 @@
     const y = v => (high-v)/(high-low)*100;
     const bars = key==='totalSets' || key==='volume';
     let marks = '';
-    if (bars) {
+    if(energy){
+      marks=rows.map((row,i)=>{
+        const d=row.nutrition;
+        if(!d)return '';
+        const v=values[i], held=planned[i];
+        const actual=v==null?(d.mealCount?'<i class="at-missing">?</i>':''):
+          `<i class="${v===0?'at-zero':'at-real'}" data-full="${d.completeByNutrient.kcal}" style="height:${100-y(v)}%"></i>`;
+        const reservation=held?`<i class="at-scheduled" data-at-reserved style="height:${100-y(held)}%"></i>`:'';
+        return `<i class="at-mark" style="left:${x(i)}%">${actual}${reservation}</i>`;
+      }).join('');
+    }else if (bars) {
       marks = rows.map((row,i) => {
         const v=values[i];
         if (v==null) return row.unknownSets && key==='volume'
@@ -93,8 +118,8 @@
       marks = `<svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="${paths}"
         fill="none" stroke="currentColor" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>${dots}`;
     }
-    const scale = present.length ? `<span>${num(high)}</span><span>${num(low)}</span>` : '';
-    const muted = present.length || key==='volume' && rows.some(r=>r.unknownSets) ? '' : '<span class="at-absent">暂无记录</span>';
+    const scale = present.length||planned.some(Boolean) ? `<span>${num(high)}</span><span>${num(low)}</span>` : '';
+    const muted = marks&&energy||present.length||key==='volume'&&rows.some(r=>r.unknownSets) ? '' : '<span class="at-absent">暂无记录</span>';
     return {
       label: `<div class="at-label at-${key}"><b>${title}</b><small>${unitName} · ${counts}天</small></div>`,
       line: `<div class="at-lane at-${key}" data-at-lane="${key}"><div class="at-plot">${marks}${muted}</div></div>`,
@@ -109,6 +134,8 @@
       lane(rows,'sleep','睡眠','小时',s.sleepDays),
       lane(rows,'weight','体重','公斤',s.weightDays)
     ];
+    if(s.waistDays)lanes.push(lane(rows,'waist','腰围','厘米',s.waistDays));
+    if(rows.some(r=>r.nutrition))lanes.push(lane(rows,'kcal','能量','千卡',s.intakeDays));
     const dates = rows.map(r => {
       const text = Number(r.date.slice(8));
       const summary=esc(describe(r));
@@ -128,7 +155,8 @@
         </div></div>
         <div class="at-scales" aria-hidden="true">${lanes.map(l=>l.scale).join('')}</div>
       </div>
-      <div class="at-key"><span>实际</span><span>待完成</span><span>零值</span><span>空白未记录</span>${rows.some(r=>r.unknownSets)?'<span>？缺负重</span>':''}
+      <div class="at-key"><span>实际</span><span>${rows.some(r=>r.nutrition?.planCount)?'待完成或预留':'待完成'}</span><span>零值</span><span>空白未记录</span>${rows.some(r=>r.unknownSets)?'<span>？缺负重</span>':''}
+      ${rows.some(r=>r.nutrition?.mealCount&&!r.nutrition.completeByNutrient.kcal)?'<span>浅色为已知小计，？待补能量</span>':''}
       ${days===28 ? '<span class="at-scroll-hint">左右滑动查看更多</span><span class="at-symbols">✓ 完成　◐ 进行　○ 待练　– 跳过</span>' : ''}</div>
     </section>`;
   }
@@ -142,12 +170,13 @@
     const phase = row.phase==='warmup' ? '热身' : row.phase==='mobility' ? '活动度' :
       row.setRole==='top' ? '顶单' : row.setRole==='backoff' ? '回退' : '正式';
     const dose = row.measure==='reps' ?
-      (row.weight==null ? '负重未知' : unit(row.weight,'公斤'))+' × '+(row.perSide?'每侧 ':'')+unit(row.reps,'次') :
+      (row.weight==null ? '负重未知' : unit(row.weight,'公斤'))+' × '+
+        (row.perSide?'每侧 ':row.side==='left'?'左侧 ':row.side==='right'?'右侧 ':'')+unit(row.failed?0:row.reps,'次') :
       [row.durationSeconds!=null && unit(row.durationSeconds,'秒'),row.distanceMeters!=null && unit(row.distanceMeters,'米'),
        row.minutes!=null && unit(row.minutes,'分钟')].filter(Boolean).join(' · ') || '活动记录';
     const progress = row.failed ? '未成功' : row.sets>1 ? `${row.completedSets}/${row.sets} 组` :
       row.completedSets ? '已完成' : '待完成';
-    return {phase,dose,progress};
+    return {phase,dose,progress:row.failedReps?(row.failed?'':progress+' · ')+'未完成 '+unit(row.failedReps,'次'):progress};
   }
   function timing(row,ctx) {
     // The local squat editor retains durations only. Do not derive absolute
@@ -202,6 +231,7 @@
     const facts = [['完成 / 安排',total],['正式组量',volume(item)],
       ['睡眠',item.sleep==null ? '—' : unit(item.sleep,'小时')],
       ['体重',item.weight==null ? '—' : unit(item.weight,'公斤')]];
+    if(item.waist!=null)facts.push(['腰围',unit(item.waist,'厘米')]);
     const extra = [item.formalSets!=null && '正式 '+unit(item.formalSets,'组'),
       item.failedSets>0 && unit(item.failedSets,'组')+'未成功',
       item.unknownSets>0 && unit(item.unknownSets,'组')+'缺负重',
@@ -211,9 +241,10 @@
     const review = move?.videos ? '视频分析 '+move.videos : move?.reviewCount ? '动作分析 '+move.reviewCount : '当日分析 '+item.reviewCount;
     return `<div class="at-date">
       ${button('prev','‹','aria-label="前一天"'+(item.date===data.start?' disabled':''))}
-      <h3>${dateText(item.date)}</h3>${button('next','›','aria-label="后一天"'+(item.date===data.end?' disabled':''))}
+      <h3>${dateText(item.date,true)}</h3>${button('next','›','aria-label="后一天"'+(item.date===data.end?' disabled':''))}
       <span>${task}</span></div>
       <div class="at-facts" aria-live="polite">${facts.map(([k,v])=>`<div><small>${k}</small><strong>${v}</strong></div>`).join('')}</div>
+      ${item.nutrition?button('food',`<span>${food(item)}</span><b>查餐食 ›</b>`):''}
       ${extra.length ? `<p class="at-extra">${extra.join(' · ')}</p>` : ''}
       ${moveControls(item,move,record,ctx)}
       <div class="at-actions">
@@ -309,7 +340,8 @@
           <details class="at-method"><summary>如何计算</summary>
           <p>安排取当天训练清单的总组数，包含直接记入的实绩，不代表最初计划。手动勾选任务不会增加完成组数，失败尝试不计入安排或完成。</p>
           <p>正式组量只计算已完成的正式计次组，按负重 × 次数 × 组数相加，按侧动作计双侧。缺负重时只列已知小计，不画总量。对比采用此前最近一天同动作、同次数、同组别、同侧别的最高已知负重。</p>
-          <p>各行独立刻度，天数为有该项记录的天数。睡眠按有时长记录的天数求平均。体重按记录日期展示，未记录测量时段。空白表示缺少相应数据。</p></details>`;
+          <p>各行独立刻度，天数为有该项记录的天数。睡眠按有时长记录的天数求平均。体重、腰围按记录日期展示，未记录测量时段。空白表示缺少相应数据。</p>
+          <p>能量按实吃记录显示。只有确认记完且能量完整的日期参与日均。预留另用斜纹显示，不计入摄入。</p></details>`;
         choose(date,id,focus);
       } catch {
         if (live() && turn===ticket) {
@@ -374,7 +406,9 @@
       if (op==='prev' || op==='next') return choose(offset(item.date,op==='prev'?-1:1),null,'[data-at-op='+op+']');
       if (op==='span') {
         const days=Number(b.dataset.atSpan);
-        const end=view.end<earliest(days) ? earliest(days) : view.end;
+        // Keep the chosen day in the narrowed window, including older measurements.
+        const fittingEnd=offset(item.date,days-1);
+        const end=view.end<earliest(days)?earliest(days):view.end>fittingEnd?fittingEnd:view.end;
         return load(end,days,item.date,view.id,'[data-at-span="'+days+'"]');
       }
       if (op==='earlier' || op==='later' || op==='today') {
@@ -391,6 +425,10 @@
       if (op==='diary') {
         window.ByTimeTraining.selectDate(ctx,item.date);
         return ctx.navigate('training');
+      }
+      if(op==='food'){
+        window.ByTimeNutrition.selectDate(ctx,item.date,'details',{days:view.days,end:view.end});
+        return ctx.navigate('nutrition');
       }
       if (op==='review' && ctx.mode==='personal') {
         const ids=move?.reviewCount ? move.rows.map(r=>r.id).join(',') : '';
@@ -432,8 +470,17 @@
         window.ByTimeFeatures.open(training?'edit-workout':'edit-metric',ctx,id);
       }
     });
-    load(view.end,view.days,view.date,view.id);
+    const back=view.backToFood;
+    delete view.backToFood;
+    load(view.end,view.days,view.date,view.id,back?'[data-at-op=food]':null).then(()=>{
+      if(back&&live())find('[data-at-op=food]')?.scrollIntoView({block:'center'});
+    });
+  }
+  function focusNutrition(ctx,date,days,end){
+    const id=selection?.mode===ctx.mode&&selection.date===date?selection.id:null;
+    selection={mode:ctx.mode,today:ctx.state.today,date,id,end,days,backToFood:true};
+    ctx.navigate('insights');
   }
   const findReviewDialog=()=>document.querySelector('dialog.rv-reading[open]');
-  window.ByTimeActivityTrends=Object.freeze({mount});
+  window.ByTimeActivityTrends=Object.freeze({mount,focusNutrition});
 })();

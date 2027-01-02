@@ -33,6 +33,20 @@ class DailyTests(TestCase):
         self.state['workouts'][0].update(completedSets=3, done=True)
         self.assertEqual(self.at(19, 30)['current'], 'dinner')
 
+    def test_meal_detail_link_belongs_to_one_actual_entry_on_this_day(self):
+        def lunch():
+            return next(t for t in self.at(12)['items'] if t['key'] == 'lunch')
+        self.state['meals'] = [dict(date=self.day, name='中餐', id=11),
+                               dict(date='2000-01-01', name='午饭', id=12),
+                               dict(date=self.day, name='早饭', id=13)]
+        self.assertEqual(lunch()['mealId'], 11)
+        self.state['meals'].append(dict(date=self.day, name='午餐', id=14))
+        self.assertIsNone(lunch().get('mealId'))
+        self.assertTrue(lunch()['actual'])
+        self.state['meals'] = []
+        self.assertFalse(lunch()['actual'])
+        self.assertIsNone(lunch().get('mealId'))
+
     def test_status_is_a_checklist_only(self):
         for status in ('done', 'skipped', None):
             daily_tasks.update(self.db, 2, self.day, dict(task='training', status=status, clock='06:12'))

@@ -10,6 +10,9 @@
 .nut-segments button,.nut-small,.nut-month button,.nut-month select,.nut-text{appearance:none;font:inherit;background:transparent;color:var(--muted);border:0}
 .nut-segments button{padding:4px 10px;border-radius:4px;font-size:12px}.nut-segments button[aria-pressed="true"]{background:var(--olive);color:var(--lime);font-weight:650}
 .nut-chart{display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px}.nut-y{display:flex;justify-content:space-between;flex-direction:column;height:132px;text-align:right;color:var(--muted);font-size:11px;line-height:1}
+.nut-chart-scroll{min-width:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.nut-chart-window{min-width:calc(var(--count)*27px);padding-bottom:3px}
+.nut-chart-scroll button:focus-visible{outline-offset:-2px}
 .nut-plot{height:132px;position:relative;isolation:isolate;background:linear-gradient(to bottom,var(--nut-grid) 1px,transparent 1px) 0 0 / 100% 50%;border-bottom:1px solid var(--nut-grid)}
 .nut-bars,.nut-x{display:grid;grid-template-columns:repeat(var(--count),minmax(0,1fr))}.nut-bars{position:absolute;inset:0}
 .nut-bars>button{appearance:none;background:transparent;color:inherit;border:0;position:relative;padding:0;min-width:0}
@@ -69,7 +72,21 @@
 .nut-readout strong{font-weight:620;color:var(--text)}
 .nut-limits{margin:4px 0 0;font-size:11px}
 .nut-macros{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.nut-macros>div{display:grid;gap:4px;align-content:start}
+.nut-macros>button{display:grid;gap:4px;align-content:start;padding:0;min-width:0;border:0;background:none;color:inherit;font:inherit;text-align:left}
+.nut-macros>button:is(:hover,:focus-visible)>small:first-child,.nut-readout [data-budget=available]{color:var(--lime)}
+.nut-readout [data-over=true]{color:var(--nut-high)}
+.nut-page .nut-day-actions [data-n-return-activity]{color:var(--lime)}
+.nut-details>.nut-card-header{flex-wrap:wrap}
+.nut-contributions{display:flex;gap:6px;flex-wrap:wrap;padding:4px 0;margin:8px 0 0}
+.nut-contributions button{flex:none;min-height:38px;display:flex;gap:6px;align-items:center;justify-content:center;
+  white-space:nowrap;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;
+  color:var(--muted);background:var(--inset)}
+.nut-contributions button:hover,.nut-contributions button:focus-visible{border-color:var(--lime)}
+.nut-contributions :focus-visible{outline-offset:0}
+.nut-contributions span{display:inline-flex;align-items:center;gap:4px}
+.nut-contributions b{font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.nut-meal[data-rv-row]:focus{outline:2px solid var(--lime);outline-offset:3px}
+.nut-chart-card,.nut-details{scroll-margin-top:72px}
 .nut-macros small,.nut-macros em,.nut-meal small{color:var(--muted);font-size:11px;font-style:normal;font-weight:450}
 .nut-macros span{font-size:16px;font-weight:650}
 .nut-macro-track{height:3px;border-radius:4px;background:var(--line);overflow:hidden;margin:3px 0}
@@ -153,7 +170,8 @@
 .nut-chart-top [data-n-readout]{display:flex;align-items:center;flex-wrap:wrap;gap:5px 9px;line-height:1.45}
 .nut-chart-top [data-n-readout] b{font-size:15px}
 .nut-chart-top [data-n-readout] small{color:var(--muted);font-size:11px;border:1px solid var(--line);border-radius:5px;padding:1px 5px}
-.nut-chart-goal{color:var(--muted)}
+.nut-chart-goal{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;color:var(--muted)}
+.nut-chart-top .nut-chart-goal small{border:0;padding:0}
 .nut-chart-goal strong{color:var(--text);font-weight:600}
 .nut-chart-goal strong[data-over=true]{color:#ffb879}
 html[data-theme=light] .nut-chart-goal strong[data-over=true]{color:#9a480d}
@@ -165,6 +183,69 @@ html[data-theme=light] .nut-chart-goal strong[data-over=true]{color:#9a480d}
 .nut-bars button[data-n-state=zero]::after{content:'';width:5px;height:5px;border:1px solid var(--text);border-radius:50%;background:var(--surface)}
 .nut-bars button[data-n-state=missing]::after{content:'?';font-size:12px}
 .nut-bars button[data-n-state=known] .nut-column{min-height:3px}
+
+/* Reserved portions have their own baseline and texture. They never extend the actual bar. */
+.nut-hatch{display:inline-block;box-sizing:border-box;border:1px solid var(--muted);border-radius:2px;
+  background:repeating-linear-gradient(135deg,transparent 0 3px,var(--muted) 3px 4px);width:10px;height:10px}
+.nut-reserved{display:inline-flex;align-items:center;gap:5px}
+.nut-bars button:has([data-n-reserved]) .nut-column{left:auto;right:51%;transform:none;width:min(39%,50px)}
+.nut-bars [data-n-reserved]{position:absolute;bottom:0;left:51%;width:min(32%,40px);min-height:2px;
+  border-radius:3px 3px 0 0;opacity:.85;pointer-events:none}
+.nut-bars [data-n-reserved="0"]{min-height:0;border:0}
+.nut-bars button:has([data-n-reserved]):is([data-n-state=zero],[data-n-state=missing])::after{left:32%}
+.nut-day-no .nut-hatch{width:8px;height:8px;flex:none}
+.nut-meal[data-menu]:focus{outline:2px solid var(--lime);outline-offset:3px}
+.nut-meal[data-menu]>details>summary{padding-block:9px;font-size:13px;color:var(--text);cursor:pointer}
+.nut-meal[data-menu]:has(details[open])>ul{display:none}
+.nut-plan-rows{display:grid;gap:7px}
+.nut-plan-rows>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(5em,30%) max-content;align-items:center;gap:8px;font-size:13px}
+.nut-plan-rows label{line-height:1.4;overflow-wrap:anywhere}
+.nut-plan-rows small{display:block}
+.nut-plan-rows input{font-size:16px;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:7px;text-align:center;color:var(--text)}
+.nut-plan-rows :is(button,input){min-height:40px;padding:4px 7px}
+.nut-plan-rows [aria-pressed=true]{color:var(--lime);border-color:var(--lime);background:var(--olive)}
+.nut-meal [data-menu-preview]:not(:empty){margin-bottom:9px;padding:8px 10px;background:var(--olive);border-radius:7px;font-size:12px;font-variant-numeric:tabular-nums;line-height:1.65;overflow-wrap:anywhere}
+.nut-meal [data-menu-preview] b{font-size:14px;color:var(--lime)}
+.nut-meal [data-menu-preview] div{border-top:1px solid var(--line);margin-top:4px;padding-top:4px}
+.nut-meal [data-menu-action="eat"]{margin-left:auto;min-height:38px;color:var(--lime);background:var(--olive);border-radius:7px;padding-inline:10px;font-weight:600}
+.nut-meal [data-menu-action="skip"]{color:var(--muted)}
+.nut-meal .nut-plan-alert,.nm-dialog .nut-plan-alert{font-size:13px;line-height:1.6;margin:6px 0;padding:4px 9px;color:var(--text);border-left:2px solid var(--nut-high,#eba560)}
+.nut-budget{min-width:0;font-size:13px;font-variant-numeric:tabular-nums;color:var(--text);container-type:inline-size}
+.nut-details>.nut-budget{margin-top:12px}
+.nut-budget header,.nut-budget summary{display:flex;justify-content:space-between;align-items:center;gap:3px 8px;
+  flex-wrap:wrap;color:var(--muted);font-size:12px}
+.nut-budget header small{font:inherit}
+.nut-budget-values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin-top:6px;
+  padding:9px 0;border:1px solid var(--softline);background:var(--inset);border-radius:10px}
+.nut-budget-values [data-budget]{display:grid;align-content:start;gap:3px;padding:0 11px;overflow-wrap:anywhere}
+.nut-budget-values [data-budget]:not(:first-child){border-left:1px solid var(--line)}
+.nut-budget-values span{font-size:12px;color:var(--muted)}
+.nut-budget-values strong{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 3px;font-size:clamp(16px,4.7cqw,22px);line-height:1.3}
+.nut-budget b{font-weight:590}
+.nut-budget em{font-size:12px;font-style:normal}
+.nut-budget [data-budget=available] strong,.nut-budget [data-budget-row=available] td{color:var(--lime)}
+.nut-budget [data-budget][data-over=true] strong,.nut-budget [data-budget-row] td[data-over=true]{color:#ffb978}
+html[data-theme=light] .nut-budget [data-budget][data-over=true] strong,
+html[data-theme=light] .nut-budget [data-budget-row] td[data-over=true]{color:#9a480d}
+.nut-budget details{margin:4px 0 0}
+.nut-budget summary{display:list-item;cursor:pointer;min-height:34px;line-height:34px}
+.nut-budget summary:hover{color:var(--text)}
+.nut-budget table{width:100%;table-layout:fixed;text-align:right;font-size:13px;border-collapse:collapse}
+.nut-budget :is(th,td){padding:6px 2px;line-height:1.45;border-bottom:1px solid var(--softline);overflow-wrap:anywhere}
+.nut-budget th{color:var(--muted);font-weight:450;font-size:12px}
+.nut-budget th:first-child{text-align:left;width:14%}
+.nut-budget th small{display:block;font-size:11px}
+.nut-budget td b{font-weight:510}
+.nut-budget p{font-size:12px;margin:7px 0;color:var(--muted)}
+.nut-budget-sources{display:flex;gap:4px 8px;flex-wrap:wrap}
+.nut-budget-sources button{appearance:none;cursor:pointer;border:1px solid var(--line);border-radius:7px;
+  background:var(--inset);padding:7px 9px;min-height:36px;color:var(--lime);font:inherit}
+@container (max-width:380px){
+  .nut-budget-values [data-budget]{padding:0 6px}
+  .nut-budget table,.nut-budget th,.nut-budget-values span,.nut-budget em{font-size:11px}
+  .nut-budget-values strong{font-size:15px}
+  .nut-budget td em{display:block}
+}
 .nut-page .nut-x span:first-child{text-align:left}
 .nut-page .nut-x span:last-child{justify-self:end}
 .nut-dish{min-width:0}
@@ -200,6 +281,8 @@ html[data-theme=light] .nut-chart-goal strong[data-over=true]{color:#9a480d}
   .nut-chart-card .nut-y{font-size:10px}
   .nut-chart-card .nut-plot,.nut-chart-card .nut-y{height:108px}
   .nut-chart-card .nut-card-header{gap:6px;flex-wrap:wrap}
+  .nut-contributions button{display:grid;flex:1 0 auto;justify-items:start;justify-content:start;
+    padding:6px 8px;font-size:11px;gap:2px}
   .nut-page .nut-card-header h2{font-size:17px}
   .nut-day-view .nut-dish summary{padding:8px 0}
   .nut-day-view .nut-meal .nut-text{min-height:38px}

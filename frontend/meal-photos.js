@@ -87,22 +87,24 @@
     modal.dialog.addEventListener('close',invalidate,{once:true});
     return {show, busy:()=>Boolean(request)};
   }
-  function attach(host,ctx,modal,expanded=false,onRecognized=null){
+  function attach(host,ctx,modal,expanded=false,onRecognized=null,plateOptions={}){
     let consent=ctx.state.mealPhotoConsent??null;
     let urls=[],blobs=[],pending=null,choicePending=null;
     host.innerHTML='<details class="fx-details meal-photo-picker"'+(expanded?' open':'')+'><summary>添加照片</summary>'+
-      '<p class="fx-note">照片留在本机。保存后可按日期查看。</p>'+
+      '<p class="fx-note">原图留在本机。选择对话分析时，需另行确认发送画面。</p>'+
       '<label class="fx-file">'+window.btIcon('camera',17)+'选择照片<input type="file" data-photo accept="image/*" multiple aria-label="选择饮食照片"></label>'+
       '<div class="meal-photo-preview" data-photo-preview></div><div class="meal-vision" data-meal-vision hidden></div><div data-photo-choice></div><div data-food-review hidden></div><p class="fx-note" data-photo-status aria-live="polite"></p></details>';
     const input=find(host,'[data-photo]'),choice=find(host,'[data-photo-choice]'),previews=find(host,'[data-photo-preview]'),status=find(host,'[data-photo-status]');
-    const local=onRecognized?window.ByTimeFoodReview?.attach(find(host,'[data-food-review]'),ctx,modal,onRecognized):null;
+    const local=onRecognized?window.ByTimeFoodReview?.attach(find(host,'[data-food-review]'),ctx,modal,onRecognized,{
+      ...plateOptions,canStart:()=>pending?'正在准备照片，请稍候。':plateOptions.canStart()
+    }):null;
     const vision=onRecognized&&ctx.mode==='demo'?recognizer(find(host,'[data-meal-vision]'),ctx,modal,onRecognized):null;
     function setChoice(){
       if(!blobs.length&&consent===null){choice.innerHTML='';return}
       if(consent===null){
         choice.innerHTML='<div class="meal-photo-consent"><b>允许步时把饮食照片保存在本机吗？</b><p>照片按天归档，可从相册下载或删除。</p><div><button type="button" class="fx-btn fx-primary" data-photo-allow>允许保存</button><button type="button" class="fx-btn fx-secondary" data-photo-preview-only>仅预览</button></div></div>';
       }else{
-        choice.innerHTML='<p class="fx-note">'+(consent?'选中的照片会在保存时归档。':'当前仅在这个窗口预览。')+'</p><button type="button" class="photo-text" '+(consent?'data-photo-preview-only':'data-photo-allow')+'>'+(consent?'改为仅预览':'允许本机保存')+'</button>';
+        choice.innerHTML='<p class="fx-note">'+(consent?'选中的照片会在保存时归档。':'仅预览，不保存到本机相册。')+'</p><button type="button" class="photo-text" '+(consent?'data-photo-preview-only':'data-photo-allow')+'>'+(consent?'改为仅预览':'允许本机保存')+'</button>';
       }
       choice.onclick=async e=>{
         const button=e.target.closest('button');
@@ -120,6 +122,7 @@
     input.onchange=()=>{
       const files=Array.from(input.files||[]);
       if(!files.length)return;
+      local?.plate?.reset();
       if(files.length>8){modal.error('每次最多选择八张照片。');input.value='';return}
       input.disabled=true;modal.error('');status.textContent='正在准备照片…';
       pending=Promise.all(files.map(window.ByTimeLocalPhotoMedia.prepare));
@@ -133,6 +136,7 @@
         .finally(()=>{input.disabled=false;pending=null});
     };
     return {
+      plate:local?.plate,
       async ready(){
         if(pending)await pending;
         if(choicePending)await choicePending;

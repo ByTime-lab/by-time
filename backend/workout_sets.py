@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS workout_proofs(
     user_id INTEGER NOT NULL REFERENCES users(id), event TEXT NOT NULL, version TEXT NOT NULL,
     PRIMARY KEY(user_id,event)
 );
+CREATE TABLE IF NOT EXISTS workout_step_restore(
+    workout_id INTEGER PRIMARY KEY REFERENCES workouts(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id), stamp TEXT NOT NULL, prescription TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workout_step_voided(
+    user_id INTEGER NOT NULL REFERENCES users(id), request_key TEXT NOT NULL,
+    workout_id INTEGER NOT NULL, revision TEXT NOT NULL, PRIMARY KEY (user_id,request_key)
+);
 INSERT INTO workout_stamps SELECT id,lower(hex(randomblob(16))) FROM workouts
     WHERE NOT EXISTS(SELECT 1 FROM workout_stamps WHERE workout_id=workouts.id);
 -- A deleted integer id can be reused, even for a different exercise or user.
@@ -61,7 +69,9 @@ _LIMIT = 100
 _PHASES = ("warmup", "work", "mobility")
 _MEASURES = ("reps", "seconds", "activity")
 _DETAILS = ("rest", "minutes", "effort", "effortMax", "reserve", "fatigue", "durationSeconds",
-            "distanceMeters", "perSide", "pain", "notes", "setRole", "targets", "weightUnknown")
+            "distanceMeters", "perSide", "side", "failedReps", "pain", "notes", "setRole", "targets", "weightUnknown",
+            "technique")
+_FEEDBACK = ("effort", "effortMax", "reserve", "fatigue", "pain")
 _ROWS = {*_DETAILS, "id", "phase", "phaseOverride", "measure", "weight", "reps", "done", "failed"}
 
 
@@ -187,11 +197,17 @@ def _expanded(records, *, source, kind):
                 row["id"] = workout["id"]
             if "videoTiming" in workout and not is_history and index == 0:
                 row["hasVideoTiming"] = True
-            detail_fields = ("rest", "durationSeconds", "distanceMeters", "perSide") if is_history else _DETAILS
+            detail_fields = ("rest", "durationSeconds", "distanceMeters", "perSide", "side") if is_history else _DETAILS
             row.update((key, workout[key]) for key in detail_fields if key in workout)
             if index:
                 # Legacy minutes describe the whole workout, not each set.
                 row.pop("minutes", None)
+                if index >= workout["completedSets"]:
+                    # Ratings belong to the completed prefix. Keep explicitly
+                    # prescribed effort on unstarted plans. Symptoms are never
+                    # an instruction for subsequent sets.
+                    for field in (_FEEDBACK if workout["completedSets"] else ("fatigue", "pain")):
+                        row.pop(field, None)
             rows.append(row)
     return rows
 
@@ -345,6 +361,11 @@ def save(store, db, uid, data):
         raise StaleWorkout("训练记录已经更新，请重新打开后再保存。")
     if any(pending_step(db, uid, w["id"]) for w in editable):
         raise StaleWorkout("有关联余组尚未同步，请先完成同步或逐组撤销。")
+    if any(w.get("minimumOpenSets") for w in editable):
+        raise StaleWorkout("中间有缺组，请在专注训练中逐组核对，保留后面已练的组号。")
+    for item in editable:
+        if item["sets"] > 1:
+            _guard_legacy_split(db, uid, item)
     # Removing the original sets and adding new ones is also a move. It
     # produces no UPDATE on the old rows, so check the whole source group.
     if any(not can_move_workout(db, uid, w["date"], selected, w["id"]) for w in editable):
@@ -376,6 +397,8 @@ def save(store, db, uid, data):
                      reps=row.get("reps", 1) if measure == "reps" else 1, weight=row["weight"],
                      done=done, completedSets=int(done), failed=failed)
         entry.update((key, row[key]) for key in _DETAILS if key in row)
+        if not done and not failed and "failedReps" not in row:
+            entry["failedReps"] = None
         prepare_workout(entry, old_by_id.get(ident), catalog=catalog)
         prepared.append((ident, entry, row.get("phaseOverride")))
 
@@ -418,6 +441,56 @@ def revision(db, uid, workouts):
     return _digest([uid, sequence, diary_guard.stamp(db, uid), workouts, tasks, stamps])
 
 
+def annotate_steps(db, uid, rows):
+    """Reconstruct a verified execution chain without exposing its remote keys.
+
+    A new remainder gets a later local row number than other exercises.
+    The transfer keys and the pending split, not matching names or weights,
+    identify which original movement it belongs to. Keep editor membership
+    separate: a pending remainder may represent several future sets.
+    """
+    from .diary_failed_set import annotate_performances
+    annotate_performances(db,uid,rows)
+    from .diary_positions import annotate
+    annotate(db,uid,rows)
+    if len(rows)<2:
+        return
+    from .diary_sync import digest
+    selected={r["id"]:r for r in rows if not r.get("setGroup") and not r.get("failed")
+              and "flowAnchor" not in r}
+    if len(selected)<2:
+        return
+    by_key={}
+    for ident,day,key in db.execute("""
+        SELECT CAST(i.local_id AS INTEGER),COALESCE(b.day,s.day),COALESCE(b.remote_id,i.stable_id)
+        FROM diary_identity i
+        LEFT JOIN diary_base b ON b.user_id=i.user_id AND b.kind=i.kind AND b.local_id=i.stable_id
+        LEFT JOIN diary_work_splits s ON s.user_id=i.user_id AND s.remainder=CAST(i.local_id AS INTEGER)
+        WHERE i.user_id=? AND i.kind='work' AND (b.protected=0 OR s.day IS NOT NULL)
+          AND COALESCE(b.day,s.day) BETWEEN ? AND ?""",
+        (uid,rows[0]["date"],rows[-1]["date"])):
+        row=selected.get(ident)
+        if row and row["date"]==day:
+            by_key[day,key]=ident
+    next_id={}
+    for (day,key),ident in by_key.items():
+        current=selected[ident]
+        if current["sets"]!=1 or current["completedSets"]!=1:
+            continue
+        child=by_key.get((day,digest(["remaining/1",day,key])[:32]))
+        if child and current["exerciseId"]==selected[child]["exerciseId"]:
+            next_id[ident]=child
+    for start in set(next_id)-set(next_id.values()):
+        chain=[start]
+        while chain[-1] in next_id and len(chain)<=100:
+            chain.append(next_id[chain[-1]])
+        length=sum(selected[i]["sets"] for i in chain)
+        if length>100:
+            continue
+        for pos,i in enumerate(chain,1):
+            selected[i].update(flowStart=start,flowPosition=pos,flowSize=length)
+
+
 def _split_linked_step(store, db, uid, workout):
     """Keep the stable key on the actual. Leave the original dose on the remainder."""
     linked=db.execute("""SELECT COALESCE(b.remote_id,i.stable_id) FROM diary_identity i LEFT JOIN diary_base b
@@ -437,9 +510,12 @@ def _split_linked_step(store, db, uid, workout):
     # Both devices derive the same opaque remainder ID from the shared
     # transfer ID, never from the weight, notes or the SQLite row number.
     pending={k:v for k,v in workout.items() if k not in
-             ("id","done","volume","e1rm","name","minutes","fatigue","pain","notes")}
+             ("id","done","volume","e1rm","name","minutes","fatigue","pain","notes",
+              "flowAnchor","flowMove","flowStart","flowPosition","flowSize")}
     pending.update(sets=workout["sets"]-1,completedSets=0)
     rid=store.write(db,uid,"workouts","POST",None,pending)["id"]
+    from . import training_sheet
+    training_sheet.inherit(db,ident,rid)
     stable=diary_sync.digest(["remaining/1",workout["date"],linked[0]])[:32]
     if db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND stable_id=?",
                   (uid,stable)).fetchone():
@@ -454,6 +530,14 @@ def _split_linked_step(store, db, uid, workout):
 def pending_step(db, uid, ident):
     return db.execute("SELECT 1 FROM diary_work_splits WHERE user_id=? AND (actual=? OR remainder=?)",
                       (uid, ident, ident)).fetchone() is not None
+
+
+def _original_remainder(db,uid,ident):
+    """Remember whether this exact pre-step row was the parent's untouched remainder."""
+    saved=db.execute("""SELECT v.version FROM diary_remainder_version v JOIN diary_work_splits s
+                        ON s.actual=v.actual WHERE s.user_id=? AND s.remainder=?""",(uid,ident)).fetchone()
+    if saved and saved[0]==_digest(_versions(db,uid,[ident])):
+        return saved[0]
 
 
 def _undo_unpublished(store, db, uid, row, workouts):
@@ -472,19 +556,40 @@ def _undo_unpublished(store, db, uid, row, workouts):
     if (not pending or pending["completedSets"] or pending["exerciseId"]!=row["exerciseId"]
             or _digest(_versions(db,uid,[pending["id"]]))!=match[1]):
         raise StaleWorkout("余组也有修改，请先同步或从最后一组开始撤销。")
-    fields={k:pending.get(k) for k in ("reps","weight","durationSeconds")}
+    fields={k:pending.get(k) for k in ("reps","weight","durationSeconds","reserve","effort","effortMax","rest")}
+    fields["failedReps"]=None
     fields.update(sets=pending["sets"]+1,completedSets=0,weightUnknown=bool(pending.get("weightUnknown")))
     store.write(db,uid,"workouts","PUT",row["id"],fields)
     store.write(db,uid,"workouts","DELETE",pending["id"],{})
-    # Unwinding the last split restores the parent's untouched remainder.
-    db.execute("""UPDATE diary_remainder_version SET version=? WHERE actual=(
-      SELECT actual FROM diary_work_splits WHERE user_id=? AND remainder=?)""",
-      (_digest(_versions(db,uid,[row["id"]])),uid,row["id"]))
     return True
+
+
+def _guard_legacy_split(db, uid, workout):
+    """A shared aggregate cannot become unrelated rows if its owner changes it.
+
+    Only the explicit step protocol can bind a fresh remainder to its parent.
+    An unacknowledged upload can own the source even before there is a base.
+    A local identity alone (e.g. after preview) does not establish ownership.
+    """
+    ident, day = workout["id"], workout["date"]
+    if db.execute("""
+      SELECT 1 FROM diary_identity i WHERE i.user_id=? AND i.kind='work' AND i.local_id=? AND (
+        EXISTS(SELECT 1 FROM diary_base b WHERE b.user_id=i.user_id AND b.day=?
+               AND b.kind=i.kind AND b.local_id=i.stable_id)
+        OR EXISTS(SELECT 1 FROM diary_outbox o, json_each(o.state,'$.bases') b
+                  WHERE o.user_id=i.user_id AND o.day=? AND json_extract(b.value,'$[0]')='work'
+                  AND json_extract(b.value,'$[1]')=i.stable_id))""",
+      (uid, str(ident), day, day)).fetchone() or pending_step(db,uid,ident):
+        raise StaleWorkout("这条合并记录已关联日记，不能单独拆组。请在原日记核对已练和剩余组，再同步。")
+    if db.execute("""SELECT 1 FROM diary_review_links WHERE user_id=? AND kind='work' AND row_id=?
+                    UNION ALL SELECT 1 FROM bench_feedback WHERE user_id=? AND workout_id=?""",
+                  (uid,ident,uid,ident)).fetchone():
+        raise StaleWorkout("这条合并记录已有训练分析，请先核对关联的原组。")
 
 
 def _split_legacy(store, db, uid, workout):
     """Preserve the original row id and group order when one set diverges."""
+    _guard_legacy_split(db, uid, workout)
     group = db.execute('INSERT INTO workout_set_sessions(user_id) VALUES (?)', (uid,)).lastrowid
     for i, row in enumerate(_expanded([workout], source='record', kind='record'), 1):
         ident = row.pop('id', None)
@@ -492,60 +597,164 @@ def _split_legacy(store, db, uid, workout):
         row.update(date=workout['date'], exerciseId=workout['exerciseId'], sets=1,
                    completedSets=int(row['done']), phase=workout.get('phase', 'work'))
         written = store.write(db, uid, 'workouts', 'PUT' if ident else 'POST', ident, row)['id']
+        if not ident:
+            from . import training_sheet
+            training_sheet.inherit(db,workout['id'],written)
         db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)', (written, group, i, row['phase']))
     return group
 
 
-def step(store, db, uid, data):
-    """An immediate transaction covers the receipt, revision check and actual set."""
+def _prescription(db, uid, row):
+    saved=db.execute("""SELECT prescription FROM workout_step_restore r JOIN workout_stamps s
+                          ON r.workout_id=s.workout_id AND r.stamp=s.version
+                       WHERE r.user_id=? AND r.workout_id=?""",(uid,row["id"])).fetchone()
+    return json.loads(saved[0]) if saved else None
+
+
+def _remember(db, uid, ident, fields):
+    db.execute("""INSERT OR REPLACE INTO workout_step_restore
+                  SELECT workout_id,?,version,? FROM workout_stamps WHERE workout_id=?""",
+               (uid,json.dumps(fields),ident))
+
+
+def _attempt_fields(row, action, changes):
+    measure=row.get("measure","reps")
+    if (("reps" in changes and measure!="reps") or
+            ("durationSeconds" in changes and measure!="seconds") or
+            any(type(v) not in (int,float) and not (
+                action=='correct' and k in ('effort','reserve') and v is None
+            ) for k,v in changes.items())):
+        raise ValueError("请核对训练计量方式和数值。")
+    if action=="fail" and (measure!="reps" or "reps" in changes or "durationSeconds" in changes):
+        raise ValueError("仅按次训练可以记录未完成的尝试。")
+    if "failedReps" in changes:
+        misses=changes["failedReps"]
+        if (type(misses) is not int or measure!="reps" or not 0<=misses<=500 or
+                misses==0 and action!="correct" or action=="complete" and "reps" not in changes):
+            raise ValueError("请分别核对成功次数和未完成次数。")
+        if not misses:
+            changes["failedReps"]=None
+    if "effort" in changes:
+        changes["effortMax"]=None
+    if action=="correct" and (not changes or row.get("videoTiming")):
+        raise ValueError("请在原动作记录中核对这组数据。")
+
+
+def _record_failure(store, db, uid, row, changes):
+    # A zero-success attempt is additional evidence. The prescribed set
+    # remains available for a retry and its transfer key never changes.
+    data={k:row[k] for k in ("date","exerciseId","phase","measure","setRole","reps","side",
+                                 "perSide","weight","weightUnknown","technique") if k in row}
+    if "weight" in changes:
+        data.pop("weightUnknown",None)
+    data.update(changes,sets=1,completedSets=0,failed=True)
+    attempt_id=store.write(db,uid,"workouts","POST",None,data)["id"]
+    from . import training_sheet
+    training_sheet.inherit(db,row["id"],attempt_id)
+    _remember(db,uid,attempt_id,{"extraAttempt":True,"rest":row.get("rest")})
+    return attempt_id
+
+
+def _step_request(data):
     from .store import day
+    if not isinstance(data,dict):
+        raise ValueError('请重新读取本组训练。')
     action, ident, key = data.get('action'), data.get('id'), data.get('requestId')
-    fields = {'complete': {'weight','reps','durationSeconds'}, 'undo': set(), 'replace': {'exerciseId'}}
-    if (not isinstance(action, str) or action not in fields or type(ident) is not int or
-            set(data) - {'action','id','requestId','date','revision'} - fields[action] or
+    actual={'weight','reps','durationSeconds','effort','reserve','failedReps'}
+    fields = {'complete':actual|{'retryOf'}, 'correct':actual|{'setNumber'}, 'fail':actual, 'undo': set(), 'replace': {'exerciseId'}}
+    if (not isinstance(action, str) or action not in fields or type(ident) is not int or not 0<ident<2**63 or
+            set(data) - {'action','id','requestId','date','revision','focusVersion'} - fields[action] or
             not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', key)):
         raise ValueError('请重新读取本组训练。')
     selected = day(data.get('date'))
     if selected > date.today().isoformat():
         raise ValueError('不能在未来日期记录实际训练。')
-    signature = _digest(['step', data])
+    return selected, action, ident, key, _digest(['step', data]), fields[action]
+
+
+def _step_ack(data, ident, saved):
+    return dict(ok=True,id=ident,sourceId=data['id'],alreadySaved=saved,requestId=data['requestId'],
+                date=data['date'],action=data['action'])
+
+
+def _prior_step(store, db, uid, data, key, signature):
     prior = db.execute('SELECT signature,record_ids FROM workout_set_writes WHERE user_id=? AND request_key=?',
                        (uid, key)).fetchone()
     if prior:
         if prior[0] != signature:
             raise StaleWorkout('操作编号已使用，请刷新训练。')
-        return dict(ok=True, id=proof(db, uid, 'step', key, json.loads(prior[1]))[0], alreadySaved=True)
+        if prior[1]=="[]":
+            removed=db.execute("SELECT workout_id,revision FROM workout_step_voided WHERE user_id=? AND request_key=?",
+                               (uid,key)).fetchone()
+            if not removed or removed[1]!=revision(db,uid,store.records(db,uid,"workouts")):
+                raise StaleWorkout("已撤销过这次尝试，请刷新训练。")
+            return _step_ack(data, removed[0], True)
+        return _step_ack(data, proof(db, uid, 'step', key, json.loads(prior[1]))[0], True)
+
+
+def step_receipt(store, db, uid, data):
+    """Read-only lookup. Never run a missing command while checking a lost reply."""
+    _, _, _, key, signature, _ = _step_request(data)
+    prior = _prior_step(store,db,uid,data,key,signature)
+    return dict(prior,found=True) if prior else dict(found=False,requestId=key)
+
+
+def step(store, db, uid, data):
+    """An immediate transaction covers the receipt, revision check and actual set."""
+    selected, action, ident, key, signature, allowed = _step_request(data)
+    prior = _prior_step(store,db,uid,data,key,signature)
+    if prior:
+        return prior
+    if "focusVersion" in data and selected != date.today().isoformat():
+        raise StaleWorkout("已经跨日，请在训练日历核对原记录。")
     workouts = store.records(db, uid, 'workouts')
     if data.get('revision') != revision(db, uid, workouts):
         raise StaleWorkout('训练已变更，请重新读取后继续。')
+    from . import focus_clock
+    clock=focus_clock.read(db,uid,selected)
+    if 'focusVersion' in data:
+        if data['focusVersion']!=(clock or {}).get('version'):
+            raise StaleWorkout('另一端调整了休息或组次，请先核对。')
+        if action in ('complete','fail') and focus_clock.resting(clock):
+            raise ValueError('休息还未结束，请先确认是否跳过休息。')
     row = next((w for w in workouts if w['id'] == ident and w['date'] == selected), None)
-    if not row or row.get('failed') or (action == 'undo' and not row['completedSets']) or (
-            action != 'undo' and row['completedSets'] >= row['sets']):
+    if not row or (row.get('failed') and action!='undo') or (
+            action in ('undo','correct') and not (row['completedSets'] or row.get('failed'))) or (
+            action not in ('undo','correct') and row['completedSets'] >= row['sets']):
         raise ValueError('这组训练当前无法执行该操作。')
-    changes = {k: data[k] for k in fields[action] if k in data}
+    changes = {k: data[k] for k in allowed if k in data}
+    from . import diary_failed_set
+    if "retryOf" in changes and type(changes["retryOf"]) is not int:
+        raise ValueError("请核对原失败记录。")
+    mark_retry=diary_failed_set.check_retry(db,uid,row,action,changes.pop("retryOf",None))
+    number=changes.pop("setNumber",1 if row["sets"]==1 else None)
+    if action=="correct" and (type(number) is not int or not 1<=number<=row["completedSets"]):
+        raise ValueError("请选择已完成的具体组号。")
     if action == 'replace':
         replacement = data.get('exerciseId')
         if type(replacement) is not int or replacement not in store.exercise_map(db, uid) or replacement == row['exerciseId']:
             raise ValueError('请选择其他动作。')
-    if action == 'complete':
-        measure = row.get('measure', 'reps')
-        if (('reps' in changes and measure != 'reps') or ('durationSeconds' in changes and measure != 'seconds')
-                or any(type(v) not in (int, float) for v in changes.values())):
-            raise ValueError('请核对训练计量方式和数值。')
+    if action in ('complete','fail','correct'):
+        _attempt_fields(row,action,changes)
     group = row.get('setGroup')
     explicit_weight = "weight" in changes and row.get("weightUnknown")
     affected = [ident]
+    parent_version = _original_remainder(db,uid,ident) if action=="complete" else None
     if row['sets'] > 1 and action == 'complete' and _split_linked_step(store,db,uid,row):
         # Even at the prescribed weight, preserve individual IDs when a
         # subsequent set is edited before the next exchange.
         row = dict(row,sets=1)
-    elif row['sets'] > 1 and ((action == 'complete' and (explicit_weight or any(row.get(k) != v for k,v in changes.items())))
+    elif row['sets'] > 1 and (action=='correct' or (action == 'complete' and (explicit_weight or
+            any(row.get(k) not in (None, "") for k in ("rest", *_FEEDBACK))
+            or any(row.get(k) != v for k,v in changes.items())))
                               or (action == 'replace' and row['completedSets'])):
         group = _split_legacy(store, db, uid, row)
         workouts = store.records(db, uid, 'workouts', selected, selected)
         affected = [w['id'] for w in workouts if w.get('setGroup') == group]
-        row = next(w for w in workouts if w.get('setGroup') == group and not w['done'])
+        row = next(w for w in workouts if w.get('setGroup') == group and (
+            w["setIndex"]==number if action=="correct" else not w['done']))
         ident = row['id']
+    removed=False
     if action == 'replace':
         target = store.exercise_map(db, uid)[replacement]
         pending = [row] if group is None else sorted(
@@ -558,18 +767,64 @@ def step(store, db, uid, data):
             store.write(db, uid, 'workouts', 'PUT', item['id'], dict(exerciseId=replacement, weight=0,
                         weightUnknown=_needs_weight(target, item.get('measure', 'reps')),
                         notes='', pain='', effort=None, effortMax=None, reserve=None, fatigue=None, perSide=False,
-                        distanceMeters=None, minutes=None, videoTiming=None))
+                        distanceMeters=None, minutes=None, videoTiming=None, side=None, failedReps=None))
             if new_group:
                 db.execute('INSERT INTO workout_set_members VALUES(?,?,?,?)',
                            (item['id'], new_group, index, item.get('phaseOverride')))
-    elif action!='undo' or not _undo_unpublished(store,db,uid,row,workouts):
-        changes['completedSets'] = row['completedSets'] + (1 if action == 'complete' else -1)
+    elif action=='fail':
+        ident=_record_failure(store,db,uid,row,changes)
+    elif action=='undo':
+        saved=_prescription(db,uid,row)
+        original=saved.pop("_parentVersion",None) if saved else None
+        if row.get("failed"):
+            if not saved or not saved.get("extraAttempt"):
+                raise StaleWorkout("这次尝试已有更改，请在训练日历核对。")
+            store.write(db,uid,"workouts","DELETE",ident,{})
+            removed=True
+        elif not _undo_unpublished(store,db,uid,row,workouts):
+            fields=dict(saved or {},completedSets=row['completedSets']-1,failedReps=None)
+            store.write(db,uid,"workouts","PUT",ident,fields)
+        if original and not removed:
+            # Applies equally to the last single set (no child split). Never
+            # bless an edited child by overwriting its parent's older stamp.
+            db.execute("""UPDATE diary_remainder_version SET version=? WHERE version=? AND actual=(
+              SELECT actual FROM diary_work_splits WHERE user_id=? AND remainder=?)""",
+              (_digest(_versions(db,uid,[ident])),original,uid,ident))
+        db.execute("DELETE FROM workout_step_restore WHERE user_id=? AND workout_id=?",(uid,ident))
+    else:
+        saved=_prescription(db,uid,row) if action=="correct" else {
+            k:row.get(k) for k in ("weight","reps","effort","effortMax","reserve","durationSeconds","rest")}
+        if action=="complete":
+            saved["weightUnknown"]=bool(row.get("weightUnknown"))
+            if parent_version:
+                saved["_parentVersion"]=parent_version
+            if row["sets"]==1 and not row["completedSets"]:
+                # Starting the rest timer is not evidence of how long the
+                # user rested. Likewise a planned effort is not a rating.
+                changes["rest"]=None
+                for field in ("effort","effortMax","reserve"):
+                    changes.setdefault(field,None)
+            changes['completedSets']=row["completedSets"]+1
         store.write(db, uid, 'workouts', 'PUT', ident, changes)
+        if saved and row["sets"]==1:
+            _remember(db,uid,ident,saved)
     if action != 'replace':
         from . import daily_tasks
         if not daily_tasks.training_time_held(db,uid,selected):
-            db.execute("UPDATE daily_tasks SET status=NULL WHERE user_id=? AND date=? AND task='training'", (uid,selected))
-    affected = list(dict.fromkeys([ident, *affected]))
-    proof(db, uid, 'step', key, affected, save=True)
+            status="active" if clock and action=="undo" else None
+            db.execute("UPDATE daily_tasks SET status=? WHERE user_id=? AND date=? AND task='training'", (status,uid,selected))
+    if removed:
+        affected=[]
+        db.execute("INSERT INTO workout_step_voided VALUES(?,?,?,?)",
+                   (uid,key,ident,revision(db,uid,store.records(db,uid,"workouts"))))
+    else:
+        affected = list(dict.fromkeys([ident, *affected]))
+        proof(db, uid, 'step', key, affected, save=True)
     db.execute('INSERT INTO workout_set_writes VALUES(?,?,?,?)', (uid,key,signature,json.dumps(affected)))
-    return dict(ok=True, id=ident, alreadySaved=False)
+    if not mark_retry and row.get("flowAnchor"):
+        from . import diary_positions
+        diary_positions.after_step(db,uid,workouts,row,action)
+    focus_clock.after_step(db,uid,selected,clock,action,row,ident)
+    if mark_retry:
+        diary_failed_set.mark_intent(db,uid,row,action)
+    return _step_ack(data, ident, False)

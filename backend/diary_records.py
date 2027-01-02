@@ -40,7 +40,7 @@ METRICS = dict(weight="weightKg", sleep="sleepHours", bodyFat="bodyFatPct", wais
 PHASES = {"work": "正式", "warmup": "热身", "mobility": "活动度"}
 WORK = dict(weight="kg", rest="restSeconds", effort="rpe", effortMax="rpeMax", reserve="rir", fatigue="fatigue",
             minutes="minutes", durationSeconds="seconds", distanceMeters="distanceM",
-            setRole="setRole", targets="targets")
+            setRole="setRole", targets="targets", side="side", failedReps="failedReps")
 SOURCES = {"标签": "label", "估算": "estimate", "照片估算": "photo", "实测": "weighed"}
 MEALS = ("早餐", "午餐", "晚餐", "加餐", "其他")
 PROFILE_WIRE = {"targetWaistCm":"targetWaist","minutes":"sessionMinutes","sleepHours":"sleepGoal",
@@ -114,11 +114,22 @@ def title(raw, limit=60):
     return raw.strip()
 
 
-def local_key(db, uid, kind, row_id):
+def _linked_key(db, uid, kind, row_id):
     value = db.execute("SELECT stable_id FROM diary_identity WHERE user_id=? AND kind=? AND local_id=?",
                        (uid,kind,str(row_id))).fetchone()
-    if value:
-        return value[0]
+    return value[0] if value else None
+
+
+def hidden_meal_key(stable, revision):
+    # Local comparison only. The prefix cannot be a wire ID. The revision
+    # changes when SQLite reuses an integer ID or the user edits the meal.
+    return stable or "~hidden:" + revision
+
+
+def local_key(db, uid, kind, row_id):
+    ident = _linked_key(db, uid, kind, row_id)
+    if ident:
+        return ident
     ident = uuid4().hex
     db.execute("INSERT INTO diary_identity VALUES(?,?,?,?)",(uid,kind,str(row_id),ident))
     return ident
@@ -226,15 +237,24 @@ def collect(store, db, uid, first, last, scopes, analysis):
         ensure_safe_text(value)
         output.setdefault(day,{})[(kind,key)] = value
     if "meals" in scopes:
+        private_menus = set() if analysis else set(tuple(row) for row in db.execute("""
+            SELECT date,slot FROM meal_plan_links WHERE user_id=? AND date BETWEEN ? AND ?
+            AND meal_id IS NOT NULL AND receipt LIKE 'photo:%'""", (uid, first, last)))
         for day,key,plan in meal_plans.entries(db,uid,first,last):
+            if (day,key) in private_menus:
+                hidden.add((day,"menu",key))
+                continue
             add(day,"menu",key,plan)
         for row in store.records(db,uid,"meals",first,last):
-            key = local_key(db,uid,"meal",row["id"])
             if not analysis and (row.get("labelSource")=="照片估算" or
                                  any(d.get("amountSource")=="photo" for d in row["dishes"])):
+                # Do not mint a sync identity for an unshared, hidden meal.
+                # An identity without an acknowledgement blocks safe delete undo.
+                key = hidden_meal_key(_linked_key(db, uid, "meal", row["id"]), row["revision"])
                 hidden.add((row["date"],"meal",key))
                 hidden.add((row["date"],"complete","all"))
                 continue
+            key = local_key(db,uid,"meal",row["id"])
             add(row["date"],"meal",key,meal_wire(row))
         for day, in db.execute("SELECT date FROM meal_days WHERE user_id=? AND date BETWEEN ? AND ?",(uid,first,last)):
             if (day,"complete","all") not in hidden:
@@ -261,9 +281,23 @@ def collect(store, db, uid, first, last, scopes, analysis):
             if row["start"][:10]==row["end"][:10] and row["start"][11:16]<row["end"][11:16]:
                 add(row["start"][:10],"busy",local_key(db,uid,"busy",row["id"]),
                     {"start":row["start"][11:16],"end":row["end"][11:16]})
+        # A shortened session may still use the profile's usual start. Only
+        # synchronize explicit day overrides, never a guessed clock or duration.
+        windows=dict(db.execute("SELECT date,minutes FROM training_windows WHERE user_id=? AND date BETWEEN ? AND ?",
+                                (uid,first,last)))
         for r in db.execute("SELECT * FROM daily_tasks WHERE user_id=? AND date BETWEEN ? AND ?",(uid,first,last)):
-            if r["clock"] or r["status"]:
-                add(r["date"],"slot",r["task"],{k:r[k] for k in ("clock","status") if r[k]})
+            value={k:r[k] for k in ("clock","status") if r[k]}
+            if r["task"]=="training" and r["date"] in windows:
+                value["minutes"]=windows.pop(r["date"])
+            if value:
+                # The private diary projects an implicit open session as
+                # planned. Both sides must hash that same value after a lost
+                # acknowledgement, including before the follow-up read.
+                if r["task"]=="training":
+                    value.setdefault("status","planned")
+                add(r["date"],"slot",r["task"],value)
+        for day,length in windows.items():
+            add(day,"slot","training",{"minutes":length,"status":"planned"})
     if "personal" in scopes:
         diary_targets.collect(db,uid,store.read_profile(db,uid),first,last,add,hidden)
     if "goals" in scopes:
@@ -333,6 +367,11 @@ def checked_work(v, day, analysis):
     require(v["phase"] in PHASES.values() and v["measure"] in ("reps","seconds","activity"))
     require("timing" not in v or analysis, "本次未同意交换动作节奏。")
     require(v["measure"]!="reps" or "reps" in v)
+    if "side" in v:
+        require(v["measure"]=="reps" and v["side"] in ("left","right") and not v.get("perSide"))
+    if "failedReps" in v:
+        require(v["measure"]=="reps" and type(v["failedReps"]) is int and 1<=v["failedReps"]<=500 and
+                v["sets"]==1 and v["completedSets"]==int(not v.get("failed")))
     title(v["name"])
     data={"phase":next(k for k,val in PHASES.items() if val==v["phase"]), "date":day, "measure":v["measure"],
           "sets":v["sets"],"reps":v.get("reps",1),"completedSets":v["completedSets"],
@@ -396,10 +435,18 @@ def check_value(kind, key, value, day, analysis):
         fields(value,("start","end"),("start","end"))
         require(daily_tasks.minutes(value["start"])<daily_tasks.minutes(value["end"]))
     elif kind=="slot":
-        fields(value,("status","clock"))
+        fields(value,("status","clock","minutes") if key=="training" else ("status","clock"))
         require(key in daily_tasks.SLOTS and value and value.get("status") in ("done","planned","active","skipped",None))
+        if "status" in value:
+            require(value["status"] is not None)
         if "clock" in value:
             daily_tasks.minutes(value["clock"])
+        if "minutes" in value:
+            # Same bounds as the same-day planner. No boolean, decimal or
+            # implicit midnight rollover. This is not an exercise duration.
+            require(type(value["minutes"]) is int and 1<=value["minutes"]<=360)
+            if "clock" in value:
+                require(daily_tasks.minutes(value["clock"])+value["minutes"]<1440)
     elif kind=="target":
         from .store import PROFILE_NUMS
         require(key in TARGET_KEYS)
@@ -540,10 +587,13 @@ def apply_day(store, db, uid, day, operations, analysis):
             meal_plans.set_plan(db,uid,day,key,v)
             continue
         if kind=="slot":
+            if key=="training":
+                from .week_agent import _window
+                _window(db,uid,day,(v or {}).get("minutes"))
             if v is None:
                 db.execute("DELETE FROM daily_tasks WHERE user_id=? AND date=? AND task=?",(uid,day,key))
             else:
-                daily_tasks.update(db,uid,day,{"task":key,"clock":None,"status":None,**v})
+                daily_tasks.update(db,uid,day,{"task":key,"clock":v.get("clock"),"status":v.get("status")})
             continue
         rid=local_id(db,uid,kind,key)
         if rid is not None:
@@ -603,6 +653,9 @@ def apply_day(store, db, uid, day, operations, analysis):
         diary_targets.apply_observations(store,db,uid,day,changes["bio"])
     if "nutrition" in changes["mode"]:
         diary_targets.set_mode(db,uid,day,changes["mode"]["nutrition"])
+        if changes["mode"]["nutrition"]=="固定" and not changes["target"]:
+            # Suppress first-run defaults without deleting confirmed goals.
+            db.execute("INSERT OR IGNORE INTO diary_target_coverage VALUES(?,?)",(uid,day))
     if changes["target"]:
         apply_targets(store,db,uid,day,changes["target"])
     if changes["setting"]:

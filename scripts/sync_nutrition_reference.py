@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "data/nutrition_reference_source.json"
+HOST_INDEX = ROOT / "integrations/chatgpt/ingredients.json"
 MAX_BYTES = 2_000_000
 PROJECT = "ByTime-lab/nutrition-data"
 VALUES = ("name", "kcal", "protein", "carbs", "fat", "fiber")
@@ -38,6 +39,15 @@ def frozen_values(foods):
     if isinstance(foods, dict):
         foods = foods.values()
     return {food["id"]: tuple(food[k] for k in VALUES) for food in foods}
+
+
+def host_index(path):
+    # The transport-free host cannot read CSV files. Preserve the exact IDs,
+    # preparation method and rounded reference units of the desktop source.
+    rows = [[r["id"], *(r[k] for k in VALUES), r["source"]["preparation"]]
+            for r in load_reference_foods(path)]
+    return "[\n " + ",\n ".join(json.dumps(row,ensure_ascii=False,separators=(",",":"))
+                              for row in rows) + "\n]\n"
 
 
 def download(url):
@@ -67,6 +77,8 @@ def main():
             if sha256(target.read_bytes()).hexdigest() != pinned["sha256"]:
                 raise ValueError(f"{source} 快照校验失败。")
             print(f"已验证 {source}，共 {len(load(target))} 项。")
+        if HOST_INDEX.read_text(encoding="utf-8")!=host_index(FILES[0][1]):
+            raise ValueError("对话助手的食材参考与桌面快照不一致。")
         return
 
     metadata = dict(repository=PROJECT, commit=args.commit, files={})
@@ -88,11 +100,14 @@ def main():
             metadata["files"][source] = dict(sha256=digest, url=url)
             pending.append((candidate, target, source, len(updated)))
         candidate_lock = Path(temporary) / LOCK.name
+        index = Path(temporary) / HOST_INDEX.name
+        index.write_text(host_index(pending[0][0]),encoding="utf-8",newline="\n")
         candidate_lock.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8", newline="\n")
         for candidate, target, source, count in pending:
             candidate.replace(target)
             print(f"已同步 {source}，共 {count} 项。")
         candidate_lock.replace(LOCK)
+        index.replace(HOST_INDEX)
 
 
 if __name__ == "__main__":

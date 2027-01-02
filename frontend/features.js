@@ -80,7 +80,9 @@
   const saveButton = text => '<div class="fx-form-foot"><button class="fx-btn fx-primary" type="submit">'+ico("check")+esc(text)+'</button></div>';
   const formVals = form => Object.fromEntries(new FormData(form).entries());
   function valid(form,err){
-    const invalid=[...form.elements].find(x=>x.validity&&!x.validity.valid);
+    const reviewing=form.classList.contains("plate-reviewing");
+    const invalid=[...form.elements].find(x=>x.validity&&!x.validity.valid&&
+      (!reviewing||x===form.elements.date||x===form.elements.name||x.closest(".plate-assist")));
     if(invalid){const label=invalid.closest('label')?.querySelector('span')?.textContent||"必填项";err("请检查「"+label+"」的填写内容。");invalid.focus();return false}
     const date=form.elements.date;if(date && !/^\d{4}-\d{2}-\d{2}$/.test(date.value)){err("日期请填写为四位年、两位月和两位日，中间用短横线分隔。");date.focus();return false}
     return true;
@@ -98,9 +100,16 @@
         const result=await action(formVals(form));
         m.finish();
         try{
-          await ctx.refresh();
-          if(result?.saved)window.ByTimeMealEditor.receipt(ctx,result.saved,result.date,result.message);
-          else ctx.toast?.(result||"记录已保存");
+          const next=await ctx.refresh();
+          if(result?.saved){
+            let {saved,date,message}=result;
+            if(saved.completedPlan&&(!next||next.journalVersion!==ctx.state.journalVersion||
+                !next.meals.some(m=>m.id===saved.id&&m.date===date&&m.revision===saved.revision)||
+                next.plannedMeals.some(m=>m.key===saved.completedPlan&&m.date===date))){
+              saved={changed:true};
+            }
+            window.ByTimeMealEditor.receipt(ctx,saved,date,message);
+          }else ctx.toast?.(result||"记录已保存");
         }catch{notice("记录已保存，但页面未能刷新。请重新打开页面查看。")}
       }catch(err){m.error(err.message)}finally{b.disabled=false}
     };
@@ -241,7 +250,9 @@
     if(resource==="meals"&&!meal||resource==="metrics"&&!metric)return;
     const applyMetric=metric&&metricRequest(ctx);
     const send=meal&&window.ByTimeMealEditor.mealRequest(ctx);
+    const photo=meal&&(meal.labelSource==="照片估算"||meal.dishes?.some(d=>d.amountSource==="photo"));
     const message=metric?"将删除 "+dateText(metric.date)+" 的全部身体和恢复数据。只清除一项请返回编辑。":
+      photo?"将移除本机摄入，已保存的照片保留。私有日记中的估算需另行处理，同步中的记录可能无法撤销。":
       meal?"将移除这餐的摄入，已保存的照片保留在本机。":"删除后无法恢复，这条记录的统计也会随之更新。";
     const m=layer("删除"+label,"记录管理",'<p class="fx-copy">'+message+'</p><div class="fx-form-foot">'+button("保留记录","keep")+button("确认删除","remove","danger")+'</div>');
     qs(m.body,'[data-fx=keep]').onclick=m.finish;
@@ -266,12 +277,29 @@
       field("餐次","slot",entry.name,{choices:[...new Set(["早餐","午餐","晚餐","加餐","其他",entry.name])]})+
       field("菜品","name",dish.name,{required:true})+field("来源","source",entry.labelSource,{choices:["标签","估算","实测","照片估算"]})+
       fields.map(([title,k,max])=>reqNum(title,k,entry.labelValues[k]??"",0,max,.01,k==="kcal")).join("")+
-      '</div><p class="fx-note">填写实际吃下这一份的数值。未知项留空。</p>'+saveButton("保存餐食")+'</form>');
+      '</div><p class="fx-note">'+(entry.photoParts?.length?'这里编辑整餐合计。修改菜名或营养后将清除原来的分项估算。':'填写实际吃下这一份的数值。未知项留空。')+'</p>'+
+      '<details class="meal-day-preview" data-label-preview></details>'+saveButton("保存餐食")+'</form>');
     if(entry.labelSource==="照片估算")qs(m.body,"[name=source]").disabled=true;
-    submit(m,ctx,qs(m.body,"form"),async v=>{
+    const form=qs(m.body,'form');
+    function draft(v){
       const labelValues=Object.fromEntries(fields.filter(([,k])=>v[k]!=="").map(([,k])=>[k,Number(v[k])]));
-      const saved=await send("meals/"+entry.id,"PUT",{revision:entry.revision,date:v.date,name:v.slot,labelValues,labelSource:entry.labelSource==="照片估算"?entry.labelSource:v.source,
-        dishes:[{name:v.name,items:[],...(dish.portionGrams==null?{}:{portionGrams:dish.portionGrams})}]});
+      return {revision:entry.revision,date:v.date,name:v.slot,labelValues,labelSource:entry.labelSource==="照片估算"?entry.labelSource:v.source,
+        dishes:[{name:v.name,items:[],...(dish.portionGrams==null?{}:{portionGrams:dish.portionGrams})}]};
+    }
+    const refresh=window.ByTimeMealEditor.nutritionPreview(form,ctx,()=>({...draft(formVals(form)),editId:entry.id}));
+    form.addEventListener('input',refresh);
+    refresh();
+    submit(m,ctx,form,async v=>{
+      const body=draft(v);
+      const replay=await send.recover();
+      if(replay)return {saved:replay,date:v.date,message:"已核对上次保存结果。"};
+      const checked=await api(ctx,"meals/preview","POST",{...body,editId:entry.id});
+      if(!m.dialog.isConnected)return;
+      if(JSON.stringify(body)!==JSON.stringify(draft(formVals(form))))throw Error("内容已变更，请重新确认。");
+      if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
+      refresh.verify(checked);
+      const saved=await send("meals/"+entry.id,"PUT",{...body,dayRevision:checked.dayPreview.revision,
+        budgetRevision:checked.dayPreview.budgetRevision});
       return {saved,date:v.date,message:v.slot+"已更新"};
     });
   }
@@ -407,10 +435,11 @@
       });
     }
     const refreshPreview=window.ByTimeMealEditor.nutritionPreview(form,ctx,()=>({
-      date:form.elements.date.value,...(existing?{editId:existing.id,revision:existing.revision}:{}),
+      date:form.elements.date.value,name:form.elements.name.value,...(existing?{editId:existing.id,revision:existing.revision}:{}),
       dishes:dishes.map(dish=>inputFor(dish,true))
     }),previewReady);
     form.elements.date.addEventListener("change",refreshPreview);
+    form.elements.name.addEventListener("change",refreshPreview);
     function totalRatio(dish){
       return Math.round(dish.ingredients.reduce((sum,i)=>sum+Number(i.ratio||0),0)*100)/100;
     }
@@ -835,7 +864,8 @@
       if(rows.some(r=>r.name==="米饭")&&dishes.some(d=>/米饭|白饭/.test(d.name)))throw Error("草稿中已经有米饭，请先核对是否重复。");
       appendDraft(rows);
       list.scrollIntoView({block:"nearest"});
-    });
+    },existing?null:send);
+    if(existing)window.ByTimeShortcuts?.comparison(qs(form,".meal-main"),ctx,existing);
     const hasPendingText=window.ByTimeMealEditor.textEntry(importPanel,ctx,result=>{
       appendDraft(result.dishes.map(row=>({
         name:row.name,portionGrams:row.portionGrams??null,referenceDishId:row.referenceDishId,
@@ -862,7 +892,26 @@
         if(photoDetails&&ctx.state.mealPhotoConsent!=null)photoDetails.open=false;
         list.scrollIntoView({block:"nearest"});
       };
-      attachment=window.ByTimeMealPhotos.attach(photoHost,ctx,m,mode==="photo",acceptSuggestions);
+      const save=qs(form,'button[type=submit]');
+      const original=save.lastChild.textContent;
+      attachment=window.ByTimeMealPhotos.attach(photoHost,ctx,m,mode==="photo",acceptSuggestions,{
+        enabled:!existing&&!suggestion,
+        editMeal:(id,date)=>{
+          const item=ctx.state.meals.find(r=>r.id===id&&r.date===date);
+          if(!item)return m.error("餐食已变化，请刷新后再核对。");
+          if(!window.confirm("放下这份未保存的估算，打开原餐食？"))return;
+          mealDialog(ctx,"manual",item);
+        },
+        canStart:()=>dishes.some(d=>d.name.trim()||d.items.length||d.ingredients?.length||d.portionGrams!=null)||
+          hasPendingPrice()||hasPendingText()||qs(method,"textarea")?.value.trim()
+          ?"已有餐食草稿。请先保存或清空，再分析整餐。":"",
+        change:plate=>{
+          const reviewing=!!plate?.pending();
+          form.classList.toggle("plate-reviewing",reviewing);
+          if(reviewing)qs(photoHost,"details").open=true;
+          save.lastChild.textContent=reviewing?plate.saveLabel():original;
+        }
+      });
       const photoDetails=qs(photoHost,"details");
       const photoHeader=qs(photoDetails,"summary");
       photoHeader.innerHTML=ico('photo')+'饮食照片';
@@ -877,6 +926,25 @@
         importPanel.open=true;qs(importPanel,"textarea").focus();
         throw Error("还有菜谱文字未加入草稿，请先识别并加入，或清空文字。");
       }
+      if(attachment?.plate?.pending()){
+        const packet=attachment.plate.ready();
+        await attachment.ready();
+        const replay=await send.recover();
+        if(replay)return {saved:replay,date:v.date,message:"已核对上次保存结果。"};
+        if(!m.dialog.isConnected)return;
+        if(!packet||JSON.stringify(packet)!==JSON.stringify(attachment.plate.ready())||
+            v.name!==form.elements.name.value||v.date!==form.elements.date.value)
+          throw Error("餐次、日期或分量有变化，请重新核对。");
+        const saved=await send("meals/photo-confirm","POST",{...packet,name:v.name,date:v.date});
+        const result={saved,date:v.date,message:(saved.completedPlan?v.name+"已按实吃完成。":v.name+"已记入本机。")+
+          (saved.photoQueued?"等待核对同步回执。":"")};
+        if(!saved.replayed){
+          try{await attachment.save(v.date)}catch{
+            result.message="餐食已保存，照片归档失败。可从饮食日历重新添加照片。";
+          }
+        }
+        return result;
+      }
       if(!dishes.every(d=>d.name.trim()))throw Error("请补齐菜品名称再保存。");
       if(dishes.some(d=>!isRatio(d)&&d.items.some(i=>!clampGrams(i.grams))))throw Error("请核对各道菜的食材重量。");
       for(const dish of dishes.filter(isRatio)){
@@ -886,19 +954,28 @@
         }
       }
       if(attachment)await attachment.ready();
-      const body={name:v.name,date:v.date,dishes:dishes.map(d=>inputFor(d))};
       const replay=await send.recover();
       if(replay)return {saved:replay,date:existing?.date||v.date,message:"已核对上次保存结果。"};
-      const checked=await api(ctx,"meals/preview","POST",{...body,...(existing?{editId:existing.id,revision:existing.revision}:{})});
-      if(!m.dialog.isConnected)return;
-      if(JSON.stringify(body)!==JSON.stringify({name:form.elements.name.value,date:form.elements.date.value,dishes:dishes.map(d=>inputFor(d))})){
-        throw Error("分量已变更，请重新确认。");
+      const input=(name,date)=>({name,date,dishes:dishes.map(d=>inputFor(d)),...refreshPreview.selection()});
+      const body=input(v.name,v.date);
+      let checked,saved;
+      try{
+        checked=await api(ctx,"meals/preview","POST",{...body,...(existing?{editId:existing.id,revision:existing.revision}:{})});
+        if(!m.dialog.isConnected)return;
+        if(JSON.stringify(body)!==JSON.stringify(input(form.elements.name.value,form.elements.date.value))){
+          throw Error("分量或计划已变更，请重新确认。");
+        }
+        if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
+        refreshPreview.verify(checked);
+        saved=await send(existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",{
+          ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision,
+          budgetRevision:checked.dayPreview.budgetRevision
+        });
+      }catch(error){
+        if(body.completeMealPlan&&error.status===409&&m.dialog.isConnected)refreshPreview();
+        throw error;
       }
-      if(!checked.dayPreview?.revision)throw Error("当日记录尚未读完，请稍后再试。");
-      const saved=await send(existing?"meals/"+existing.id:"meals",existing?"PUT":"POST",{
-        ...body,...(existing?{revision:existing.revision}:{}),dayRevision:checked.dayPreview.revision
-      });
-      const result={saved,date:v.date,message:v.name+(existing?"已更新":"已记入")};
+      const result={saved,date:v.date,message:v.name+(existing?"已更新":saved.completedPlan?"已记入，计划已完成。":"已记入")};
       if(attachment&&!saved.replayed){
         try{await attachment.save(v.date)}catch(e){
           return {...result,message:"餐食已保存，照片保存失败。可从饮食日历重新添加照片。"};
@@ -912,9 +989,15 @@
       drawOptions();showActive();
       requestAnimationFrame(()=>{
         const d=dishes[active];
-        const target=d.items.length&&!d.yieldGrams&&!isRatio(d)&&!d.referenceDishId
+        // Only a linked, single-food dish keeps portion and ingredient weight in sync.
+        // For a recipe the user is editing one ingredient, not the whole serving.
+        const target=!d.linked&&d.items.length&&!d.yieldGrams&&!isRatio(d)&&!d.referenceDishId
           ?items.querySelectorAll("[data-grams]")[portion.item||0]:qs(list,'[data-dish-portion="'+active+'"]');
-        if(target){target.focus();target.select();target.scrollIntoView({block:"center"});}
+        if(target){
+          target.focus({preventScroll:true});
+          target.select();
+          target.scrollIntoView({block:"center",behavior:"instant"});
+        }
       });
     }
   }
@@ -1009,6 +1092,23 @@
   }
   function profileDialog(ctx){
     const p=ctx.state.profile;
+    // Fixed goals are dated separately. The profile may still hold a stale
+    // template, and today's automatic estimate must never populate this form.
+    const fixed=ctx.state.fixedTargets||{};
+    const fields=[
+      ["energyTarget","kcal","能量（千卡）",1200,8000,1],
+      ["proteinTarget","protein","蛋白质（克）",10,400,.01],
+      ["carbsTarget","carbs","碳水化合物（克）",10,1000,.01],
+      ["fatTarget","fat","脂肪（克）",10,350,.01]
+    ];
+    const missing=fields.filter(([,key])=>fixed[key]==null).length;
+    const modes=[["自动","按档案估算"],["固定","使用固定值"]];
+    if(!p.nutritionMode)modes.unshift(["","沿用当前设置"]);
+    const nutrition='<details data-fixed-targets class="fx-details"'+(missing&&p.nutritionMode!=="自动"?' open':'')+'>'+
+      '<summary>每日营养目标</summary>'+field("配餐目标","nutritionMode",p.nutritionMode||"",{choices:modes})+
+      '<p class="fx-note" data-target-note></p><div data-target-values class="fx-fieldgrid">'+
+      fields.map(([name,key,label,min,max,step])=>field(label,name,fixed[key]??"",{type:"number",min,max,step,
+        required:fixed[key]!=null,placeholder:"未设置"})).join("")+'</div></details>';
     const extra='<details class="fx-details"><summary>训练时长与恢复目标</summary><div class="fx-fieldgrid">'+
       reqNum("单次训练（分钟）","sessionMinutes",p.sessionMinutes??"",5,180,1,false)+
       reqNum("目标腰围（厘米）","targetWaist",p.targetWaist??"",30,300,.01,false)+
@@ -1016,15 +1116,36 @@
       field("目标入睡","bedGoal",p.bedGoal||"",{type:"time"})+field("目标起床","wakeGoal",p.wakeGoal||"",{type:"time"})+
       '</div><p class="fx-note">目标时间不会开启或更改系统提醒。</p></details>'+
       '<details class="fx-details"><summary>配餐与食堂计价</summary><div class="fx-fieldgrid">'+
-      field("配餐目标","nutritionMode",p.nutritionMode||"",{choices:[["","沿用当前固定值"],["自动","按档案估算"],["固定","使用固定值"]]})+
       field("默认饮食模式","dietPattern",p.dietPattern||"",{choices:[["","不限"],...(ctx.state.mealPatterns||[]).map(x=>[x.id,x.title])]})+
       reqNum("计价金额（元）","yuanPerUnit",p.canteenPrice?.yuanPerUnit??"",.01,10000,.01,false)+
       reqNum("对应重量（克）","unitGrams",p.canteenPrice?.unitGrams??"",.01,10000,.01,false)+
       reqNum("每碗米饭（克）","riceGramsPerBowl",p.canteenPrice?.riceGramsPerBowl??"",.01,2000,.01,false)+
       '</div></details>';
-    const m=layer("编辑个人档案","个人设置",'<form class="fx-form" novalidate><h3>基本资料</h3><div class="fx-fieldgrid">'+field("称呼","name",p.name,{required:true})+field("性别","sex",p.sex||"未填写",{choices:["未填写","男","女"]})+reqNum("年龄（岁）","age",p.age??"",18,110,1,false)+reqNum("身高（厘米）","height",p.height??"",70,260,.1,false)+reqNum("当前体重（公斤）","weight",p.weight??"",20,450,.1,false)+reqNum("目标体重（公斤）","targetWeight",p.targetWeight??"",20,450,.1,false)+'</div><h3>训练与目标</h3><div class="fx-fieldgrid">'+reqNum("每周训练天数","trainingDays",p.trainingDays??"",0,7,1,false)+field("目标日期","deadline",p.deadline||"",{placeholder:"例如 2027-03-01"})+field("训练经验","experience",p.experience||"")+field("可用设备","equipment",p.equipment||"")+field("饮食偏好或限制","diet",p.diet||"")+field("运动表现目标","performanceGoal",p.performanceGoal||"")+'</div>'+extra+'<details class="fx-details"><summary>每日营养目标</summary><div class="fx-fieldgrid">'+reqNum("能量（千卡）","energyTarget",p.energyTarget,1200,8000,1)+reqNum("蛋白质（克）","proteinTarget",p.proteinTarget,10,400,.1)+reqNum("碳水化合物（克）","carbsTarget",p.carbsTarget,10,1000,.1)+reqNum("脂肪（克）","fatTarget",p.fatTarget,10,350,.1)+'</div></details>'+saveButton("保存档案")+'</form>');
-    submit(m,ctx,qs(m.body,"form"),async v=>{const numeric=["age","height","weight","targetWeight","trainingDays","energyTarget","proteinTarget","carbsTarget","fatTarget","targetWaist","sessionMinutes","sleepGoal"];
+    const m=layer("编辑个人档案","个人设置",'<form class="fx-form" novalidate><h3>基本资料</h3><div class="fx-fieldgrid">'+field("称呼","name",p.name,{required:true})+field("性别","sex",p.sex||"未填写",{choices:["未填写","男","女"]})+reqNum("年龄（岁）","age",p.age??"",18,110,1,false)+reqNum("身高（厘米）","height",p.height??"",70,260,.01,false)+reqNum("当前体重（公斤）","weight",p.weight??"",20,450,.01,false)+reqNum("目标体重（公斤）","targetWeight",p.targetWeight??"",20,450,.01,false)+'</div><h3>训练与目标</h3><div class="fx-fieldgrid">'+reqNum("每周训练天数","trainingDays",p.trainingDays??"",0,7,1,false)+field("目标日期","deadline",p.deadline||"",{placeholder:"例如 2027-03-01"})+field("训练经验","experience",p.experience||"")+field("可用设备","equipment",p.equipment||"")+field("饮食偏好或限制","diet",p.diet||"")+field("运动表现目标","performanceGoal",p.performanceGoal||"")+'</div>'+nutrition+extra+saveButton("保存档案")+'</form>');
+    const form=qs(m.body,"form"),mode=form.elements.namedItem("nutritionMode");
+    function updateTargets(){
+      const automatic=mode.value==="自动";
+      const count=fields.filter(([name])=>!form.elements.namedItem(name).value).length;
+      const panel=qs(form,"[data-target-values]");
+      panel.hidden=automatic;
+      for(const input of panel.querySelectorAll("input"))input.disabled=automatic;
+      qs(form,"[data-fixed-targets] summary").textContent="每日营养目标"+
+        (automatic?" · 按档案估算":count?" · "+count+" 项未设置":"");
+      qs(form,"[data-target-note]").textContent=automatic?"采用档案估算，本次不修改固定值。":
+        count?"补齐四项后可推荐下一餐。":"修改从今天开始生效。";
+    }
+    mode.addEventListener("change",updateTargets);
+    qs(form,"[data-target-values]").addEventListener("input",updateTargets);
+    updateTargets();
+    submit(m,ctx,form,async v=>{const numeric=["age","height","weight","targetWeight","trainingDays","targetWaist","sessionMinutes","sleepGoal"];
       const b={...v},price={};
+      for(const [name,key] of fields){
+        if(!v[name]||mode.value==="自动"){delete b[name];continue}
+        b[name]=Number(v[name]);
+        if(!ctx.state.fixedTargets)continue;
+        if(b[name]===fixed[key]&&!(mode.value==="固定"&&p.nutritionMode!=="固定"))delete b[name];
+        else b.fixedTargetDate=ctx.state.today;
+      }
       for(const k of ["yuanPerUnit","unitGrams","riceGramsPerBowl"]) {
         if(v[k])price[k]=Number(v[k]);delete b[k];
       }

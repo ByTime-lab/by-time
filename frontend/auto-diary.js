@@ -128,20 +128,64 @@
     current=ctx;updateButton(state);
     void syncMode();
   }
-  let editing=null;
+  let editing=null, editorQueue=Promise.resolve(), checkingChat=null;
   function hasEditor(){
-    return !!$('dialog[open]:not(.ad-dialog,.rv-reading) :is(form,input,textarea,select,[contenteditable="true"])');
+    return [...document.querySelectorAll('dialog[open]:not(.ad-dialog,.rv-reading)')].some(el=>
+      !(el===checkingChat&&el.matches('.tc-dialog')&&el.querySelector('[data-tc-input]')?.readOnly)&&
+      !!el.querySelector('form,input,textarea,select,[contenteditable="true"]'));
   }
   function setEditor(){
     if(!personal()||!bridge()||!state?.enabled){editing=null;return}
     const open=hasEditor();
-    if(open===editing)return;
+    if(open===editing)return editorQueue;
     editing=open;
-    void ask('editing',{open}).catch(()=>{editing=null});
+    const turn=request;
+    editorQueue=editorQueue.then(()=>{
+      if(turn===request&&personal())return ask('editing',{open});
+    }).catch(()=>{if(turn===request)editing=null});
+    return editorQueue;
+  }
+  // Only this read-only chat may let the existing desktop sync worker run.
+  // Never treat an earlier heartbeat, an upload, or a login screen as a receipt.
+  async function syncTraining(owner,date,active){
+    if(!personal()||!bridge())throw Error('请在步时桌面版的个人空间同步。');
+    if(!state?.enabled)throw Error('请先开启自动同步并勾选「训练与计划」。');
+    if(checkingChat||!owner?.open||!owner.querySelector('[data-tc-input]')?.readOnly)
+      throw Error('请等当前编辑完成再同步。');
+    const turn=request;
+    const valid=()=>active()&&owner.open&&personal()&&turn===request&&!hasEditor();
+    checkingChat=owner;
+    try{
+      await setEditor();
+      if(!valid()||editing!==false)throw Error('请先保存或关闭其他编辑窗口，再同步训练。');
+      const ticket=await ask('training-sync',{date,confirm:true});
+      if(!Number.isInteger(ticket.target)||ticket.target<1)throw Error('请重启更新后的步时桌面版再同步。');
+      const start=Date.now();
+      let check=ticket;
+      while(valid()){
+        if(check.epoch!==ticket.epoch||check.editing||!['on','queued','syncing','browser'].includes(check.code))
+          throw Error(check.status||'连接已变化，请在自动同步里重新核对。');
+        if(check.checkedPass>=ticket.target){
+          if(check.blocked)throw Error('日记有待核对的改动，请打开自动同步查看。');
+          if(check.verified&&!check.again&&check.code==='on')return;
+          if(!check.again&&check.code!=='syncing')throw Error('日记还未核对完成，请检查自动同步。');
+        }
+        if(check.code==='browser'&&Date.now()-start>3500)throw Error('请连接浏览器，并保留已登录的步时日记页。');
+        if(Date.now()-start>48000)throw Error('日记尚未返回本轮核对结果，请稍后重试。');
+        await new Promise(resolve=>setTimeout(resolve,350));
+        if(!valid())break;
+        check=await ask('training-status');
+      }
+      throw Error('本轮核对已中断，请重新读取训练记录。');
+    }finally{
+      checkingChat=null;
+      await setEditor();
+      void poll();
+    }
   }
   new MutationObserver(setEditor).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
   const btn=(key,title,primary=false)=>'<button type="button" class="fx-btn '+(primary?'fx-primary':'fx-secondary')+'" data-ad="'+key+'">'+title+'</button>';
-  const inspectionText='只做一次连接检查。请先确认你能不能使用步时插件。如果能，调用 bytime_connect，再用 bytime_history 读取我今天已安排任务的数量和完成数量。仅告诉我读取时间、当天日期、来源和数量，不必展示私人记录。查不到时说明缺少什么。不要改日记、创建定时任务或发送通知。';
+  const inspectionText='只做一次连接检查。若能使用步时插件，调用 bytime_connect 核对上海日期，再用 bytime_history 仅读今天的「日程」，回读一次。日期、版本或完成状态不一致时请说明，别报确定数量。仅返回来源、读取时间、日期、总任务数和已完成数。总数含跳过，不含已删除。未提供跨端核对时间就写「同步时间未知」。不要展示明细、改日记、创建定时任务或发送通知。';
   const checkPanel=`<details class="ad-proof" hidden>
     <summary><span>连接与提醒</span><small data-proof-hint>跨端助手待核对</small></summary>
     <div class="ad-proof-inner">
@@ -150,15 +194,17 @@
         <div><dt>分析下载</dt><dd data-proof="analysis">未启用</dd></div>
         <div><dt>训练日程</dt><dd data-proof="schedule">未启用</dd></div>
         <div><dt>桌面提醒</dt><dd data-proof="local">等待核对</dd></div>
-        <div><dt>跨端助手</dt><dd>尚未验证</dd></div>
+        <div><dt>助手只读</dt><dd>尚未验证</dd></div>
+        <div><dt>定时授权</dt><dd>尚未验证</dd></div>
         <div><dt>手机推送</dt><dd>状态未知</dd></div>
+        <div><dt>设备送达</dt><dd>状态未知</dd></div>
       </dl>
       <div class="ad-proof-guide"><p data-proof="mode"></p>
         <button type="button" class="ad-proof-link" data-local-settings>管理桌面提醒</button>
       </div>
       <section class="ad-proof-action">
-        <h3>第一次核对</h3>
-        <p>将指令发给 Dot，只查今天的任务数和完成数。工具访问和定时授权尚未验证。</p>
+        <h3>跨端助手 · 只读核对</h3>
+        <p>复制到助手对话，核对今天的任务数和完成数。读取时间与同步时间分开看。</p>
         <p data-proof="advice"></p>
         <button type="button" class="fx-btn fx-secondary" data-read-check>复制只读检查指令</button>
         <textarea aria-label="只读检查指令" readonly hidden rows="5" spellcheck="false"></textarea>
@@ -186,7 +232,8 @@
       s.code==='queued'?'有改动待同步':s.code==='syncing'?'同步中':s.code==='on'?'等待重新核对':'连接暂停',verified);
     show('analysis',!analysis?'未启用':!verified?'已选择 · 待核对':s.canConfirm?'已开启 · 可确认':'已开启下载',analysis&&verified);
     show('schedule',!schedule?'未启用':!verified?'已选择 · 待核对':flags?.clock?
-      (flags.steps?'时段与组次':'时段已开启'):'需核对时段支持',verified&&schedule&&flags?.clock);
+      (flags.minutes?(flags.steps?'时段与组次 · 含时长':'开始时间与时长'):(flags.steps?'时段与组次 · 仅开始时间':'仅开始时间')):
+      '需核对时段支持',verified&&schedule&&flags?.clock);
     const hint=panel.querySelector('[data-proof-hint]');
     hint.textContent=reviewPending(s)||s.code==='queued'?'日记待核对':'跨端助手待验证';
     show('mode',!s.enabled?'自动同步未启用。桌面提醒可单独设置。':
@@ -318,9 +365,24 @@
   function conflict(p,i){
     const overlap=p.action==='overlap';
     const options=overlap?['local','cloud','both']:['local','cloud'];
-    return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?(p.kind==='meal'?'餐食可能重复':'训练可能重复'):esc(p.label||'记录冲突'))+'</legend>'+
+    const names=overlap&&p.kind==='meal'?{
+      local:'本机 '+p.local.length+' 笔 · 将替换私有日记 '+p.cloud.length+' 笔',
+      cloud:'私有日记 '+p.cloud.length+' 笔 · 将替换本机 '+p.local.length+' 笔',
+      both:'全部保留 '+(p.local.length+p.cloud.length)+' 笔'
+    }:{local:'本机',cloud:'私有日记',both:'两份都保留'};
+    return '<fieldset class="ad-conflict"><legend>'+esc(p.date)+' · '+(overlap?(p.kind==='meal'?'餐食可能重复':'训练可能重复'):esc(p.label||'记录冲突'))+
+      (p.pairedWith?' · 关联 '+esc(p.pairedWith):'')+'</legend>'+
       options.map(k=>'<label><input type="radio" data-key="'+esc(p.token)+'" name="decision-'+i+'" value="'+k+'" '+(choices[p.token]===k?'checked':'')+'><span><b>'+
-        ({local:'本机',cloud:'私有日记',both:'两份都保留'})[k]+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
+        esc(names[k])+'</b>'+esc(k==='both'?(p.kind==='meal'?'两边的餐食都计入摄入量':'两边的组数都计入训练量'):compare(p,k))+'</span></label>').join('')+'</fieldset>';
+  }
+  function updateResolve(body,s){
+    const button=body.querySelector('[data-ad="resolve"]');
+    if(!button)return;
+    const paired=(s.conflicts||[]).filter(p=>p.pairedWith);
+    const started=new Set(paired.filter(p=>choices[p.token]).flatMap(p=>[p.date,p.pairedWith]));
+    const left=paired.filter(p=>started.has(p.date)&&!choices[p.token]).length;
+    button.disabled=!!left||!Object.keys(choices).length||s.code==='syncing';
+    button.textContent=left?'跨日改餐还需选择 '+left+' 项':'应用所选版本';
   }
   function render(s){
     if(s.enabled)selection=null;
@@ -332,7 +394,15 @@
     const title=s.code==='browserGrant'?(s.claimed?'请在网页确认':'等待浏览器连接'):s.code==='grant'?'请在登录窗口确认':s.count?'有 '+s.count+' 项冲突':s.status|| (s.code==='syncing'?'正在核对日记':s.updating?'正在更新同步设置':s.code==='queued'?'本机有改动，等待同步':s.enabled&&!isVerified(s)?'已开启自动同步 · 等待核对':s.enabled?'已开启自动同步':'仅连接自己的电脑');
     prompt.textContent=title;
     prompt.dataset.warn=String(!!(s.status||reviewPending(s)||s.enabled&&!isVerified(s)));
-    const issues=[['invalid','请检查这些日期的记录'],['legacy','旧版整日餐食合计已跳过'],['holds','手动批次等待回执'],['checkMeals','可能与未授权餐食重复，请在「同步日记」中核对照片估算餐食']].flatMap(([k,t])=>s[k]?.length?[t+'　'+s[k].join('、')]:[]);
+    const holds=Array.isArray(s.holds)?s.holds.filter(day=>!s.waitAttempts?.includes(day)&&!s.waitMinutes?.includes(day)&&!s.waitRetries?.includes(day)&&!s.waitPairs?.includes(day)):[];
+    const legacyPair=Array.isArray(s.legacy)&&s.legacy.some(day=>s.waitPairs?.includes(day));
+    const issues=[['invalid','请检查这些日期的记录'],['legacy','逐餐同步已暂停。请在私有日记核对以下日期的旧版整日合计，确认明细完整后再移除旧合计'],['holds','手动批次等待回执'],
+      ['waitAttempts','私有日记暂不支持侧别或未完成次数，以下日期的训练暂停同步，升级后自动重试'],
+      ['waitMinutes','私有日记暂不支持训练时长，以下日期的训练与提醒已暂停同步，升级后自动重试'],
+      ['waitRetries','失败组需要核对，已保留两端记录。请在原日记核对重试或停练选择后再同步'],
+      ['waitPairs',legacyPair?'跨日改餐待核对。两天的份量都已保留，请先核对旧合计再同步':'跨日改餐待核对。两天的份量都已保留，处理冲突或未完成的同步后再试'],
+      ['checkMeals','餐食可能重复或同步条件已变化。请核对照片估算，未确认项不会自动重发']]
+      .flatMap(([k,t])=>{const dates=k==='holds'?holds:s[k];return dates?.length?[t+'　'+dates.join('、')]:[]});
     error.textContent=issues.join('\n');
     const stamp=s.code==='browserGrant'?'browser'+s.claimed+s.device:s.enabled?JSON.stringify([s.device,s.account,s.first,s.scopes,s.policy,s.editableRange,s.code==='renew',s.conflicts?.map(x=>x.token),s.checkMeals,login,s.browser]):
       s.code==='grant'?'grant':'new';
@@ -370,8 +440,7 @@
     if(remaining)remaining.textContent=(s.claimed?'确认剩余 ':'链接有效期 ')+Math.floor(s.seconds/60)+' 分 '+s.seconds%60+' 秒';
     const summary=body.querySelector('.ad-last');
     if(summary)summary.textContent=(s.checked?'上次核对 ':'')+time(s.checked);
-    const resolve=body.querySelector('[data-ad="resolve"]');
-    if(resolve)resolve.disabled=!Object.keys(choices).length||s.code==='syncing';
+    updateResolve(body,s);
     const run=body.querySelector('[data-ad="sync"]');
     if(run)run.disabled=s.code==='syncing';
   }
@@ -411,11 +480,11 @@
     }catch(e){if(active())owner.error(e.message)}
     finally{if(busy===owner)busy=null}
   }
-  async function open(){
+  async function open(parent=null){
     if(!personal()||!bridge()||dialog?.dialog.open)return;
     const turn=++request,ctx=current;
     signature='';choices={};
-    dialog=window.ByTimeFeatures.layer('自动同步','私有日记',contents());
+    dialog=window.ByTimeFeatures.layer('自动同步','私有日记',contents(),parent);
     const owner=dialog;
     owner.dialog.addEventListener('close',()=>{
       owner.body.querySelector('.ad-link')?.remove();
@@ -446,7 +515,7 @@
       const el=e.target;
       if(el.dataset.key){
         choices[el.dataset.key]=el.value;
-        dialog.body.querySelector('[data-ad="resolve"]').disabled=false;
+        updateResolve(dialog.body,state);
       }
     });
     dialog.body.addEventListener('submit',e=>{
@@ -502,5 +571,5 @@
     if(!value.enabled)throw Error('请先开启自动同步。');
     return value.status||'已请求同步，请保留登录页。';
   }
-  window.ByTimeAutoDiary=Object.freeze({bind,open,sync});
+  window.ByTimeAutoDiary=Object.freeze({bind,open,sync,syncTraining});
 })();

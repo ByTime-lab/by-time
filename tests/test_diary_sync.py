@@ -671,6 +671,32 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.view["legacyMeals"], [TODAY])
         self.assertEqual([r["kind"] for r in pending], ["work"])
         self.assertEqual([r["kind"] for r in self.send()], ["work"])
+        ack=self.ack()
+        self.assertEqual(ack["done"],[TODAY])
+        self.assertEqual(ack["review"],{"legacyMeals":[TODAY]})
+        self.assertEqual(self.ack()["review"],{})
+
+    def test_manual_completed_plan_requires_projection_readback_then_stabilizes(self):
+        self.bind()
+        work=dict(name="平板卧推",sets=2,completedSets=0,kg=60,reps=5,measure="reps",phase="正式")
+        pending=row("work","plan",work)
+        self.preview(pending,version=1)
+        self.send()
+        self.assertEqual(self.ack()["review"],{})
+        [local]=self.store.records(self.db,2,"workouts")
+        self.write("workouts",{"completedSets":2},local["id"])
+        self.preview(pending,version=1)
+        [outgoing]=self.send()
+        self.assertEqual(outgoing["value"]["completedSets"],2)
+        ack=self.ack()
+        self.assertEqual(ack["review"],{"training":[TODAY]})
+        self.assertFalse(ack["pending"])
+        split=[row("work",key,dict(work,sets=1,completedSets=1)) for key in ("first","plan")]
+        self.assertEqual([r["action"] for r in self.preview(*split,version=2)],["pull","pull"])
+        self.assertEqual(self.send(),[])
+        self.assertEqual(self.ack()["review"],{})
+        self.assertEqual(self.preview(*split,version=2),[])
+        self.assertEqual([r["completedSets"] for r in self.store.records(self.db,2,"workouts")],[1,1])
 
 
 if __name__ == "__main__":

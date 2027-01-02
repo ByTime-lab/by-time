@@ -1,7 +1,7 @@
 """Read-only estimates using exactly the meal writer's validated food IDs and grams."""
 from .formulas import ingredient_ratio_total, ingredient_weights, meal_totals, number, portion_nutrients
 from .store import FOOD_MAP, clean_meal, day
-from . import meal_changes, next_meal, nutrition_totals
+from . import diary_records, meal_budget, meal_changes, meal_plans, nutrition_totals
 
 
 def _photo_energy_range(raw, portion, ingredients, items):
@@ -23,6 +23,10 @@ def estimate(data):
     if "dishes" not in data:
         raise ValueError("请先添加菜品。")
     _, _, prepared = clean_meal(data)
+    return _calculate(data, prepared)
+
+
+def _calculate(data, prepared):
     dishes, all_items = [], []
     for raw, (_, weights, portion, ingredients, source, batch) in zip(data["dishes"], prepared):
         items = [{"foodId": fid, "grams": g} for fid, g in weights]
@@ -51,32 +55,71 @@ def estimate(data):
             "totals": meal_totals(all_items, FOOD_MAP) if all_items else None}
 
 
-def for_day(store, db, uid, data):
+def for_day(store, db, uid, data, *, completing=None):
     """Preview a replacement using the same read snapshot as the target and day totals."""
-    result = estimate(data)
+    if "dishes" not in data:
+        raise ValueError("请先添加菜品。")
+    if "completeMealPlan" in data and "date" not in data:
+        raise ValueError("请核对用餐日期和计划。")
+    selected, name, prepared = clean_meal(data)
+    if "labelValues" in data or "labelSource" in data:
+        # The same validator as a label write. A blank nutrient is never a measured zero.
+        values = data.get("labelValues")
+        if not isinstance(values, dict):
+            raise ValueError("请同时填写营养数值和来源。")
+        diary_records.checked_meal({"slot": "其他", "dishes": data["dishes"],
+                                    "nutrients": values, "source":data.get("labelSource")}, selected)
+        calculated = dict(complete=all(key in values for key in nutrition_totals.KEYS), totals=values.copy())
+        draft = dict(name=name, dishes=data["dishes"], labelValues=values, labelSource=data["labelSource"])
+    else:
+        calculated = _calculate(data, prepared)
+        draft = dict(name=name, dishes=[
+            dict(name=title, amountSource=source, items=[dict(foodId=i, grams=g) for i, g in items])
+            for title, items, _, _, source, _ in prepared])
+    return with_balance(store, db, uid, data, calculated, draft=draft, prepared=prepared, completing=completing)
+
+
+def with_balance(store, db, uid, data, result, *, draft=None, prepared=None, completing=None):
+    """The caller supplies a *server-calculated* estimate, never client totals."""
     if "date" not in data:
         return result
     selected = day(data["date"])
-    rec = data.get("editId")
+    rec, previous = data.get("editId"), None
     if "editId" in data:
         if type(rec) is not int or not 0 < rec <= 2**63 - 1:
             raise ValueError("请核对要修改的餐食。")
-        current = db.execute("SELECT revision FROM meals JOIN meal_revisions ON meal_id=id "
+        current = db.execute("SELECT revision,date,name FROM meals JOIN meal_revisions ON meal_id=id "
                              "WHERE user_id=? AND id=?", (uid, rec)).fetchone()
         if not current or data.get("revision") != current[0]:
             raise meal_changes.StaleMeal(meal_changes.STALE)
+        if current[1] != selected:
+            previous = current[1]
+            meal_changes.check_move(db, uid, rec, previous, selected)
+        meal_changes.protect_source(db, rec, prepared, data.get("labelSource"))
     before = store.records(db, uid, "meals", selected, selected)
     after = [m for m in before if m["id"] != rec]
-    after.append(dict(totals=result["totals"], totalsKnown=result["complete"], items=bool(result["totals"]),
-                      dishes=data["dishes"]))
-    targets, mode, _ = next_meal.planning_targets(db, uid, selected)
-
-    def view(meals):
-        values = nutrition_totals.summarize(meals)
-        return {**values, "remaining": nutrition_totals.balance(targets, values["known"])}
-
-    result["dayPreview"] = dict(date=selected, revision=meal_changes.day_revision(db, uid, selected),
-                                before=view(before), after=view(after), targets=targets, targetMode=mode)
+    edited = {**(draft or data), "id": rec, "date": selected, "totals": result["totals"],
+              "totalsKnown": result["complete"], "items": bool(result["totals"])}
+    if rec and "name" not in data:
+        edited["name"] = current[2]
+    after.append(edited)
+    reopened = meal_plans.preview_reopen(db, uid, previous or selected, edited) if rec else None
+    match = None
+    if prepared and rec is None and completing is None and "labelValues" not in data:
+        match = meal_plans.manual_candidate(db, uid, selected, edited["name"], prepared, before, result["complete"])
+    if "completeMealPlan" in data:
+        if not match or "token" not in match or data["completeMealPlan"] != match["token"]:
+            raise meal_changes.StaleMeal("用餐计划或实吃内容已变化，请重新核对。")
+        completing = match["key"]
+    balance = meal_budget.preview(db, uid, selected, before, after, completing=completing,
+                                  reopening=None if previous else reopened, previous=previous)
+    if match:
+        balance["matchingPlan"] = match
+    if previous:
+        original = store.records(db, uid, "meals", previous, previous)
+        removed = [row for row in original if row["id"] != rec]
+        balance["previous"] = meal_budget.preview(db, uid, previous, original, removed, reopening=reopened)
+    result["dayPreview"] = dict(revision=meal_changes.day_revision(db, uid, selected), **balance)
     return result
 
 

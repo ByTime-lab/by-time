@@ -77,7 +77,7 @@
   function button(label,fn){
     const b=el('button',label,'fx-btn fx-secondary');b.type='button';b.onclick=fn;return b;
   }
-  function attach(host,ctx,m,accept){
+  function attach(host,ctx,m,accept,options={}){
     const q=k=>host.querySelector('[data-fr-'+k+']');
     host.innerHTML='<div class="fr-layout"><div><div class="br-row"><b>本机照片分析</b><select aria-label="待分析的照片" data-fr-index></select></div>'+
       '<div class="fr-crop"><canvas data-fr-photo aria-label="在照片上框选一道菜"></canvas><i hidden></i></div>'+
@@ -116,6 +116,28 @@
     });
     if(updatePrompt)dateInput?.addEventListener('input',updatePrompt);
     let revision=0, scan=0, view=0, list=[], box, origin, reference, timer, draft, running=false, ready=false;
+    let plate, invalidCrop=false;
+    function getCrop(){
+      if(!ready||!canvas.width||!canvas.height||origin||invalidCrop)return null;
+      const region=document.createElement('canvas');
+      const [x,y,w,h]=box||[0,0,1,1];
+      const left=Math.floor(x*canvas.width),top=Math.floor(y*canvas.height);
+      region.width=Math.min(canvas.width,Math.ceil((x+w)*canvas.width))-left;
+      region.height=Math.min(canvas.height,Math.ceil((y+h)*canvas.height))-top;
+      if(!region.width||!region.height)return null;
+      region.getContext('2d',{willReadFrequently:true}).drawImage(canvas,left,top,region.width,region.height,0,0,region.width,region.height);
+      return region;
+    }
+    if(options.enabled&&ctx.mode==='personal'&&window.ByTimePlateAssistant){
+      const panel=document.createElement('div');
+      host.prepend(panel);
+      plate=window.ByTimePlateAssistant.attach(panel,ctx,m,{getCrop,
+        canStart:()=>running||!ready?'请等这张照片准备完成。':
+          invalidCrop||origin?'请重新框选餐食，或选择「恢复全图」。':
+          input.value.trim()||grams.value?'请先清空本机识别的菜名和分量。':options.canStart(),
+        editMeal:options.editMeal,change:()=>options.change(plate)
+      });
+    }
     const clear=()=>{clearTimeout(timer);revision++;draft=null;actions();summary.replaceChildren();q('size').replaceChildren()};
     const show=images=>{
       list=images;host.hidden=false;select.hidden=images.length<2;
@@ -123,7 +145,7 @@
     };
     async function choose(){
       const id=++view;
-      reset();resetCrop();ready=false;q('run').disabled=true;
+      reset();resetCrop(false);ready=false;q('run').disabled=true;
       try{
         const bitmap=await createImageBitmap(list[Number(select.value)]);
         try{
@@ -140,7 +162,9 @@
       q('near').replaceChildren();q('options').replaceChildren();
       note.textContent='照片无法单独确定克数。';
     }
-    function resetCrop(){
+    function resetCrop(keepNet=true){
+      plate?.reset(keepNet);
+      invalidCrop=false;
       box=origin=null;frame.hidden=true;scan++;q('options').replaceChildren();
       info.textContent='可拖动框选一道菜，或直接填写菜名。';
     }
@@ -160,19 +184,26 @@
       frame.hidden=false;
       ['left','top','width','height'].forEach((k,i)=>frame.style[k]=box[i]*100+'%');
     };
-    canvas.onpointerup=()=>{origin=null;if(!box||Math.min(box[2],box[3])<.07)resetCrop()};
-    canvas.onpointercancel=resetCrop;
-    q('whole').onclick=resetCrop;select.onchange=choose;
+    function rejectCrop(){
+      origin=null;
+      invalidCrop=true;
+      info.textContent='未选好范围，请重新框选或选择「恢复全图」。';
+    }
+    canvas.onpointerup=()=>{
+      if(!origin)return;
+      origin=null;
+      if(!box||Math.min(box[2],box[3])<.07||box[2]*canvas.width<16||box[3]*canvas.height<16)rejectCrop();
+    };
+    canvas.onpointercancel=rejectCrop;
+    canvas.onlostpointercapture=()=>{if(origin)rejectCrop()};
+    q('whole').onclick=()=>resetCrop();select.onchange=choose;
     q('run').onclick=async()=>{
-      if(!ready||running)return;
+      if(!ready||running||plate?.pending())return;
+      const region=getCrop();
+      if(!region)return;
       const ticket=++scan;
       running=true;q('run').disabled=true;q('options').replaceChildren();
       info.textContent='正在本机识别…';
-      const region=document.createElement('canvas');
-      const [x,y,w,h]=box||[0,0,1,1];
-      region.width=Math.round(w*canvas.width);region.height=Math.round(h*canvas.height);
-      const g=region.getContext('2d',{willReadFrequently:true});
-      g.drawImage(canvas,x*canvas.width,y*canvas.height,region.width,region.height,0,0,region.width,region.height);
       try{
         const hits=candidates(await classify(region));
         if(ticket!==scan||!host.isConnected)return;
@@ -257,7 +288,7 @@
       if(draft)use.focus({preventScroll:true});else (Number.isFinite(grams.valueAsNumber)?input:grams).focus();
     },true);
     m.dialog.addEventListener('close',()=>{scan++;view++;clear();list=[];canvas.width=0},{once:true});
-    return {show,busy:()=>running,pending:()=>!!input.value.trim()};
+    return {show,plate,busy:()=>running||!!plate?.busy(),pending:()=>!!input.value.trim()};
   }
   window.ByTimeFoodReview=Object.freeze({attach,classify,candidates,basis});
 })();

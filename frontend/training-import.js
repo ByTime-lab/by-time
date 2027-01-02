@@ -13,10 +13,14 @@
   const normalizeName=s=>(s||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
   const phaseLabel=row=>row.setRole&&row.phase==='work'?'正式 · '+phaseLabels[row.setRole]:phaseLabels[row.phase||'work'];
   const spanLabel=span=>span.map(format).join('–');
-  const targetLabel=({targets={}})=>{
+  const displayName=row=>row.technique?.variant==='pause'?({4:'停顿卧推',1:'停顿深蹲'}[row.exerciseId]||row.name):
+    row.technique?.variant==='hammer'?'悍马机大剪刀下拉':row.name;
+  const cue=row=>row.technique?.pause?(row.exerciseId===4?'胸口停':'底部停')+spanLabel(row.technique.pause)+' 秒':
+    row.technique?.brace?'每次落地后重新建立腹压':'';
+  const targetLabel=({targets={},technique={},exerciseId})=>{
     const {weight,reps,durationSeconds,effort,rest}=targets;
     return [weight&&spanLabel(weight)+' 公斤',reps&&spanLabel(reps)+' 次',durationSeconds&&spanLabel(durationSeconds)+' 秒',
-      effort&&'强度 '+spanLabel(effort)+' 级',rest&&'休息 '+restLabel(rest)].filter(Boolean).join(' · ');
+      effort&&(technique.ceiling?'强度不超过 ':'强度 ')+spanLabel(effort)+' 级',rest&&'休息 '+restLabel(rest),cue({technique,exerciseId})].filter(Boolean).join(' · ');
   };
   const restLabel=span=>span.every(s=>s>=60&&s%60===0)?spanLabel(span.map(s=>s/60))+' 分钟':spanLabel(span)+' 秒';
   const adjustedValues=row=>Object.entries(row.targets||{}).filter(([key,span])=>
@@ -28,12 +32,14 @@
     const plan=kind==='plan', parts=[];
     const quantity=k=>plan&&row.targets?.[k]?spanLabel(row.targets[k]):row[k]==null?'待填':format(row[k]);
     const amount=row.measure==='seconds'?quantity('durationSeconds')+' 秒':quantity('reps')+' 次';
-    if(row.weight>0||row.targets?.weight)parts.push(quantity('weight')+' 公斤');
+    if(row.weightUnknown)parts.push('负重待填');
+    else if(row.weight>0||row.targets?.weight)parts.push(quantity('weight')+' 公斤');
     if(row.measure!=='activity')parts.push(format(row.sets)+' 组 × '+amount+(row.perSide?'／侧':''));
     if(row.measure==='activity'&&!row.distanceMeters)parts.push('仅记动作');
     if(row.distanceMeters>0)parts.push((row.measure==='activity'&&row.sets>1?format(row.sets)+' 组 × ':'')+format(row.distanceMeters)+' 米');
     if(row.measure!=='seconds'&&row.durationSeconds)parts.push(format(row.durationSeconds)+' 秒');
-    if(plan&&row.targets?.effort)parts.push('强度 '+spanLabel(row.targets.effort)+' 级');
+    if(cue(row))parts.push(cue(row));
+    if(plan&&row.targets?.effort)parts.push((row.technique?.ceiling?'强度不超过 ':'强度 ')+spanLabel(row.targets.effort)+' 级');
     else if(row.effort!=null)parts.push('强度 '+format(row.effort)+' 级');
     if(plan&&row.targets?.rest)parts.push('休息 '+restLabel(row.targets.rest));
     else if(row.rest!=null)parts.push('休息 '+restLabel([row.rest]));
@@ -55,7 +61,7 @@
       field('导入到','<select data-import-kind>'+option('actual','实际训练记录',initialKind)+option('plan','训练计划',initialKind)+'</select>')+
       field('训练日期','<input type="date" data-import-date-field value="'+esc(initialDate)+'" required>')+
       '</div><div data-import-entry>'+field('训练文字','<textarea rows="7" data-import-text maxlength="12000" spellcheck="false" placeholder="粘贴训练计划或实做记录，动作和组次可以分行写"></textarea>')+
-      '<div class="work-import-actions"><button type="button" class="fx-btn fx-secondary" data-import-example>填入示例</button>'+
+      '<div data-import-shortcuts></div><div class="work-import-actions"><button type="button" class="fx-btn fx-secondary" data-import-example>填入示例</button>'+
       '<button type="button" class="fx-btn fx-primary" data-import-preview>解析并预览</button></div></div>'+
       '<section class="work-import-review" hidden data-import-review aria-label="待确认训练">'+
       '<div class="work-import-overview"><div><strong data-import-title></strong><p class="work-import-count" data-import-summary role="status"></p></div>'+
@@ -131,7 +137,7 @@
         '<div class="fx-fieldgrid">'+field('匹配已有动作','<select data-import-field="exerciseId">'+option('','请选择动作',row.exerciseId)+movement+'</select>')+
         field('记录单位','<select data-import-field="measure">'+choices(measureLabels,row.measure)+'</select>')+
         field('组数',numeric('sets',row.sets,1,100))+field(actual?'实做次数／组':'每组次数',numeric('reps',row.reps,1,500))+
-        field(actual?'实做重量（公斤）':'预填重量（公斤）',numeric('weight',row.weight,0,1200,'any'))+
+        field(actual?'实做重量（公斤）':'预填重量（公斤）',numeric('weight',row.weightUnknown?'':row.weight,0,1200,'any'))+
         field('每组用时（秒）',numeric('durationSeconds',row.durationSeconds,0.01,86400,'any'))+
         field('组间休息（秒）',numeric('rest',row.rest,0,3600))+
         field('距离（米）',numeric('distanceMeters',row.distanceMeters,0.01,200000,'any'))+
@@ -142,10 +148,13 @@
     }
 
     function updateRow(node,row){
-      node.querySelector('[data-import-name]').textContent=nameOf(row);
+      node.querySelector('[data-import-name]').textContent=displayName({...row,name:nameOf(row)});
       const problem=row.invalid?row.warning:!row.exerciseId&&!row.newExercise?'待匹配':row.newExercise?'待新增':'';
       node.querySelector('[data-import-description]').textContent=[problem,!row.invalid&&rowDescription(row,kind.value)].filter(Boolean).join(' · ');
       const reps=node.querySelector('[data-import-field="reps"]');
+      const weight=node.querySelector('[data-import-field="weight"]');
+      weight.required=!row.weightUnknown;
+      weight.placeholder=row.weightUnknown?'负重待填':'';
       reps.closest('label').hidden=row.measure!=='reps';
       reps.disabled=row.measure!=='reps';
       node.querySelector('[data-import-field="durationSeconds"]').required=row.measure==='seconds';
@@ -202,6 +211,10 @@
 
     function updateHint(){
       const hint=[];
+      if(result.shortcutLines?.length){
+        const {unit,notation}=result.shortcut;
+        hint.push('第 '+result.shortcutLines.join('、')+' 行按'+(unit==='lb'?'磅换算为公斤':'公斤记录')+'，'+(notation==='reps'?'次数在前。':'组数在前。'));
+      }
       if(kind.value==='plan'&&rows.some(r=>r.targets&&Object.values(r.targets).some(t=>t.length>1)))hint.push('区间按下限预填，训练时可调整。');
       if(kind.value==='actual'&&rows.some(needsActual))hint.push('请补齐实际重量、次数或秒数。');
       if(result.date&&result.date!==date.value)hint.push('文字日期为 '+result.date+'，将使用上方日期。');
@@ -216,6 +229,8 @@
         automaticTimer=setTimeout(()=>{if(dialog.dialog.isConnected&&!saving)runPreview(true)},480);
       }
     };
+    const shortcuts=by('[data-import-shortcuts]');
+    const shorthand=window.ByTimeShortcuts?.training(shortcuts,ctx,()=>entry.oninput(),entry);
     dialog.dialog.addEventListener('close',()=>clearTimeout(automaticTimer),{once:true});
     date.oninput=()=>{
       manualDate=true;
@@ -243,7 +258,8 @@
       if(!text){dialog.error('请先粘贴训练文字。');entry.focus();return}
       const submitted=++revision;
       preview.disabled=!automatic;
-      const parse=mode=>ctx.api('workout-import/preview',{method:'POST',body:JSON.stringify({kind:mode,text})});
+      const shortcut=shorthand?.();
+      const parse=mode=>ctx.api('workout-import/preview',{method:'POST',body:JSON.stringify({kind:mode,text,shortcut})});
       const stale=()=>!dialog.dialog.isConnected||submitted!==revision;
       try{
         let parsed=await parse(kind.value);
@@ -254,7 +270,7 @@
           if(stale())return;
           kind.value='plan';
         }
-        result=parsed;
+        result={...parsed,shortcut};
         if(result.date&&!manualDate)date.value=result.date;
         rows=result.rows.map(row=>({...row,selected:!row.invalid,
           unmatched:!row.exerciseId&&!row.invalid&&row.name?normalizeName(row.name):null}));
@@ -293,6 +309,7 @@
       if(key==='exerciseId'){
         for(const other of related(row)){
           other.exerciseId=target.value?Number(target.value):null;
+          delete other.technique;
           delete other.newExercise;
         }
         refresh();
@@ -310,6 +327,10 @@
       }else if(key){
         const prior=row[key];
         row[key]=target.type==='checkbox'?target.checked:target.type==='number'?target.value===''?null:Number(target.value):target.value;
+        if(key==='weight'&&row.weightUnknown){
+          if(row.weight===null)row.weight=0;
+          else delete row.weightUnknown;
+        }
         if(key==='sets')row.completedSets=prior===row.completedSets&&!row.failed?row.sets:Math.min(row.completedSets,row.sets);
         if(key==='failed')row.completedSets=row.failed?0:row.sets;
         if(key==='measure'){
@@ -340,10 +361,13 @@
       const individualSets=chosen.some((row,i)=>row.targets||row.setRole||
         importKind==='plan'&&i>0&&identity(chosen[i-1])===identity(row));
       const payload={date:day,kind:importKind,confirm:true,individualSets,rows:chosen};
+      if(importKind==='plan'&&result.title)payload.title=result.title.slice(0,80);
+      const hints=rows.flatMap((row,i)=>row.selected?[result.shortcutHints?.[i]??null]:[]);
+      if(importKind==='actual'&&entry.value.trim()!==sample&&hints.some(Boolean))payload.shortcutHints=hints;
       const signature=JSON.stringify(payload);
       if(signature!==lastPayload){requestId=crypto.randomUUID?.();lastPayload=signature}
       saving=true;
-      list.inert=true;
+      list.inert=shortcuts.inert=true;
       entry.disabled=kind.disabled=date.disabled=preview.disabled=true;
       by('[data-import-edit]').disabled=by('[data-import-example]').disabled=true;
       updateSummary();
@@ -363,7 +387,7 @@
         else ctx.toast?.(committed?'训练已保存，刷新页面即可查看。':'暂未确认导入结果，请查阅训练日历。');
       }finally{
         saving=false;
-        list.inert=false;
+        list.inert=shortcuts.inert=false;
         entry.disabled=kind.disabled=date.disabled=preview.disabled=false;
         by('[data-import-edit]').disabled=by('[data-import-example]').disabled=false;
         updateSummary();
@@ -372,5 +396,5 @@
     };
   }
 
-  window.ByTimeTrainingImport=Object.freeze({open,phaseLabel,targetLabel,rowDescription,adjustedValues});
+  window.ByTimeTrainingImport=Object.freeze({open,phaseLabel,targetLabel,rowDescription,adjustedValues,displayName,cue});
 })();

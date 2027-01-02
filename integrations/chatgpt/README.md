@@ -1,5 +1,33 @@
 # 步时日记技能与餐食工具
 
+## 一句话里同时有事实、问题和改动
+
+宿主负责理解原话。传给 [createAgent](diary-agent.mjs) 的是核对过的结构化意图，`intent` 和 `mode` 都是适配器字段。不要把整段输入、聊天记录或媒体当作工具参数。`getAccess` 与 `invoke` 复用下文的授权对象。每次换账号或连接都要丢弃内存中的草案和回执，用新授权重读。
+
+```js
+import {createAgent} from './diary-agent.mjs';
+const agent = createAgent({getAccess, invoke});
+// 只试排。地点与通勤未知时，不把口述时段说成已同步的日历。
+const draft = await agent.prepare({
+  intent: 'adjust', mode: 'preview', clock: '19:30', minutes: 35,
+  sleep: 5.5, keep: '卧推', meeting: {}
+});
+// 若收到 clarify，展示 question。用户回答会议结束时间后再试排。
+```
+
+| 含义 | 调用顺序 | 用户看到的结果 |
+| --- | --- | --- |
+| 试算米饭吃 150 克 | `execute({intent:'portion', mode:'simulate', slot:'午餐', foodId:1, grams:150, basis:'熟重'})` | 原账在 `chart`，试算在 `forecast`，不生成可写草稿 |
+| 改原餐并问余量 | 核实原餐与食材后用 `mode:'apply'` 和本次明确授权，或 `prepare` 后 `confirm` | 点名原餐和原食材。只按新版本 `chart.actual / remaining / reserved / available` 回复，区分无记录、缺项和超出 |
+| 昨天那餐才要改 | `prepare({intent:'retarget', mode:'preview', date:yesterday}, lastCorrection)` → 核对两日 → `confirm` | 只在原更正回执仍有效且工具可联合写入时允许。丢回执用 `retry` 核对两天。照片餐另核对单次同步授权 |
+| 再吃一份 | `execute({intent:'repeat', mode:'apply'}, approval, firstReceipt)` | 本次额外事件使用独立编号。普通超时只重试原事件 |
+| 采纳第二套安排 | 会议补成 `{end:'19:15'}` 后重新 `prepare`，展示 `options`，再按用户选中的 `choice` 调用 `confirm` | 本例选择 `balance`。仅在明确要求时附 `recordSleep:true`、`lockDinner:true`。固定晚餐后有冲突，先读各项结果和新草案 |
+| 失败一次，余下 12 分钟 | `resume({taskId})` → 对照下一动作与组号，用 `set` 记 `successes:4, failedReps:1` → `prepare({intent:'trim', mode:'preview', taskId, minutes:12})` | 先确认本组回执，再独立核对余组。`remainingMinutes` 只做预算，采用余组需要再次确认 |
+
+`approval` 表示用户针对眼前动作给出的 `{confirm:true}`。预览只在 `writable===true` 时展示确认。保留本次适配器返回的原对象给 `confirm`、`retry` 或 `undo`，不要自行拼装回执。`pending` 可能已在服务端生效。`conflict` 要刷新差异。`saved` 和 `recovered` 还需核对各项状态，例如 `continuation:'unverified'` 时只能报告已核实的本组，不能猜下一组。跨会话可从日记读回执行进度，未提交的草案不会随对话长期保存。
+
+见[工具字段与降级规则](bytime-diary/references/contracts.md#按能力选择操作)、[已连接工具的实吃流程](bytime-diary/references/meal-review.md)及[可重跑的本机演示](../../docs/AGENT_V3.md)。用本机构建运行 `tests/agent_worker_contract.mjs` 的 `--v3`、`--adjust` 和 `--pair` 分别核对复合操作、整日接续与两日更正，命令见[测试记录](../../docs/TEST_REPORT.md)。
+
 ## 个人日记技能
 
 将 [bytime-diary](bytime-diary/SKILL.md) 整个目录作为技能包交给支持技能的宿主，保留 `references` 子目录。若宿主只支持工具，用同名的已连接工具与技能内的说明装配。宿主负责账号、登录和工具授权。检出代码不会把技能安装到全局环境，也不会改动线上插件。先在无个人记录的隔离档案核对 [最小契约](bytime-diary/references/contracts.md)。
@@ -9,16 +37,48 @@
 ```js
 import {createDiary} from './diary-client.mjs';
 
-// 从宿主当前会话取授权对象。仅包含工具名数组 tools 和获准写入的工具名集合 write。
-// 同一连接保持对象引用稳定，可附本地授权世代 generation。退出、换账户或收窄授权时替换对象，丢弃原回执。
+// 授权对象提供工具名数组 tools、获准写入的工具名集合 write 和可用的工具参数定义 inputSchemas。
+// 同一授权保持对象、账号标识和 generation 稳定。退出、换账户或收窄授权时替换对象，丢弃原回执。
 const diary = createDiary({getAccess, invoke});
 const result = await diary.said('午餐米饭改为125克');
 ```
 
 - `invoke(name, args, access)` 只调用当前账号授权的同名工具，返回结构化结果或含 `structuredContent` 的响应。宿主也必须在实际调用前核对授权仍有效。数值来自日记和营养库。只将用户明确授权的那项操作交给 `said`。缺少工具或权限时不降级为其他写入方式。
-- `saved` 表示已读回并核实，`recovered` 表示回执未确认但回读匹配，`same` 表示已有相同内容。它们均不证明电脑已经收到。`pending` 时在用户要求重试后调用 `retry(result)`，先读最新状态。`conflict` 先核对变化。不要把返回对象直接展示或记录到日志。旧版 `bytime_log_day` 无条件版本字段，写前会再读一次，但无法完全防止最后一次读取与写入之间另一台设备同时新增。复查发现冲突时请核对双方记录。
+- `saved` 表示已读回并核实，`recovered` 表示中断或重试后已核对原操作，`same` 表示已有相同内容。它们均不证明电脑已经收到。`createDiary` 返回 `pending` 时在用户要求重试后调用 `retry(result)`，先读最新状态。`conflict` 先核对变化。不要把返回对象直接展示或记录到日志。旧版 `bytime_log_day` 缺少期望版本字段，写前会再读一次，但无法完全防止最后一次读取与写入之间另一台设备同时新增。复查发现冲突时请核对双方记录。
 - 只有用户明确多吃同一餐时，为新事件创建一次 `const extra = diary.extra()`，再传给 `said(text, {extra})`。重放原请求不能另建编号。用户要撤销时，向 `undo(result)` 传入本会话原回执。更正恢复原份量，新增撤回那一条。其他端已修改、没有可核对的回执或跨日移动不支持时，先保留双方现状。
 - 在仓库根目录运行 `node --test tests/diary_agent.test.mjs`。具备独立站点的本机构建和浏览器测试依赖时，参照 [同步验证](../../docs/DIARY_SYNC.md) 运行 `tests/desktop_browser_roundtrip.mjs`。前者使用替身，后者使用临时数据库、独立浏览器和本地构建，两者都不会连接个人账号。
+
+## 从餐图到桌面的一餐
+
+能看见图像的宿主先辨认菜品。步时接收经用户核对的食物编号、分量和依据，按食物库计算能量、蛋白质、碳水和脂肪。宿主看不到照片时，请用户补菜名和分量。不要向日记工具发送原图、截图文字、文件路径或整段对话。
+
+下例使用合成数据。米饭刚盛出约 200 克，只吃了一半，鸡蛋实际吃下 50 克，整餐过秤 150 克。分配结果为米饭 100 克、鸡蛋 50 克。只运行这段不会读写日记。
+
+```js
+import {preparePhotoPortions} from './diary-analysis.mjs';
+
+const plate = preparePhotoPortions({
+  observed: true, date: '2025-04-23', slot: '午餐', photoScope: 'served', netGrams: 150,
+  items: [
+    {name: '米饭', foodId: 1, grams: 200, portionBasis: 'image', eatenPercent: 50},
+    {name: '鸡蛋', foodId: 3, grams: 50, portionBasis: 'weighed'}
+  ]
+});
+```
+
+接下来在同一账号与会话内使用 `createAnalysis({getAccess, invoke})`，按用户每次选择推进。表中方法均为异步。传回原预览或回执对象，复制后的对象无效。
+
+| 用户选择 | 宿主调用 | 核对结果 |
+| --- | --- | --- |
+| 查看分量和营养 | `plate.status === 'preview'` 后调用 `prepare(plate.input)` | 展示分量依据、未知用油及四项营养。若需补充，先问 `plate.focus` 指向的食材 |
+| 保存分析 | `confirm(draft, {confirm:true})` | 仅保存草稿，全天摄入不变。后续操作使用返回的 `item` 或 `list()` 重读的对应项 |
+| 按实吃记入 | `resolve(item, {confirm:true, action:'确认记入'})` | 按 `booking` 选原计划。有多个待办时另传用户选择的 `planNumber`，从 1 起。只想保留分析则改用“仅留分析” |
+| 更正已有餐食 | `booking.mode === 'existing'` 时用 `correctPortion(item, {confirm:false, mealNumber, foodId, grams})` 试算，确认后调用 `correctPortion(preview, {confirm:true})` | 只更新选中的原餐，复查当天余量。可用 `undoCorrection(receipt, {confirm:true})` 核对撤销。原已入账的分析由正式日记更正 |
+| 让电脑接收这一餐 | 从 `list()` 取已记入的餐图项，调用 `prepareRelease(item)`。显示日期、餐次、分量、营养和接收电脑台数，另获确认后用 `release(prompt, {confirm:true, devices:prompt.devices})` | `authorizedForSync` 只证明日记中的单餐授权。电脑接收以本机实际回读为准。更正分量或更换电脑后重新核对 |
+
+桌面单餐授权要求宿主提供当前工具参数定义，且私有日记和电脑都支持相应的[单餐协议](bytime-diary/references/contracts.md)。只看版本号无法确认能力，检出此分支也不会升级已部署插件。只存营养合计、拆并菜品、同一餐次存在多个实绩或旧库缺少原接收凭据时，在原日记核对，避免重复记账。见[餐图核对流程](bytime-diary/references/meal-review.md)。
+
+发生 `pending` 时保留原对象。用户要求复核单餐授权时调用 `release(receipt, {confirm:true, devices:receipt.devices})`，不要改用普通记餐或通用重试。退出、换账号、跨午夜或接收范围变化后重读原日期，重新预览。仅向当前用户展示核实结果，不展示设备标识和版本凭据。
 
 ## 逐组记录和计划
 
@@ -87,11 +147,15 @@ if (parsed.input) {
 
 ## 本地验证
 
-在仓库根目录用 Node.js 24 执行以下命令，无需安装第三方依赖。
+在仓库根目录执行。前两条使用 Node.js 24，无需安装第三方依赖。
 
 ```sh
 node --experimental-strip-types --test integrations/chatgpt/meals.test.mjs
+node --test tests/diary_agent.test.mjs tests/diary_analysis_agent.test.mjs tests/diary_scope.test.mjs
+python -B -m unittest discover -s tests -p "test_diary_revised_photo.py"
 ```
+
+最后一条另需 Python 和项目桌面端依赖。以上回归只用合成输入或临时数据库，无法证明线上工具已经升级或某台电脑实际收到记录。
 
 ## 饮食计划和营养明细
 

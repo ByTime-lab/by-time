@@ -1,0 +1,59 @@
+/* A single, readable coaching panel beside the full-size evidence frame. */
+.lv-right {container-type:inline-size;container-name:repetitions}
+.ls-offer,.ls-head {padding:12px 14px;margin:8px 0 12px;border-radius:12px;background:var(--olive)}
+.ls-offer .lv-toolbar,.ls-head .lv-toolbar {gap:7px}
+.ls-offer .lv-btn,.ls-head .lv-btn {padding:7px 10px}
+.lv-dialog :is(.ls-head,.ls-offer) p {margin-top:7px;font-size:12px;line-height:1.55;color:var(--muted)}
+.ls-head b {color:var(--lime);font-size:16px}
+.ls-label {color:var(--lime);font-size:12px;font-weight:650}
+.ls-body {font-size:14px;overflow-wrap:anywhere}
+.ls-action,.ls-late {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:center;gap:16px;padding:16px 0}
+.ls-action:first-child {padding-top:4px}
+.ls-action+.ls-action,.ls-late,.ls-comparison,.ls-camera {border-top:1px solid var(--line)}
+.ls-guidance h3 {font-size:20px;margin:3px 0}
+.ls-late {grid-template-columns:minmax(0,5fr) minmax(0,3fr)}
+.ls-late>div:only-child {grid-column:1/-1}
+.ls-body p+p,.ls-camera p,.ls-late p {margin-top:5px}
+.ls-body b {margin-right:7px}
+.ls-angle-pair,.ls-camera b {color:var(--lime);font-weight:650}
+.ls-body .ls-cue {margin:10px 0 6px;padding:9px 11px;background:var(--olive);border-radius:9px;font-weight:600}
+.ls-cue b {color:var(--lime)}
+.ls-check {font-size:13px}
+.ls-small,.ls-foot {font-size:12px;line-height:1.6;color:var(--muted)}
+.ls-foot {padding-top:12px;border-top:1px solid var(--line)}
+.ls-pair,.ls-gallery-row {display:grid;gap:7px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.ls-frame {display:flex;align-items:center;flex-direction:column;min-width:0;padding:3px 3px 5px;color:var(--text);background:var(--inset);border-radius:9px;border:1px solid var(--line);font-size:12px;line-height:1.5}
+.ls-frame:is(:hover,[aria-pressed=true]) {color:var(--lime);border-color:var(--lime);background:var(--olive)}
+.ls-surface {display:block;width:100%;height:176px;margin-bottom:4px;border-radius:6px;overflow:hidden;background:#101412}
+.ls-late .ls-surface {height:137px}
+.ls-surface canvas {display:block;width:100%;height:100%;object-fit:contain}
+.lv-dialog .ls-frame small {font-size:11px}
+.ls-comparison,.ls-camera {padding:14px 0}
+.ls-scroll {overflow-x:auto;scrollbar-width:thin}
+.ls-scroll table {margin-top:5px;line-height:1.5}
+.ls-scroll :is(td,th) {padding:7px 5px;font-size:12px}
+.ls-scroll :is(th,td):last-child {padding-right:0}
+.ls-scroll .ls-comment,.ls-scroll:has(.ls-comment) thead th:last-child {text-align:left;padding-left:12px;white-space:normal;min-width:144px}
+.ls-row-link {color:var(--lime);font-weight:650;font-size:12px;padding:5px 2px}
+.ls-row-link:hover {text-decoration:underline}
+.ls-stage {color:var(--lime);margin-right:6px}
+.ls-mean {display:inline-block;min-width:46px}
+.ls-line {display:block;height:3px;border-radius:4px;background:var(--lime);margin-top:3px}
+.ls-gallery {background:var(--inset);border-radius:10px;padding:11px 14px;margin:0 0 16px}
+.ls-gallery-row {grid-template-columns:repeat(4,minmax(0,1fr));margin:8px 0 12px}
+.ls-gallery article {margin:16px 0}
+.ls-gallery .ls-surface {height:158px}
+.ls-gallery .lv-table-note {margin-bottom:6px}
+@container repetitions (max-width:545px) {
+  .ls-action,.ls-late {display:flex;flex-direction:column;align-items:stretch;gap:11px}
+  .ls-action .ls-guidance {order:-1}
+  .ls-gallery-row {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ls-scroll table,.ls-scroll tbody {display:block;white-space:normal}
+  .ls-scroll thead {display:table;width:100%;table-layout:fixed}
+  .ls-scroll thead th:nth-child(4),.ls-scroll thead th:nth-child(5) {display:none}
+  .ls-scroll thead th:nth-child(3) {width:42%}
+  .ls-scroll tbody tr {display:grid;grid-template-columns:29% 29% 42%;align-items:center;border-top:1px solid var(--line);padding:5px 0}
+  .ls-scroll tbody :is(th,td) {border:0;padding:3px 0;min-width:0}
+  .ls-scroll tbody :is(.ls-angles-cell,.ls-comment) {grid-column:1/-1;text-align:left;padding:2px 0}
+  .ls-scroll .ls-angles-cell {font-weight:650}
+}

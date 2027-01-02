@@ -152,6 +152,52 @@ class ReviewFlow(TestCase):
             self.queue(self.strength)
         self.assertEqual(len(self.store.records(self.db,2,"workouts")),1)
 
+    def test_analysis_menu_consent_requires_an_identical_granted_menu_and_receipt(self):
+        self.server.change("menu","snack",dict(status="planned",start="14:30",items=[dict(foodId=1,grams=100)]))
+        self.sync()
+        with self.assertRaisesRegex(ValueError,"计划"):
+            self.call("review-preview", self.draft)
+        self.server.features["reviewMealTask"]="explicit/1"
+        self.sync()
+        original = self.call("review-preview", self.draft)
+        self.assertEqual(original["plan"]["key"], "snack")
+        self.assertEqual(original["plan"]["start"], "14:30")
+        with self.assertRaises(ValueError):
+            self.call("review-confirm", dict(self.draft, token=original["token"], confirm=True))
+        self.assertTrue(self.call("review-confirm",dict(self.draft,token=original["token"],
+                                                        confirm=True,completeMenu=True))["queued"])
+        self.assertFalse(self.store.records(self.db,2,"meals"))
+        def downgrade(request):
+            self.assertNotEqual(request.get("args",{}).get("operation"),"review")
+            return self.server(request)
+        self.server.features.pop("reviewMealTask")
+        self.sync(downgrade)
+        self.assertEqual(self.current()["decision"]["state"],"stale")
+
+    def test_authorized_analysis_menu_download_is_exact_and_remains_protected(self):
+        self.server.features["reviewMealTask"]="explicit/1"
+        approved=self.approved()
+        approved["menu"]="snack"
+        self.server.change("menu","snack",dict(status="done",start="14:30",items=[dict(foodId=1,grams=100)]))
+        report=self.sync(self.attach([approved]))
+        self.assertFalse(report["invalid"])
+        meal,=self.store.records(self.db,2,"meals")
+        link=self.db.execute("SELECT slot FROM meal_plan_links WHERE meal_id=?",(meal["id"],)).fetchone()
+        self.assertEqual(link[0],"snack")
+        self.assertEqual(self.db.execute("SELECT protected FROM diary_base WHERE kind='menu'").fetchone()[0],1)
+        self.assertEqual(self.sync(self.attach([approved]))["outgoing"],0)
+        self.assertEqual(len(self.store.records(self.db,2,"meals")),1)
+
+    def test_unnegotiated_or_wrong_slot_menu_cannot_attach_a_protected_meal(self):
+        release=self.approved()
+        for enabled,menu in [(False,"snack"),(True,"breakfast"),(True,"snack")]:
+            if enabled:
+                self.server.features["reviewMealTask"]="explicit/1"
+            self.server.records()["version"]+=1
+            result=self.sync(self.attach([dict(release,menu=menu)]))
+            self.assertTrue(result["invalid"])
+            self.assertFalse(self.store.records(self.db,2,"meals"))
+
     def test_day_totals_include_confirmed_rows_only_and_bind_to_preview(self):
         preview=self.call("review-preview",self.draft)
         with self.db:

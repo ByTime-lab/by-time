@@ -127,7 +127,7 @@
   }
 
   let engineImport;
-  async function createDetector() {
+  async function createDetector(options={}) {
     engineImport ||= import(ASSETS + '/vision_bundle.mjs').catch(error => {
       engineImport = undefined;
       throw error;
@@ -135,11 +135,11 @@
     const {FilesetResolver, PoseLandmarker} = await engineImport;
     const files = await FilesetResolver.forVisionTasks(ASSETS + '/wasm');
     return PoseLandmarker.createFromOptions(files, {
-      baseOptions: {modelAssetPath: ASSETS + '/pose_landmarker_lite.task', delegate: 'CPU'},
-      runningMode: 'VIDEO',
-      numPoses: 2,
-      minPoseDetectionConfidence: .52,
-      minPosePresenceConfidence: .55,
+      baseOptions: {modelAssetPath: ASSETS + (options.precise?'/pose_review.task':'/pose_landmarker_lite.task'), delegate: 'CPU'},
+      runningMode: options.singleFrame ? 'IMAGE' : 'VIDEO',
+      numPoses: options.singlePerson ? 1 : 2,
+      minPoseDetectionConfidence: options.precise ? .30 : options.crop ? .42 : .52,
+      minPosePresenceConfidence: options.precise ? .33 : options.crop ? .48 : .55,
       minTrackingConfidence: .6
     });
   }
@@ -391,6 +391,7 @@
     const dialog = window.ByTimeFeatures.layer('深蹲节奏分析', '本机视频',
       '<p class="fx-copy">用固定机位从侧面拍摄一人，头到脚完整入镜。片段开始和结束时各留一小段站立画面。</p>'
       + '<label class="fx-file">选择深蹲视频<input type="file" accept="video/*,.mov,.m4v" data-squat-file></label>'
+      + '<button type="button" class="lv-entry" data-action="lift-video">硬拉、卧推等动作的关键帧分析 ›</button>'
       + '<p class="fx-note">每次可分析 ' + MIN_SECONDS + ' 至 ' + MAX_SECONDS + ' 秒，视频只在本机浏览器处理。</p>'
       + '<video class="fx-video squat-video" muted playsinline controls data-squat-video aria-label="深蹲视频回看" hidden></video>'
       + '<div class="squat-actions" hidden><button type="button" class="fx-btn fx-primary" data-squat-analyze>分析深蹲</button>'
@@ -523,5 +524,5 @@
     };
   }
 
-  window.ByTimeSquat = Object.freeze({open, analyzeSamples, inspectVideo, sampleRate:SAMPLES_PER_SECOND});
+  window.ByTimeSquat = Object.freeze({open, analyzeSamples, inspectVideo, createDetector, seek, sampleRate:SAMPLES_PER_SECOND});
 })();

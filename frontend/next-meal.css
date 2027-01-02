@@ -14,7 +14,8 @@
 .nm-pattern-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 7px 12px; }
 .nm-pattern-controls label { flex: 1 1 200px; }
 .nm-preferences form { display: grid; gap: 10px; }
-.nm-preferences [data-nm-save] { justify-self: end; }
+.nm-pref-actions { display: flex; align-items: center; gap: 15px; justify-content: flex-end; }
+.nm-dialog .nm-pref-actions button { width: auto; }
 .nm-pref-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
 .nm-equipment { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px 13px; padding: 7px 9px; border: 1px solid var(--fx-border); border-radius: 7px; }
 .nm-equipment legend,.nm-equipment label { color: var(--fx-muted); font-size: 12px; }
@@ -73,3 +74,22 @@
 .nm-dialog .nm-preferences,.nm-dialog .nm-pattern-details{margin:0;background:none;border:0;border-top:1px solid var(--softline);padding:0;border-radius:0}
 .nm-dialog .nm-equipment label{min-height:36px}.nm-dialog .nm-portion-macros{margin:0}
 @media(max-width:380px){.nm-dialog .nm-macros{grid-template-columns:1fr 1fr}.nm-dialog .nm-option-tools{display:flex;flex-wrap:wrap}.nm-dialog .nm-option header>div{min-width:100px}}
+.nm-dialog .nm-targets{padding-top:0;border:none;min-width:0}
+.nm-slots{display:flex;gap:3px;margin-bottom:12px;padding:3px;background:var(--inset);border:1px solid var(--line);border-radius:9px}
+.nm-slots button{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:5px;
+  padding:4px 0;min-height:36px;color:var(--muted);border-radius:6px;font-size:13px}
+.nm-slots [aria-pressed=true]{color:var(--lime);background:var(--olive);font-weight:600}
+.nm-slots .nut-hatch{height:8px;width:8px}
+.nm-dialog .nm-targets summary{min-height:34px;cursor:pointer}
+.nm-dialog .nm-targets .nm-breakdown{margin:0}
+.nm-dialog .nm-targets .nm-breakdown summary{font-size:12px}
+.nm-held{display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-size:13px;line-height:1.5;padding:9px 0;border-top:1px solid var(--line)}
+.nm-held span{margin-right:auto}
+.nm-dialog .nm-held .fx-btn{width:auto;min-height:38px}
+.nm-dialog .nm-suggestions{min-width:0}
+.nm-dialog .nm-suggestions[hidden],.nm-dialog .nm-pref-actions [hidden]{display:none}
+.nm-dialog [data-nm-conflict]{margin:0 0 8px;border-inline-start:2px solid var(--nut-high,#eba560)}
+@media(max-width:360px){
+  .nm-held span{flex-basis:100%}
+  .nm-dialog .nm-held .fx-btn{flex:1}
+}

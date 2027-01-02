@@ -5,6 +5,7 @@
   const measureNames = {reps: '次数', seconds: '计时', activity: '活动'};
   const numbers = {
     weight: ['负重（公斤）', 0, 1200, .01], reps: ['次数', 1, 500, 1],
+    failedReps: ['未完成次数（另计）', 1, 500, 1],
     durationSeconds: ['时长（秒）', .01, 86400, .01], distanceMeters: ['距离（米）', .01, 200000, .01],
     rest: ['组间休息（秒）', 0, 3600, 1], minutes: ['训练时长（分钟）', 0, 1440, .01],
     effort: ['主观强度（一级至十级）', 1, 10, .1], effortMax: ['强度上限（选填）', 1, 10, .1], reserve: ['剩余次数', 0, 10, 1], fatigue: ['疲劳程度（一级至十级）', 1, 10, 1],
@@ -52,6 +53,8 @@
         <div class="fx-fieldgrid">
           ${field('计量方式', `<select name="measure" data-set-field="measure" aria-label="${label('计量方式')}">${choices(measureNames, measure)}</select>`)}
           ${optional.map(key => field(numbers[key][0], numeric(key, row, ordinal))).join('')}
+          ${measure==='reps'?field('单侧动作',`<select name="side" data-set-field="side" aria-label="${label('单侧动作')}">${choices({'':'不分左右',left:'仅左侧',right:'仅右侧'},row.side)}</select>`):''}
+          ${!isPlan&&measure==='reps'?field(numbers.failedReps[0],numeric('failedReps',row,ordinal)):''}
           ${field('疼痛或不适', `<input name="pain" data-set-field="pain" type="text" aria-label="${label('疼痛或不适')}" maxlength="240" value="${escape(row.pain)}">`)}
           ${field('备注', `<textarea name="notes" data-set-field="notes" aria-label="${label('备注')}" rows="2" maxlength="500">${escape(row.notes)}</textarea>`, true)}
         </div>
@@ -213,7 +216,7 @@
       if (!revision || rows.length >= maxSets) return;
       const previous = rows.at(-1) || {};
       const {measure = 'reps', weight = 0, reps = 8, durationSeconds, distanceMeters, rest, perSide} = previous;
-      rows.push({measure, weight, reps, durationSeconds, distanceMeters, rest, perSide, phase: previous.phase || 'work', phaseOverride: null, done: !plan, failed: false});
+      rows.push({measure, weight, reps, durationSeconds, distanceMeters, rest, perSide, side:previous.side, phase: previous.phase || 'work', phaseOverride: null, done: !plan, failed: false});
       render(rows.length - 1, '[data-set-field=weight]');
       classify();
     });
@@ -249,6 +252,13 @@
       const row = rows[index];
       row[key] = field.type === 'checkbox' ? field.checked : (key === 'phaseOverride' ? field.value || null : field.value);
       if (key === 'failed' && row.failed) row.done = false;
+      if(key==='measure'&&row.measure!=='reps'){row.failedReps=null;row.side=null}
+      if(key==='side'&&row.side){row.perSide=false;field.closest('[data-workout-set]').querySelector('[data-set-field=perSide]').checked=false}
+      if(key==='perSide'&&row.perSide){
+        row.side=null;
+        const side=field.closest('[data-workout-set]').querySelector('[data-set-field=side]');
+        if(side)side.value='';
+      }
       if (key === 'measure' || key === 'failed') render(index, `[data-set-field=${key}]`);
       else if (key === 'done') updateTally();
       if (['weight', 'phaseOverride', 'measure', 'failed'].includes(key)) classify();
@@ -273,6 +283,8 @@
         const {id, phaseOverride, measure, perSide, done, failed, pain, notes} = row;
         const details = {id, phaseOverride, measure, perSide: Boolean(perSide), done: !plan && Boolean(done), failed: !plan && Boolean(failed), pain: pain || '', notes: notes || ''};
         for (const key of Object.keys(numbers)) details[key] = row[key] == null || row[key] === '' ? null : Number(row[key]);
+        details.side=measure==='reps'&&row.side||null;
+        if(plan||measure!=='reps')details.failedReps=null;
         details.reps = measure === 'reps' ? details.reps ?? 1 : 1;
         // A blank is not a measurement. Re-entering 0 explicitly records no load.
         if (measure==='reps' && details.weight===null) details.weightUnknown=true;

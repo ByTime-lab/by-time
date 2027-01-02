@@ -59,8 +59,10 @@ def energy_days(db,uid,meals,end,days):
         if d in changes:
             # An automatic recommendation is not a saved historical target.
             mode = diary_targets.mode_on(db, uid, d)
-            current = (dict.fromkeys(nutrition_totals.KEYS) if mode == "自动"
-                       else next_meal.dated_targets(db, uid, d))
+            if mode == "自动":
+                current = evidence = dict.fromkeys(nutrition_totals.KEYS)
+            else:
+                current, evidence = next_meal.dated_targets(db, uid, d, with_evidence=True)
         targets = current.copy()
         t = targets["kcal"]
         low, high = (round(t*.9), round(t*1.1)) if t is not None else (None, None)
@@ -76,12 +78,50 @@ def energy_days(db,uid,meals,end,days):
         # A partial subtotal is useful but is not an exact allowance.
         known_gap = nutrition_totals.balance(targets, data["known"])
         remaining = {key: gap if data["completeByNutrient"][key] else None for key, gap in known_gap.items()}
+        above = (max(0, round(value - high, 2))
+                 if high is not None and data["completeByNutrient"]["kcal"] else None)
+        grades = {"kcal": status}
+        for nutrient in next_meal.MACROS:
+            target = targets.get(nutrient)
+            actual = data["known"][nutrient]
+            if status in ("empty", "partial"):
+                grades[nutrient] = status
+            elif not target or not data["completeByNutrient"][nutrient]:
+                grades[nutrient] = "unknown"
+            else:
+                grades[nutrient] = ("below" if actual < round(target*.9, 2)
+                                    else "above" if actual > round(target*1.1, 2) else "within")
         result.append(dict(date=d, kcal=round(value) if value is not None else None,
                            target=t, targets=targets, targetMode=mode, low=low, high=high,
+                           targetEvidence={k: v.copy() if v else None for k, v in evidence.items()},
+                           aboveKcal=above, nutrientStatus=grades,
                            remaining=remaining, knownRemaining=known_gap,
                            status=status, completed=d in complete, revision=revisions[d],
                            nutritionComplete=all(data["completeByNutrient"].values()), **data))
+    from . import meal_budget
+    meal_budget.attach(db, uid, result)
     return result
+
+
+def nutrition_trends(days):
+    from . import nutrition_totals
+    return nutrition_totals.periods(days, (1, 7, 14, 28))
+
+
+def nutrition_chart(days, meals):
+    """Local drill-down via the same known nutrients as the daily ledger."""
+    from . import nutrition_totals
+    dates = {day["date"] for day in days}
+    keys = nutrition_totals.KEYS
+    sources = {}
+    for meal in meals:
+        if meal["date"] in dates:
+            values = nutrition_totals.meal_values(meal)
+            sources[str(meal["id"])] = {
+                "actual": {key: values.get(key) for key in keys},
+                "complete": {key: nutrition_totals.complete(meal, key) for key in keys},
+            }
+    return dict(trends=nutrition_trends(days), sources=sources)
 
 
 def review(state):

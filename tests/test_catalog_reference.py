@@ -13,6 +13,13 @@ from backend.store import FOOD_MAP, REFERENCE_FOODS, Store
 
 
 class CatalogReferenceTests(unittest.TestCase):
+    def test_chat_index_preserves_every_reference_id_preparation_and_nutrient(self):
+        root=Path(__file__).resolve().parents[1]
+        rows=json.loads((root/"integrations/chatgpt/ingredients.json").read_text(encoding="utf-8"))
+        expected=[[r["id"],r["name"],r["kcal"],r["protein"],r["carbs"],r["fat"],r["fiber"],
+                   r["source"]["preparation"]] for r in load_reference_foods(root/"data/nutrition_reference.csv")]
+        self.assertEqual(rows,expected)
+
     def test_source_ids_and_preparation_are_distinct_from_legacy_foods(self):
         rice = FOOD_MAP[REFERENCE_ID_BASE + 168878]
         self.assertEqual(FOOD_MAP[1]["kcal"], 116)

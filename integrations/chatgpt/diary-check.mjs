@@ -1,5 +1,5 @@
 // Read-only contract. No scheduler, transport, notification or delivery receipt.
-// getWatermark is a synchronous test seam, not a capability of the live diary.
+// getWatermark and getTaskEvidence are synchronous, offline-only test seams.
 import {diarySession, issueCode, writing} from './diary-client.mjs';
 import {checkMove, trainingIssue, verifyTotals} from './diary-training.mjs';
 
@@ -11,11 +11,13 @@ const messages = {
   stale:'数据可能已过期，请重新核对。', conflict:'记录有变化，请重新核对。',
   settled:'当前没有需要核对的安排。', progress:'已有相关记录，暂不提示。',
   read:'已读取当日日程统计，跨端同步状态仍待确认。', candidate:'仅供核对，未发送通知。',
+  available:'可使用日程只读工具，尚未读取。', checked:'当日日程与近期核对版本一致，未发送通知。',
   duplicate:'同一时段已核对。', busy:'正在核对或更新，请稍后重查。',
   timeout:'本次读取超时。', failed:'未能读到可靠的日记数据。'
 };
 const answer=(status,info={})=>Object.freeze({...info,status,message:messages[status],
   dot:'unverified',delivery:'unverified'});
+const evidence=read=>Object.freeze({read,schedule:'unverified',send:'unverified',delivery:'unverified'});
 const stopped=new WeakMap();
 class Stop { constructor(status){stopped.set(this,status)} }
 function require(value,status='conflict'){if(!value)throw new Stop(status)}
@@ -55,9 +57,13 @@ function sameDay(value,date){
 }
 function checkTask(session,t,date){
   sameDay(t,date);
+  for(const key of ['taskRevision','revision'])if(t[key]!==undefined)
+    require(id(t[key])||version(t[key])&&t[key]>0);
+  if(t.taskRevision!==undefined&&t.revision!==undefined)require(t.revision===t.taskRevision);
   for(const k of ['deleted','cancelled','muted','skipped','snoozed','completed','inProgress'])
     require(!Object.hasOwn(t,k)||typeof t[k]==='boolean');
   require(typeof t.type==='string'&&(t.status==='待办'||inactive.has(t.status)));
+  if(t.completed!==undefined)require(t.completed===(t.status==='完成'||t.status==='已完成'));
   require((t.start===undefined||clock(t.start))&&(t.end===undefined||clock(t.end)&&t.start<t.end));
   if(t.slotStatus!==undefined)require(['done','skipped','active','planned'].includes(t.slotStatus));
   if(t.meal!==undefined){
@@ -181,7 +187,7 @@ function view(day){
     return t.type==='就寝'?hasSleep:hasRecovery;
   }
   // No raw title, movement, ingredient or note enters a decision or a result.
-  return tasks.map(t=>({id:t.id,status:t.status,kind:kind(t),
+  return tasks.map(t=>({id:t.id,revision:t.taskRevision??t.revision,status:t.status,kind:kind(t),
     slot:mealSlot(t)??null,start:t.start,end:t.end,progress:progress(t),
     active:t.status==='进行中'||t.slotStatus==='active'||t.inProgress===true}));
 }
@@ -221,13 +227,14 @@ function observe(state,day,detail){
   old.counts=counts;
   if(progress)old.progress=progress;
 }
-function watermark(host,s,point,state,previous){
+function mark(host,s,point,state){
   require(typeof host.getWatermark==='function','unknown');
   const m=structuredClone(host.getWatermark(s.access,point.date));
   require(object(m),'unknown');
   s.assertScope(m);
   require(m.date===point.date&&version(m.checkedAt),'unknown');
-  require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt,'stale');
+  require(m.checkedAt<=point.ms&&point.ms-m.checkedAt<=120000&&m.checkedAt>=state.checkedAt&&
+    shanghai(m.checkedAt).date===point.date,'stale');
   // Channel changes can arrive before the accompanying diary replica catches
   // up. Preserve a trusted stop without ever lowering the diary version.
   const paused=m.primary!=='dot'||m.muted!==false||m.pending!==false||m.notified!==false;
@@ -236,15 +243,46 @@ function watermark(host,s,point,state,previous){
   require(version(m.version),'unknown');
   require(m.version>=state.version,'stale');
   state.version=m.version;
-  if(paused){
-    require(m.primary!=='desktop','desktop');
-    require(m.muted!==true,'muted');
-    require(m.notified!==true,'duplicate');
-    throw new Stop('unknown');
-  }
+  return m;
+}
+function channel(m,state){
+  require(m.primary!=='desktop','desktop');
+  require(m.muted!==true,'muted');
+  require(m.notified!==true,'duplicate');
+  require(m.primary==='dot'&&m.muted===false&&m.pending===false&&m.notified===false,'unknown');
   require(state.suspendedAt===undefined||m.checkedAt>state.suspendedAt,'stale');
+}
+function watermark(host,s,point,state,previous){
+  const m=mark(host,s,point,state);
+  channel(m,state);
   require(previous===undefined||previous===m.version);
   return m.version;
+}
+// Never infer a task-level grant from its title, start time or day version.
+// Older test hosts without any task revisions can still run the original
+// read-only candidate simulation. A revision requires an exact match.
+function taskChannel(host,s,point,state,task,version){
+  if(task.revision===undefined&&host.getTaskEvidence===undefined)return false;
+  require(task.revision!==undefined&&typeof host.getTaskEvidence==='function','unknown');
+  const key=Object.freeze({date:point.date,version,taskId:task.id,revision:task.revision});
+  const m=structuredClone(host.getTaskEvidence(s.access,key));
+  require(object(m),'unknown');
+  s.assertScope(m);
+  require(Object.keys(key).every(k=>m[k]===key[k]));
+  require(Number.isSafeInteger(m.checkedAt)&&m.checkedAt===state.checkedAt,'stale');
+  if(m.primary!=='dot'||m.muted!==false||m.pending!==false||m.notified!==false)
+    state.suspendedAt=m.checkedAt;
+  channel(m,state);
+  return true;
+}
+function scheduleSnapshot(day){
+  return JSON.stringify(day.tasks.map(t=>[
+    t.id,t.taskRevision??t.revision,t.status,kind(t),t.start,t.end,t.slotStatus
+  ]));
+}
+function counts(day,date,time){
+  return {source:'步时私有日记',date,time,scheduled:day.tasks.length,
+    completed:day.tasks.filter(t=>t.status==='完成'||t.status==='已完成').length};
 }
 
 export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
@@ -260,6 +298,13 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
     grant=null;
     active?.stop('disabled');
     return answer('disabled');
+  }
+  function capabilities(){
+    try{
+      session();
+      require(typeof host.invoke==='function','unsupported');
+      return answer('available',{evidence:evidence('available')});
+    }catch(error){return failure(error)}
   }
   function enable(options){
     disable();
@@ -291,17 +336,22 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
       const start=shanghai(now());
       const state=dayState(s,start.date);
       let latest=start.ms,expected;
-      function guard(){
+      function authorized(){
         require(!job.cancelled&&active===job,'disabled');
         s.allow('connect');
         s.allow('history');
+        // A one-off read is independent of the session-wide check grant.
+        // Withdrawing just this prompt must also discard a late count.
+        require(probe?consent(options):grant===policy,'disabled');
         require(!writing.has(s.access),'busy');
+      }
+      function guard(){
+        authorized();
         const point=shanghai(now());
         require(point.date===start.date&&point.ms>=latest,'stale');
         require(point.ms-start.ms<timeoutMs,'timeout');
         latest=point.ms;
         if(!probe){
-          require(grant===policy,'disabled');
           require(within(point.time,policy.window),'outside');
           require(!policy.quiet||!within(point.time,policy.quiet),'muted');
           expected=watermark(host,s,point,state,expected);
@@ -320,8 +370,25 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
         const point=guard();
         const first=probe?null:view(before);
         observe(state,before,first);
-        if(probe)return answer('read',{source:'步时私有日记',date,time:point.time,
-          scheduled:before.tasks.length,completed:before.tasks.filter(t=>t.status==='完成'||t.status==='已完成').length});
+        if(probe==='audit'){
+          const snapshot=scheduleSnapshot(before);
+          const after=await history(s,date,true);
+          const checked=guard();
+          observe(state,after,null);
+          require(after.version===before.version&&scheduleSnapshot(after)===snapshot);
+          const m=typeof host.getWatermark==='function'?mark(host,s,checked,state):null;
+          const end=guard();
+          // A new empty day has no version. A previously versioned day becoming
+          // unversioned cannot prove that every task was intentionally removed.
+          require(after.version!==null||state.version===0,'stale');
+          const result={...counts(after,date,end.time),evidence:evidence('verified')};
+          if(!m||after.version===null||m.pending!==false)return answer('read',{...result,freshness:'unknown'});
+          require(m.version===after.version);
+          const age=end.ms-m.checkedAt;
+          require(age<=120000,'stale');
+          return answer('checked',{...result,freshness:'checked',ageSeconds:Math.ceil(age/1000)});
+        }
+        if(probe)return answer('read',counts(before,date,point.time));
         require(before.version!==null,'unknown');
         require(before.version===expected);
         const after=await history(s,date,false);
@@ -342,12 +409,20 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
           (!t.end||point.time<t.end)))return answer('muted');
         const next=pending.find(t=>!state.seen.has(t.kind+t.start));
         require(next,'duplicate');
+        if(taskChannel(host,s,final,state,next,after.version)){
+          const stamp=state.checkedAt;
+          require(guard().time===final.time&&stamp===state.checkedAt,'stale');
+        }
         state.seen.add(next.kind+next.start);
         return answer('candidate',{action:actions.get(next.kind)});
       }
-      return await Promise.race([expiry,read()]);
+      const result=await Promise.race([expiry,read()]);
+      authorized();
+      return result;
     }catch(error){
       const r=failure(error);
+      if(probe&&policy&&grant===policy&&r.status==='disabled')
+        return Object.freeze({...r,message:'本次读取已停止，会话核对设置未变。'});
       if(grant===policy&&permitted&&['authorization','unsupported'].includes(r.status))
         grant=null;
       return r;
@@ -360,5 +435,6 @@ export function createDiaryCheck(host,{now=Date.now,timeoutMs=5000}={}){
       }
     }
   }
-  return Object.freeze({enable,disable,probe:options=>run(true,options),check:()=>run(false)});
+  return Object.freeze({enable,disable,capabilities,probe:options=>run(true,options),
+    audit:options=>run('audit',options),check:()=>run(false)});
 }

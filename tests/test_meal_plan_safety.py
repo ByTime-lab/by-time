@@ -46,6 +46,34 @@ class MealPlanSafety(unittest.TestCase):
     def meals(self, day=DAY):
         return self.store.records(self.db,2,"meals",day,day)
 
+    def test_many_plans_share_one_revision_read_and_keep_the_original_guards(self):
+        with self.db:
+            for i in range(28):
+                d=(date.today()-timedelta(days=45+i)).isoformat()
+                for key in ("dinner","lunch","breakfast"):
+                    meal_plans.set_plan(self.db,2,d,key,dict(status="planned",items=RICE))
+        self.write()
+        self.write(uid=1)
+        self.write(date=OTHER)
+        for granted in (False,True):
+            if granted:
+                with self.db:
+                    self.db.execute("INSERT INTO diary_grant_stamps VALUES (2,?)",(uuid4().hex,))
+            count=[]
+            meals=self.store.records(self.db,2,"meals")
+            self.db.set_trace_callback(lambda statement:count.append(1) if statement.lstrip().upper().startswith("SELECT") else None)
+            try:
+                rows=meal_plans.display(self.db,2,meals)
+            finally:
+                self.db.set_trace_callback(None)
+            self.assertLessEqual(len(count),6)
+            self.assertEqual(len(rows),84)
+            self.assertEqual([p["key"] for p in rows[:3]],["breakfast","lunch","dinner"])
+            for row in rows:
+                identity=self.db.execute("SELECT identity FROM meal_plan_links WHERE user_id=2 AND date=? AND slot=?",
+                                         (row["date"],row["key"])).fetchone()[0]
+                self.assertEqual(row["token"],meal_plans._token(self.db,2,row["date"],row["key"],identity))
+
     def test_link_or_explicit_second_serving(self):
         self.change("add",items=RICE)
         old = self.plan()
@@ -63,8 +91,12 @@ class MealPlanSafety(unittest.TestCase):
                 self.change(action,**{"token":plan["token"],**args})
         before = self.meals()
         linked = dict(token=plan["token"],mealId=mid)
-        self.assertTrue(self.change("link",**linked)["linked"])
-        self.assertTrue(self.change("link",**linked)["replayed"])
+        saved=self.change("link",**linked)
+        self.assertTrue(saved["linked"])
+        self.assertEqual(saved["revision"],next(m["revision"] for m in before if m["id"]==mid))
+        replay=self.change("link",**linked)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["revision"],saved["revision"])
         self.assertEqual(before,self.meals())
         self.assertFalse(meal_plans.display(self.db,2))
         self.change("add",items=RICE)
@@ -77,12 +109,16 @@ class MealPlanSafety(unittest.TestCase):
         self.change("add",items=RICE)
         eating=dict(token=self.plan()["token"],items=[{"foodId":1,"grams":116}])
         result=self.change("eat",**eating)
-        self.assertFalse(self.change("eat",**eating).get("changed"))
+        self.assertEqual(result["revision"],self.meals()[0]["revision"])
+        replay=self.change("eat",**eating)
+        self.assertFalse(replay.get("changed"))
+        self.assertEqual(result["revision"],replay["revision"])
         self.write(result["id"],dishes=[{"name":"米饭","items":[{"foodId":1,"grams":91}]}])
         replay=self.change("eat",**eating)
         self.assertTrue(replay["replayed"])
         self.assertTrue(replay["changed"])
         self.assertNotIn("id",replay)
+        self.assertNotIn("revision",replay)
         meal,=self.meals()
         self.assertEqual(meal["items"][0]["grams"],91)
         self.assertFalse(meal_plans.display(self.db,2))

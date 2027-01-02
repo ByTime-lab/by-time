@@ -64,9 +64,17 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   const checkField=k=>js(`document.querySelector('[data-proof="${k}"]').textContent`);
   await click('.ad-proof summary');
   await has('复制只读检查指令');await has('状态未知');await has('尚未验证');
+  const remote=()=>js(`Array.from(document.querySelectorAll('.ad-proof dt')).slice(-4)
+    .map(n=>[n.textContent,n.nextElementSibling.textContent])`);
+  const initial=[['助手只读','尚未验证'],['定时授权','尚未验证'],['手机推送','状态未知'],['设备送达','状态未知']];
+  assert.deepEqual(await remote(),initial);
   await wait(async()=>await checkField('local')==='未开启','桌面开关未读取');
-  await fits();
+  await js("document.querySelector('.ad-proof dl').scrollIntoView({block:'start'});true");
+  await fits();await shot('diary-check-320');
   await click('[data-read-check]');await has('已复制指令');
+  assert.deepEqual(await remote(),initial);
+  assert.match(inspection,/同步时间未知/);
+  assert.match(inspection,/不要展示明细、改日记、创建定时任务或发送通知/);
   assert.equal(await js('window.copied'),inspection);
   assert.equal(await js("requests.some(([name])=>!['mode','open','status','editing'].includes(name))"),false);
   assert.equal(await js("!!document.querySelector('.ad-proof .ad-link')"),false);
@@ -114,12 +122,13 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   assert.equal(await checkField('diary'),'等待重新核对');
   const warning=()=>js("document.querySelector('[data-diary-status]').dataset.alert");
   assert.equal(await warning(),'true');
-  assert.equal(await js("document.querySelectorAll('.ad-proof dl>div').length"),6);
+  assert.equal(await js("document.querySelectorAll('.ad-proof dl>div').length"),8);
   assert.equal(await checkField('analysis'),'未启用');
   await has('使用内置窗口同步');
   await js(`Object.assign(info,{checked:new Date().toISOString(),verified:true,connectionCheck:{
     connected:true,verified:true,steps:true,clock:true},browser:true});true`);
   await simulate();await has('已连接 · 已核对');await has('关闭标签页');
+  assert.deepEqual(await remote(),initial);
   assert.equal(await warning(),'false');
   await js("window.temporaryFailure=true");
   await simulate();await has('暂时无法核对桌面连接');
@@ -150,6 +159,20 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await wait(()=>js("document.querySelector('#ad-policy [name=first]')?.value==='2025-10-01'"),'设置未生效');
   await js("Object.assign(info,{scopes:[...info.scopes,'schedule'],canConfirm:true});true");
   await simulate();await click('.ad-proof summary');await has('已开启 · 可确认');await has('时段与组次');
+  await has('仅开始时间');
+  await js("info.connectionCheck.minutes=true;true");await simulate();await has('含时长');
+  await js("Object.assign(info,{holds:['2026-01-12'],waitMinutes:['2026-01-12']});true");
+  await simulate();await has('暂不支持训练时长');await fits();
+  assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
+  await js("Object.assign(info,{holds:[],waitMinutes:[]});true");await simulate();await has('含时长');
+  await js("Object.assign(info,{holds:['2026-01-12'],waitRetries:['2026-01-12']});true");
+  await simulate();await has('失败组需要核对');await fits();
+  assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
+  await js("Object.assign(info,{holds:[],waitRetries:[]});true");await simulate();await has('含时长');
+  await js("Object.assign(info,{holds:['2026-01-12','2026-01-13'],waitPairs:['2026-01-12','2026-01-13']});true");
+  await simulate();await has('跨日改餐待核对');await has('2026-01-12、2026-01-13');await fits();
+  assert.equal(await js("document.body.innerText.includes('手动批次等待回执')"),false);
+  await js("Object.assign(info,{holds:[],waitPairs:[]});true");await simulate();await has('含时长');
   await js("document.querySelector('.ad-proof').scrollIntoView({block:'center'});true");
   await fits();await shot("diary-connection-check-390");
   await view(1280,850);
@@ -191,6 +214,10 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
   await js("Object.assign(info,{code:'on',device:'00889900',first:'2025-10-01',browser:false,editableRange:true});true");
   await simulate();await has('保存同步设置');
   const explain=async(kind,row)=>js(`ByTimeDiaryDescription({kind:${JSON.stringify(kind)}},${JSON.stringify(row)})`);
+  const windowText=value=>js(`ByTimeDiaryDescription({kind:'slot',id:'training'},${JSON.stringify(value)})`);
+  assert.match(await windowText({clock:'19:30',minutes:35}),/19:30 · 35 分钟/);
+  assert.match(await windowText({clock:'19:30'}),/未单独设置时长/);
+  assert.match(await windowText({minutes:35}),/未设开始时间 · 35 分钟/);
   const meal=await explain("meal",{slot:"午餐",dishes:[{name:"牛肉面",portionGrams:300,ingredients:[{name:"牛肉",ratio:25}]}]});
   assert.match(meal,/牛肉 25%/);
   const label=await explain("meal",{slot:"加餐",dishes:[{name:"牛奶"}],nutrients:{kcal:105,protein:8,fat:0}});
@@ -201,7 +228,26 @@ await runBrowser(async({view,send,js,url,click,wait,shot,sleep,fill})=>{
     local:{slot:"午餐",dishes:[{name:"番茄牛肉",portionGrams:125}]},cloud:{slot:"午餐",dishes:[{name:"番茄牛肉",portionGrams:165}]}},
     {action:'conflict',date:"2026-01-12",kind:"work",token:"b".repeat(64),label:"训练",
      local:null,cloud:{name:"平板卧推",phase:"正式",sets:3,completedSets:3,reps:8,kg:70}}];
-  await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(changes)}});true`);
+  const paired=changes.map((p,i)=>({...changes[0],date:p.date,token:p.token,pairedWith:changes[1-i].date}));
+  await view(390,844);
+  const overlap={...paired[0],action:"overlap",local:[paired[0].local,paired[0].local],cloud:[paired[0].cloud]};
+  await js(`Object.assign(info,{count:1,conflicts:[${JSON.stringify(overlap)}],waitPairs:${JSON.stringify(paired.map(p=>p.date))}});true`);
+  await simulate();await has("本机 2 笔");await has("私有日记 1 笔");await has("全部保留 3 笔");
+  await has("将替换本机 2 笔");await fits();
+  await js("document.querySelector('.ad-conflict').scrollIntoView({block:'center'});true");
+  await shot("diary-overlap-pair-390");
+  await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(paired)},waitPairs:${JSON.stringify(paired.map(p=>p.date))}});true`);
+  await simulate();await has("有 2 项冲突");
+  await click('[name=decision-0][value=cloud]');
+  assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),true);
+  await has("还需选择 1 项");await fits();
+  await click('[name=decision-1][value=local]');
+  assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),false);
+  await js("info.conflicts[0].token='e'.repeat(64);info.conflicts[1].token='f'.repeat(64)");
+  await simulate();await sleep(100);
+  assert.equal(await js("document.querySelectorAll('.ad-conflict input:checked').length"),0);
+  assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),true);
+  await js(`Object.assign(info,{count:2,conflicts:${JSON.stringify(changes)},waitPairs:[]});true`);
   await simulate();await has("有 2 项冲突");await has("已删除");await fits();
   assert.equal(await js("document.querySelector('[data-ad=resolve]').disabled"),true);
   await click('[name=decision-0][value=cloud]');

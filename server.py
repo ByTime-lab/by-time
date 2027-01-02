@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
+import hashlib
 import json
 import mimetypes
 import os
@@ -23,10 +24,26 @@ from backend.store import Store, Missing, FOODS, DISH_REFERENCES, day
 from backend import daily_tasks, local_agenda, companion, meal_preview, metric_changes, recipe_text
 from backend import journal, mealmedia, performance, workout_import, workout_sets
 from backend import diet_patterns, next_meal, next_training, training_plan_model, training_planner
+from backend import training_chat, training_chat_model
 
 ROOT=Path(__file__).resolve().parent
 WEB=(ROOT/"frontend").resolve()
 CACHE=ROOT/".cache"
+
+
+def review_landmarker():
+    """Serve only the pinned public model, or the bundled Lite model offline."""
+    directory = ROOT / 'pose-data' if getattr(sys, 'frozen', False) else CACHE / 'desktop-build/media'
+    full = directory / 'pose_landmarker_full.task'
+    try:
+        if full.resolve(strict=True) == full and full.is_file() and full.stat().st_size == 9398198:
+            with full.open('rb') as file:
+                data = file.read(9398199)
+            if hashlib.sha256(data).hexdigest() == '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1':
+                return data
+    except (OSError, RuntimeError):
+        pass
+    return (WEB / 'vendor/pose/pose_landmarker_lite.task').read_bytes()
 
 
 def forwarded_request(headers):
@@ -100,12 +117,13 @@ def planned_workout(row,catalog):
 
 def check_import(data):
     fields={"exerciseId","newExercise","sets","reps","weight","rest","durationSeconds","distanceMeters","phase",
-            "measure","perSide","notes","failed","setRole","targets","completedSets","effort"}
+            "measure","perSide","notes","failed","setRole","targets","completedSets","effort",
+            "technique","side","weightUnknown"}
     # Legacy clients can post rows from /preview verbatim. These preview-only
     # labels are ignored by the writer and never become part of a receipt.
     metadata={"name","line","text","phaseSource","invalid","warning"}
     rows=data.get("rows")
-    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId"}
+    if (data.keys()-{"date","kind","confirm","rows","individualSets","requestId","shortcutHints","title"}
             or not isinstance(rows,list) or any(not isinstance(row,dict) or row.keys()-fields-metadata for row in rows)):
         raise ValueError("请重新打开训练导入预览。")
 
@@ -364,6 +382,9 @@ class Handler(BaseHTTPRequestHandler):
             if not path.startswith("/api/"):
                 if method!="GET":
                     raise Problem(405,"操作方式不受支持。")
+                if path == "/vendor/pose/pose_review.task":
+                    self.bytes_out(200, review_landmarker(), "application/octet-stream")
+                    return
                 file=(WEB/(path.lstrip("/") or "index.html")).resolve()
                 if not file.is_relative_to(WEB) or not file.is_file():
                     raise Problem(404,"页面不存在。")
@@ -388,6 +409,33 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(405,"操作方式不受支持。")
                 return
             with closing(self.store.connect()) as db,db:
+                if route in ("training-chat","training-chat/preview","training-chat/model","training-chat/cancel"):
+                    if (self.headers.get("X-ByTime")!="training-chat" or forwarded_request(self.headers)
+                            or method!="GET" and self.headers.get("Origin")!="http://"+raw_host):
+                        raise Problem(403,"请在本机训练面板操作。")
+                    if method=="GET" and route=="training-chat":
+                        db.execute("BEGIN")
+                        current=query_integer(q["current"],"当前组") if q.get("current") else None
+                        result=training_chat.read(self.store,db,uid,selected,q.get("session"),current)
+                        result["providers"]=training_chat_model.providers(db,uid,desktop=getattr(self,"desktop_chat",False))
+                    elif method=="POST":
+                        data=self.data(limit=16000)
+                        if route=="training-chat/preview":
+                            db.execute("BEGIN")
+                            result=training_chat_model.preview(self.store,db,uid,selected,data,
+                                                               desktop=getattr(self,"desktop_chat",False))
+                        elif route=="training-chat/model":
+                            result=training_chat_model.send(self.store,db,uid,selected,data)
+                        elif route=="training-chat/cancel":
+                            result=training_chat_model.cancel(self.store,db,uid,selected,data)
+                        else:
+                            db.execute("BEGIN IMMEDIATE")
+                            result=training_chat.change(self.store,db,uid,selected,data)
+                    else:
+                        raise Problem(405,"操作方式不受支持。")
+                    db.commit()
+                    self.json_out(200,result)
+                    return
                 if route.startswith("diary/"):
                     if uid!=2 or method!="POST" or self.headers.get("X-ByTime")!="diary" or (
                         self.headers.get("Origin")!="http://"+raw_host or forwarded_request(self.headers)
@@ -415,11 +463,32 @@ class Handler(BaseHTTPRequestHandler):
                     self.recognize_photo(db,uid,method);return
                 if route=="meal-photos" or route.startswith("meal-photos/"):
                     self.photo_request(db,uid,method,route,q,selected);return
+                if route == "shortcuts" and method in ("GET","POST"):
+                    from backend import shortcuts
+                    if method=="GET":
+                        db.execute("BEGIN")
+                        ref=q.get("meal")
+                        if ref is not None:
+                            if not re.fullmatch(r"[1-9][0-9]{0,18}",ref) or int(ref)>2**63-1:
+                                raise ValueError("请重新选择一餐。")
+                            result={"comparison":shortcuts.comparison(db,uid,int(ref))}
+                        else:
+                            result=shortcuts.read(db,uid)
+                    else:
+                        data=self.data()
+                        db.execute("BEGIN IMMEDIATE")
+                        result=shortcuts.change(db,uid,data)
+                    db.commit();self.json_out(200,result);return
                 if route == "bench-feedback" and method == "POST":
                     data = self.data()
                     db.execute("BEGIN IMMEDIATE")
                     feedback = bench_feedback.change(self.store, db, uid, data)
                     db.commit();self.json_out(200, feedback);return
+                if route == "workout-step/receipt" and method == "POST":
+                    data = self.data()
+                    db.execute("BEGIN")
+                    result = workout_sets.step_receipt(self.store, db, uid, data)
+                    db.commit();self.json_out(200,result);return
                 if route == "workout-step" and method == "POST":
                     data = self.data()
                     db.execute("BEGIN IMMEDIATE")
@@ -492,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,{"appearance":current["appearance"]});return
                     if route=="next-meal":
                         meals=self.store.records(db,uid,"meals",first=selected,last=selected)
-                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot")));return
+                        self.json_out(200,next_meal.recommend(db,uid,selected,meals,"" if q.get("diet_pattern")=="none" else q.get("diet_pattern"),q.get("slot"),replace=q.get("replace")));return
                     if route=="next-training":
                         self.json_out(200,next_training.preview_for_db(db,uid,self.store,selected));return
                     if route=="training-planner":
@@ -505,7 +574,14 @@ class Handler(BaseHTTPRequestHandler):
                         if not 1<=span<=90:raise Problem(400,"趋势范围应为一至九十天。")
                         start=max("1900-01-01",(date.fromisoformat(selected)-timedelta(days=span-1)).isoformat())
                         rows=self.store.records(db,uid,"meals",first=start,last=selected)
-                        self.json_out(200,{"items":journal.energy_days(db,uid,rows,selected,span),
+                        items=journal.energy_days(db,uid,rows,selected,span)
+                        if q.get("trend")=="1" and any(item["budget"]["plans"] for item in items):
+                            times=meal_plans.display_times(db,uid,start,selected)
+                            for item in items:
+                                if item["date"] in times:
+                                    item["displayTimes"]=times[item["date"]]
+                        self.json_out(200,{"items":items,
+                                           **(journal.nutrition_chart(items,rows) if q.get("trend")=="1" else {}),
                                            "profileRevision":diary_guard.profile_revision(db,uid),
                                            "mealSnapshot":meal_changes.snapshot(db,uid)});return
                     if route in ("meals","workouts","metrics"):
@@ -518,15 +594,20 @@ class Handler(BaseHTTPRequestHandler):
                         raise Problem(404,"未找到这项内容。")
                     state=self.store.state(db,uid,selected)
                     if route == "state":
+                        from backend import meal_photo_review
                         from backend.workout_summary import calendar_totals
+                        meal_photo_review.decorate(db,uid,state["meals"])
                         state["trainingCalendar"] = calendar_totals(state)
                         state["companion"] = companion.summarize(state)
                         state["metrics"] = metric_changes.decorate(db,uid,state["metrics"])
                         state["journalVersion"] = diary_guard.journal_version(db,uid)
                         state["profileRevision"] = diary_guard.profile_revision(db,uid)
+                        state["fixedTargets"] = next_meal.dated_targets(db, uid, state["today"])
                         local_agenda.attach(db,uid,state)
                         state["mealSnapshot"] = meal_changes.snapshot(db,uid)
                         state["workoutRevision"] = workout_sets.revision(db,uid,state["workouts"])
+                        from backend.training_chat_store import focus_sessions
+                        focus_sessions(db,uid,state)
                         state["benchFeedback"] = bench_feedback.state(db,uid,state["workouts"],state["today"])
                     if route=="report":
                         from backend.reports import build_report
@@ -535,7 +616,20 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_out(200,modelservice.bind_review(db,uid,journal.review(state)));return
                     if route=="plan":
                         draft = training_planner.recommend(state,selected)["draft"]
-                        self.json_out(200,{**draft,**plan_preconditions(db,uid),"currentEnergy":state["profile"]["energyTarget"]});return
+                        # Training can be scheduled for another day. Energy
+                        # adoption always starts today, regardless of that date.
+                        today=state["today"]
+                        if selected==today:
+                            targets,mode,reason=state["dailyTargets"],state["nutritionMode"],state["nutritionReason"]
+                        else:
+                            targets,mode,reason=next_meal.planning_targets(db,uid,today)
+                        current=targets["kcal"]
+                        if mode=="自动":
+                            # This is the same estimate as the daily budget. A
+                            # cached profile weight is not a recent measurement.
+                            draft.update(energyTarget=current, reason=reason, missing=[])
+                        self.json_out(200,{**draft,**plan_preconditions(db,uid),"currentEnergy":current,
+                                           "nutritionMode":mode,"energyDate":today});return
                     models=modelservice.settings(db,uid)
                     state["ai"].update(configured=models["configured"],photo=models.get("visionConfigured",False),
                                        visionConfigured=models.get("visionConfigured",False))
@@ -553,6 +647,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN IMMEDIATE")
                     result = local_agenda.update_task(db,uid,selected,data)
                     db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="meal-plans/preview":
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_plans.preview(self.store,db,uid,data));return
                 if method=="POST" and route=="meal-plans":
                     db.execute("BEGIN IMMEDIATE")
                     result=meal_plans.change(self.store,db,uid,data)
@@ -562,6 +659,19 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,canteen.weigh(data,price));return
                 if method=="POST" and route=="meals/photo-draft":
                     self.json_out(200,meal_preview.photo_draft(data));return
+                if method=="POST" and route=="meals/photo-estimate":
+                    from backend import meal_photo_review
+                    db.execute("BEGIN")
+                    self.json_out(200,meal_photo_review.preview(self.store,db,uid,data));return
+                if method=="POST" and route=="meals/photo-confirm":
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_changes.change(self.store,db,uid,"POST",None,data,photo=True)
+                    db.commit();self.json_out(200,result);return
+                if method=="POST" and route=="meals/photo-note":
+                    from backend import meal_photo_review
+                    db.execute("BEGIN IMMEDIATE")
+                    result=meal_photo_review.keep(self.store,db,uid,data)
+                    db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="metrics/change":
                     if set(data)!={"method","rec","data"}:
                         raise Problem(400,"请重新打开身体记录。")
@@ -580,6 +690,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route=="recipes/parse":
                     self.json_out(200,recipe_text.parse_recipe(data.get("text"), FOODS, DISH_REFERENCES.values()));return
+                if method=="POST" and route=="next-training/history":
+                    from backend import strength_history
+                    self.json_out(200,strength_history.query(db,uid,self.store,data));return
                 if method=="POST" and route=="next-training/parse":
                     self.json_out(200,next_training.parse_preferences(data.get("text")));return
                 if method=="POST" and route=="next-training/preview":
@@ -589,6 +702,23 @@ class Handler(BaseHTTPRequestHandler):
                 if method=="POST" and route=="next-training/review":
                     db.execute("BEGIN")
                     self.json_out(200,next_training.review(db,uid,self.store,selected,data));return
+                if method=="POST" and route in ("day-agent/describe","day-agent/preview","day-agent/apply","day-agent/undo"):
+                    from backend import day_agent
+                    action=route.split("/")[1]
+                    readonly=action in ("preview","describe")
+                    db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
+                    result=day_agent.dispatch(self.store,db,uid,action,data)
+                    if not readonly:
+                        db.commit()
+                    self.json_out(200,result);return
+                if method=="POST" and route in ("week-agent/preview","week-agent/lock","week-agent/apply","week-agent/undo"):
+                    from backend import week_agent
+                    action=route.split("/")[1]
+                    db.execute("BEGIN" if action=="preview" else "BEGIN IMMEDIATE")
+                    result=week_agent.dispatch(self.store,db,uid,action,data)
+                    if action!="preview":
+                        db.commit()
+                    self.json_out(200,result);return
                 if method=="POST" and route=="next-training/undo":
                     db.execute("BEGIN IMMEDIATE")
                     result=next_training.undo(db,uid,self.store,data)
@@ -599,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_out(200,result);return
                 if method=="PUT" and route=="next-meal/preferences":
                     db.execute("BEGIN IMMEDIATE")
-                    result=next_meal.save_preferences(db,uid,data)
+                    result=next_meal.edit_preferences(db,uid,data)
                     db.commit();self.json_out(200,result);return
                 if method=="POST" and route in ("next-training/apply","training-video/confirm"):
                     db.execute("BEGIN IMMEDIATE")
@@ -627,7 +757,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.commit()
                     self.json_out(200,training_plan_model.generate(model_plan["_connection"],data,model_plan));return
                 if method=="POST" and route=="workout-import/preview":
-                    self.json_out(200,workout_import.parse_preview(data.get("text"),data.get("kind"),self.store.exercises(db,uid)));return
+                    self.json_out(200,workout_import.preview_request(data,self.store.exercises(db,uid)));return
                 if method=="POST" and route=="workout-import/apply":
                     db.execute("BEGIN IMMEDIATE")
                     data,_=workout_form(self.store,db,uid,data,receipt="import")
@@ -675,7 +805,10 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("energyTarget") is not None:
                         # Recompute in this transaction, not from browser-supplied profile values.
                         today=date.today().isoformat()
-                        proposal=training_planner.recommend(self.store.state(db,uid,today),today)["draft"]
+                        state=self.store.state(db,uid,today)
+                        if state["nutritionMode"]=="自动":
+                            raise Problem(400,"正在使用自动估算。如需固定目标，请先在档案中切换。")
+                        proposal=training_planner.recommend(state,today)["draft"]
                         if type(data["energyTarget"]) is not int or proposal.get("energyTarget")!=data["energyTarget"]:
                             raise Problem(400,"请采用当前显示的能量建议，或在档案中手动设置。")
                         self.store.write(db,uid,"profile","PUT",None,{"energyTarget":data["energyTarget"]})

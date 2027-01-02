@@ -186,7 +186,7 @@
         const [name,unit]=label.slice(0,-1).split('（'),value=p.dayTotals[key];
         return '<span>'+name+' <b>'+(value==null?'未知':value+' '+unit)+'</b></span>';
       });
-      return '<small>本餐合计</small>'+window.ByTimeReviews.nutrients(p.totals)+
+      return '<small>'+(p.plan?esc((p.plan.start?p.plan.start+' · ':'')+p.plan.name+'待办 · 按实吃完成'):'本餐合计')+'</small>'+window.ByTimeReviews.nutrients(p.totals)+
         '<div class="ra-after"><strong>计入后 · 本机当天合计</strong>'+after.join('')+'</div>';
     }
     if(p.completed==null)return '';
@@ -245,7 +245,8 @@
           const p=await post('review-preview',draft);
           if(turn!==sequence||!form.isConnected)return;
           output.innerHTML=prediction(p);
-          snapshot={...draft,token:p.token};submit.disabled=false;
+          if(decision===ok)submit.textContent=p.plan?'按实吃完成'+p.plan.name+'并同步':'确认记入并同步';
+          snapshot={...draft,token:p.token,...(p.plan?{completeMenu:true}:{})};submit.disabled=false;
         }catch(err){if(sequence===turn)output.textContent=err.message}
       };
       form.oninput=()=>{

@@ -20,6 +20,7 @@ from server import Problem, forwarded_request
 ROUTE = "/api/desktop/diary-browser"
 LINK_LIFETIME = 600
 WAIT = 14
+HEARTBEAT_LIMIT = 50
 
 
 class BrowserRelay:
@@ -158,24 +159,51 @@ class BrowserTab:
         self.wake.wait(WAIT)
         return self.on_ui(self.take)
 
+    def _withdraw(self, error):
+        """Drop the packet before waking the worker. Keep the tab connected."""
+        future = self.pending[1]
+        self.packet = self.pending = None
+        self.wake.clear()
+        if future and not future.done():
+            future.set_exception(error)
+        return {"code":"idle"}
+
+    def missed_heartbeat(self, now):
+        return self.ready and self.last_seen != 0 and now-self.last_seen > HEARTBEAT_LIMIT
+
+    def _heartbeat(self, now):
+        # A tab can wake before the desktop's timer. Test the old timestamp
+        # before touching it, including when a suspended long poll returns.
+        if self.missed_heartbeat(now) and self.owner.grant:
+            self.owner.browser_gap(self)
+            if self.pending:
+                self._withdraw(auto.LinkError("offline"))
+            self.last_reply = None
+        self.last_seen = now
+
     def take(self):
         self.polling = False
-        self.last_seen = monotonic()
+        self._heartbeat(monotonic())
         if self.packet:
             # A manual disconnect may have happened while a request was queued.
-            if self.packet["request"]["action"] != "forget":
+            request = self.packet["request"]
+            if request["action"] != "forget":
                 with closing(self.owner.store.connect()) as db:
+                    db.execute("PRAGMA busy_timeout=75")
                     auto.require_current(db, self.owner.grant)
-                    if (auto.pending_policy(db) and self.packet["request"]["action"]!="index"
-                            and self.packet["request"].get("args",{}).get("operation")!="policy"):
-                        future=self.pending[1]
-                        self.packet=self.pending=None
-                        self.wake.clear()
-                        if future and not future.done():
-                            future.set_exception(auto.LinkError("editing"))
-                        return {"code":"idle"}
+                    args = request.get("args", {})
+                    if auto.pending_policy(db) and request["action"] != "index" and args.get("operation") != "policy":
+                        return self._withdraw(auto.LinkError("editing"))
+                    if self.owner.editing and request["action"]=="upload" and not args.get("operation")=="policy":
+                        return self._withdraw(auto.LinkError("editing"))
                     if auto.browser_binding(db, self.owner.grant) != self.binding:
                         raise auto.LinkError("browser")
+                    # post() only queues the packet. The record could have
+                    # changed or been deleted before this poll or a retry.
+                    try:
+                        sync.before_handoff(self.owner.store, db, self.owner.grant, request)
+                    except (ValueError,auto.LinkError) as exc:
+                        return self._withdraw(exc)
             return {"code":"request", "desktop":self.binding[1], **self.packet}
         return {"code":"idle"}
 
@@ -201,7 +229,7 @@ class BrowserTab:
             self.awaiting = True
         if not self.binding or not compare_digest(sync.digest(key), self.binding[0]):
             return {"code":"denied"}
-        self.last_seen = now
+        self._heartbeat(now)
         if self.pairing and now >= self.until:
             self.owner.fail("expired")
             return {"code":"expired"}

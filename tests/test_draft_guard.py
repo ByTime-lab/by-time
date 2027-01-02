@@ -199,8 +199,31 @@ class DraftGuard(TestCase):
         with self.assertRaises(ValueError):
             self.perform(dict(request, date=NEXT))
         self.perform(request)
-        self.store.write(self.db, UID, "workouts", "DELETE", self.rid, {})
+        # This plan has a prescribed rest. The first actual is now split
+        # from the four pending sets so the plan isn't reported as real rest.
+        # Retire the whole exercise to force SQLite to reuse its first id.
+        rows = sorted(self.rows(), key=lambda r: r["setIndex"])
+        self.assertEqual([r["completedSets"] for r in rows], [1, 0, 0, 0, 0])
+        self.assertEqual(len({r["setGroup"] for r in rows}), 1)
+        self.assertEqual(rows[0]["id"], self.rid)
+        self.assertIsNone(rows[0].get("rest"))
+        self.assertEqual([r.get("rest") for r in rows[1:]], [100] * 4)
+        for row in reversed(rows):
+            self.store.write(self.db, UID, "workouts", "DELETE", row["id"], {})
         replacement = self.store.write(self.db, UID, "workouts", "POST", None, self.original)
+        self.assertEqual(replacement["id"], self.rid)
+        with self.assertRaises(ValueError):
+            self.perform(request)
+        self.assertEqual(self.rows()[0]["completedSets"], 0)
+
+    def test_single_set_replay_also_rejects_reused_row_id_without_group_members(self):
+        single = dict(self.original, sets=1)
+        self.store.write(self.db, UID, "workouts", "PUT", self.rid, single)
+        request = self.step()
+        self.perform(request)
+        self.assertTrue(self.perform(request)["alreadySaved"])
+        self.store.write(self.db, UID, "workouts", "DELETE", self.rid, {})
+        replacement = self.store.write(self.db, UID, "workouts", "POST", None, single)
         self.assertEqual(replacement["id"], self.rid)
         with self.assertRaises(ValueError):
             self.perform(request)

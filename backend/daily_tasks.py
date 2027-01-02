@@ -50,6 +50,8 @@ SCHEMA += _watch('daily_tasks', 'slot', '@.task', columns=('clock','status'),
 SCHEMA += _watch('workouts', 'training', "'training'",
                  fields=('sets', 'completedSets', 'done', 'failed', 'exerciseId', 'reps', 'weight',
                          'weightUnknown', 'phase', 'measure', 'durationSeconds', 'distanceMeters', 'perSide'))
+SCHEMA += _watch('workouts', 'attempt_meta', "'training'", fields=('side','failedReps'),
+                 relevant="json_type(@.data,'$.side') IS NOT NULL OR json_type(@.data,'$.failedReps') IS NOT NULL")
 SCHEMA += _watch('planned_meals', 'plan', '@.slot', fields=('start','end','status','items'))
 _meal = "CASE @.name " + ' '.join(f"WHEN '{label}' THEN '{slot}'" for label,slot in MEAL_LABELS.items()) + ' END'
 SCHEMA += _watch('meals', 'meal', _meal, columns=('name',))
@@ -138,14 +140,19 @@ def timeline(db, uid, state, now=None, clocks=None):
     meal_tasks = _meal_tasks(db, uid, selected)
     revisions = _revisions(db, uid, selected, changes, clocks, meal_tasks)
     readings = next((x for x in state['metrics'] if x['date'] == selected), {})
-    meals = {MEAL_LABELS.get(m['name']) for m in state['meals'] if m['date'] == selected}
+    meals = {}
+    for meal in state['meals']:
+        slot = MEAL_LABELS.get(meal['name'])
+        if slot and meal['date'] == selected:
+            meals.setdefault(slot, []).append(meal.get('id'))
     attempted = any(w['date'] == selected and w.get('failed') for w in state['workouts'])
     rows = [w for w in state['workouts'] if w['date'] == selected and not w.get('failed')]
     first = {}
     for row in rows:
         if 'setGroup' in row:
             first.setdefault(row['setGroup'], row['id'])
-    rows.sort(key=lambda row:(first.get(row.get('setGroup'),row['id']),row.get('setIndex',0)))
+    rows.sort(key=lambda row:(first.get(row.get('setGroup'),row.get('flowAnchor',row.get('flowStart',row['id']))),
+                              row.get('flowMove',0),row.get('setIndex',row.get('flowPosition',0))))
     total = sum(w['sets'] for w in rows)
     done = sum(w['completedSets'] for w in rows)
     recorded = {'training': total > 0 and total == done,
@@ -174,6 +181,8 @@ def timeline(db, uid, state, now=None, clocks=None):
                              mealStatus=meal_status, revision=revisions[key]))
         if held:
             timeline[-1]['timeHeld'] = True
+        if key in meals and len(meals[key]) == 1 and meals[key][0] is not None:
+            timeline[-1]['mealId'] = meals[key][0]
     timeline.sort(key=lambda t: (bool(t.get('timeHeld')),t['time']))
     pending = [i for i in timeline if i['status'] in ('planned','active')]
     def priority(item):

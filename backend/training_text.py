@@ -179,6 +179,9 @@ def segments(text):
 
 def header(raw, year):
     """Return a possible session date, title and remaining inline movement text."""
+    title = re.fullmatch(r"(.{1,80})\s*\(组\s*[×x*]\s*次\)", raw)
+    if title:
+        return None, title[1].strip().replace("+", "＋"), ""
     stamp = DATE.match(raw)
     selected = None
     # A decimal load with whitespace ("7.5 kg") and 90/90 drills are not dates.
@@ -312,6 +315,23 @@ def quantities(template, matches, raw, kind):
             if len(values)!=sets or sets>40:
                 raise ValueError("请核对组数和每组的主观强度，超过四十组请分行填写。")
             tail=tail[:ratings.start()]+tail[ratings.end():]
+        from .training_sheet import BRACE
+        technique = dict(template.get("technique", {}))
+        if re.search(r"RPE\s*(?:≤|<=)", tail, re.I):
+            if kind != "plan":
+                raise ValueError("强度上限属于计划，请将导入方式切换为训练计划。")
+            technique["ceiling"] = True
+            tail = re.sub(r"RPE\s*(?:≤|<=)", "RPE ", tail, flags=re.I)
+        pause = re.search(rf"(?:胸口|底部)\s*停(?:顿)?\s*({SPAN})\s*秒", tail)
+        if pause and template["exerciseId"] in (1, 4):
+            technique.update(variant="pause", pause=endpoints(pause[1], lambda v:number(v,"停顿秒数",.1,60)))
+            tail = tail[:pause.start()] + tail[pause.end():]
+        if BRACE in tail and template["exerciseId"] in (2, 5, 35, 55):
+            technique["brace"] = True
+            tail = tail.replace(BRACE, "")
+        side = re.search(r"[,，(]\s*([左右])侧\s*(?=\))", tail)
+        if side:
+            tail = tail[:side.start()+1] + tail[side.end():]
         after, fields = annotations(tail)
         after, trailing_role = stage_suffix(after)
         if by_distance:
@@ -351,6 +371,10 @@ def quantities(template, matches, raw, kind):
                         measure="activity" if by_distance else "seconds" if timed else "reps",perSide=bool(match["side"]),
                         distanceMeters=distance_value(distance) if distance else None,
                         failed=failed,notes=after[:500] if last else "")
+            if technique:
+                result["technique"] = technique
+            if side:
+                result["side"] = "left" if side[1] == "左" else "right"
             if trailing_role and trailing_role != "main":
                 result.update(phase=trailing_role if trailing_role in ("warmup", "mobility") else "work",
                               phaseSource="explicit")

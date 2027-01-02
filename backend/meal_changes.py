@@ -23,6 +23,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meal_revisions(
     meal_id INTEGER PRIMARY KEY REFERENCES meals(id) ON DELETE CASCADE, revision TEXT NOT NULL
 );
+-- One nutrition label is the only accounting entry. These local breakdown
+-- rows disappear even when an edit replaces the label under the same meal ID.
+CREATE TABLE IF NOT EXISTS meal_photo_parts(
+    meal_id INTEGER PRIMARY KEY REFERENCES diary_meal_labels(meal_id) ON DELETE CASCADE,
+    parts TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meal_day_revisions(
     user_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, revision TEXT NOT NULL,
     PRIMARY KEY(user_id,date)
@@ -179,6 +185,7 @@ def _snapshot(row):
 
 
 def _before(store, db, uid, rec, day, days, request_hash, deleting):
+    from . import shortcuts
     if day > date.today().isoformat():
         return None
     fence = _sync_state(db, uid, days)
@@ -191,15 +198,97 @@ def _before(store, db, uid, rec, day, days, request_hash, deleting):
     row = next(r for r in store.records(db, uid, "meals", day, day) if r["id"] == rec)
     complete = [d for d in sorted(days) if db.execute(
         "SELECT 1 FROM meal_days WHERE user_id=? AND date=?", (uid, d)).fetchone()]
-    return dict(original=request_hash, nonce=token_hex(16), at=int(time()), meal=_snapshot(row), complete=complete,
+    undo = dict(original=request_hash, nonce=token_hex(16), at=int(time()), meal=_snapshot(row), complete=complete,
                 plan=meal_plans.undo_anchor(db, uid, rec), sync=fence,
                 identity=digest([uid, day, stable]) if stable else None)
+    parts = db.execute("SELECT parts FROM meal_photo_parts WHERE meal_id=?", (rec,)).fetchone()
+    if parts:
+        # Returned to this window as part of the single-use undo packet.
+        # The persistent receipt contains only a digest.
+        undo["photoParts"] = parts[0]
+    local_price = shortcuts.comparison(db, uid, rec, for_undo=True)
+    if local_price is not None:
+        undo["localPrice"] = local_price
+    return undo
+
+
+def _serving_scope(db, uid, rec):
+    """Protect only a new, local serving and the exact task that it completed."""
+    row = db.execute("""SELECT p.date,p.slot,l.identity,l.receipt,m.revision
+        FROM planned_meals p JOIN meal_plan_links l USING(user_id,date,slot)
+        JOIN meals e ON e.id=l.meal_id AND e.user_id=p.user_id AND e.date=p.date
+        JOIN meal_revisions m ON m.meal_id=e.id
+        WHERE p.user_id=? AND l.meal_id=? AND json_extract(p.data,'$.status')='done'""", (uid, rec)).fetchone()
+    if (not row or not row["receipt"] or not row["receipt"].endswith(":"+row["revision"])
+            or _identity(db, uid, rec)):
+        return None
+    day, slot = row["date"], row["slot"]
+    sync = _sync_state(db, uid, [day])
+    if not sync or db.execute("""SELECT 1 FROM diary_decision WHERE user_id=? AND day=?
+            UNION ALL SELECT 1 FROM diary_photo_dispatch WHERE user_id=? AND day=? AND state IN ('sending','queued')""",
+            (uid, day, uid, day)).fetchone():
+        return None
+    # A moved slot, delivery, snooze or quiet-setting change can change what
+    # will happen if this task is reopened. Do not restore across such changes.
+    marks = db.execute("""SELECT date,revision FROM daily_task_revisions
+        WHERE user_id=? AND date IN ('',?) AND task=? ORDER BY date""", (uid,day,slot))
+    controls = db.execute("""SELECT date,setting,revision FROM reminder_controls
+        WHERE user_id=? AND date IN ('',?,date(?,'+1 day')) AND setting IN ('notifyMeal','quietFrom','quietTo','mute',?)
+        ORDER BY date,setting""", (uid,day,day,"silenced:"+slot))
+    delivery = db.execute("""SELECT status,fire_at FROM reminder_state
+        WHERE user_id=? AND date=? AND task=?""", (uid,day,slot))
+    sent = db.execute("""SELECT d.version,superseded,attempts,claimed_at,retry_at,g.task_revision
+        FROM reminder_delivery d LEFT JOIN reminder_snooze_guard g USING(user_id,date,task,version)
+        WHERE d.user_id=? AND d.date=? AND d.task=?""", (uid,day,slot))
+    markers = [[tuple(item) for item in cursor] for cursor in (marks,controls,delivery,sent)]
+    scope = digest(["serving", uid, date.today().isoformat(), rec, tuple(row), sync,
+                    day_revision(db, uid, day), markers])
+    return dict(planMeal=rec, date=day, key=slot, receipt=scope)
+
+
+def serving_receipt(db, uid, result, *, was_complete=None, marks=None):
+    """A retry can return the original undo window but must never extend it."""
+    rec, now = result["id"], int(time())
+    if was_complete is not None:
+        db.execute("""DELETE FROM meal_plan_undo WHERE created<?
+            AND meal_id IN (SELECT id FROM meals WHERE user_id=?)""", (now-UNDO_SECONDS,uid))
+    scope = _serving_scope(db, uid, rec)
+    if not scope:
+        return
+    if was_complete is not None:
+        db.execute("INSERT INTO meal_plan_undo VALUES(?,?,?,?,?,?)",
+                   (rec, now, scope["receipt"], was_complete, marks.get("snoozed",False), marks.get("silenced",False)))
+    row = db.execute("SELECT created,scope FROM meal_plan_undo WHERE meal_id=?", (rec,)).fetchone()
+    if row and row["scope"] == scope["receipt"] and 0 <= now - row["created"] <= UNDO_SECONDS:
+        result["undo"] = scope
+
+
+def _undo_serving(store, db, uid, undo):
+    from . import reminders
+    rec = undo.get("planMeal")
+    if type(rec) is not int or not 0 < rec < 2**63 or _serving_scope(db, uid, rec) != undo:
+        raise StaleMeal(CHANGED)
+    row = db.execute("SELECT * FROM meal_plan_undo WHERE meal_id=?", (rec,)).fetchone()
+    if not row or row["scope"] != undo["receipt"] or not 0 <= int(time()) - row["created"] <= UNDO_SECONDS:
+        raise StaleMeal("撤销已失效，请核对当天记录。")
+    # The normal delete triggers reopen precisely this plan and retire the
+    # local row, its undo proof and its old id, all in the same transaction.
+    anchor = meal_plans.undo_anchor(db, uid, rec)
+    result = store.write(db, uid, "meals", "DELETE", rec, {})
+    reminders.restore_meal_markers(db,uid,anchor["date"],anchor["key"],row)
+    if row["was_complete"]:
+        db.execute("INSERT INTO meal_days VALUES(?,?)", (uid,undo["date"]))
+    token = meal_plans._token(db, uid, anchor["date"], anchor["key"], anchor["identity"])
+    return {**result, "removed":True, "planToken":token}
 
 
 def _undo(store, db, uid, payload):
     undo = payload.get("undo")
-    if (set(payload) != {"confirm", "undo"} or payload.get("confirm") is not True or
-            not isinstance(undo, dict) or not isinstance(undo.get("original"), str)):
+    if set(payload) != {"confirm", "undo"} or payload.get("confirm") is not True or not isinstance(undo, dict):
+        raise ValueError("请核对并确认撤销这次修改。")
+    if "planMeal" in undo:
+        return _undo_serving(store, db, uid, undo)
+    if not isinstance(undo.get("original"), str):
         raise ValueError("请核对并确认撤销这次修改。")
     original = undo["original"]
     receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
@@ -234,6 +323,11 @@ def _undo(store, db, uid, payload):
             raise StaleMeal(STALE)
     result = store.write(db, uid, "meals", "POST" if restore else "PUT", rec, meal, _restore_meal=True)
     rec = result["id"]
+    if "photoParts" in undo:
+        db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (rec, undo["photoParts"]))
+    if "localPrice" in undo:
+        from . import shortcuts
+        shortcuts.restore_price(db, uid, rec, undo["localPrice"])
     if stable:
         db.execute("INSERT INTO diary_identity VALUES(?,'meal',?,?)", (uid, str(rec), stable))
     meal_plans.restore_anchor(db, uid, undo["plan"], rec)
@@ -278,7 +372,18 @@ def _replay(db, uid, receipt):
     current = _meal(db, uid, receipt["meal_id"])
     if (current["revision"] if current else None) != receipt["revision"]:
         return dict(ok=True, replayed=True, changed=True)
-    return dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
+    result = dict(ok=True, id=receipt["meal_id"], revision=receipt["revision"], replayed=True)
+    if current:
+        marker = "manual:" + receipt["request_hash"] + ":" + receipt["revision"]
+        # Keep the existing private photo marker. Only an original local
+        # serving has a matching undo row; queued photos never acquire one.
+        plan = db.execute("""SELECT slot FROM meal_plan_links WHERE user_id=? AND meal_id=? AND
+            (receipt=? OR (receipt=? AND meal_id IN (SELECT meal_id FROM meal_plan_undo)))""",
+            (uid, receipt["meal_id"], marker, "photo:"+receipt["revision"])).fetchone()
+        if plan:
+            result["completedPlan"] = plan[0]
+            serving_receipt(db, uid, result)
+    return result
 
 
 def check_receipt(db, uid, data):
@@ -293,7 +398,7 @@ def check_receipt(db, uid, data):
     return _replay(db, uid, receipt) if receipt else {"ok": False}
 
 
-def change(store, db, uid, method, rec, data):
+def change(store, db, uid, method, rec, data, *, photo=False):
     """One transaction for the write, request receipt and (optional) undo guard."""
     from .store import day
     if not db.in_transaction:
@@ -303,6 +408,8 @@ def change(store, db, uid, method, rec, data):
             or (method in ("PUT", "DELETE") and (type(rec) is not int or not 0 < rec < 2**63))
             or (method in ("POST", "UNDO") and rec is not None)):
         raise ValueError("请核对餐食操作。")
+    if photo and (uid != 2 or method != "POST" or not data.get("requestId") or not data.get("journalVersion")):
+        raise ValueError("请在个人档案中重新打开照片估算。")
     if not diary_guard.current(db, uid, data):
         raise StaleMeal(CHANGED)
     data = dict(data)
@@ -327,17 +434,26 @@ def change(store, db, uid, method, rec, data):
     if not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
         raise ValueError("保存标识无效，请重新打开餐食。")
     request_hash = digest([uid, key])
-    signature = _approval(db, uid, request_hash) + digest([uid, key, method, rec, body])
+    signature = _approval(db, uid, request_hash) + digest([uid, key, "PHOTO" if photo else method, rec, body])
     receipt = db.execute("SELECT * FROM meal_requests WHERE user_id=? AND request_hash=?",
                          (uid, request_hash)).fetchone()
     if receipt:
         if receipt["signature"] != signature:
             raise StaleMeal("这次操作已处理，内容发生了变化，请刷新后核对。")
         return _replay(db, uid, receipt)
-    undo = None
+    undo = parts = plan = None
     if method == "UNDO":
         result = _undo(store, db, uid, body)
     else:
+        price_hint = None
+        if "shortcutHints" in body:
+            if (method != "POST" or photo or "labelValues" in body or not isinstance(body["shortcutHints"], dict)):
+                raise ValueError("请在记录新餐食时核对计价依据。")
+            price_hint = body.pop("shortcutHints")
+        if photo:
+            from . import meal_photo_review
+            body, parts, plan = meal_photo_review.verified(store, db, uid, body)
+        first = None
         if rec is not None:
             current = _meal(db, uid, rec)
             if not current or body.pop("revision", None) != current["revision"]:
@@ -347,18 +463,57 @@ def change(store, db, uid, method, rec, data):
             if len(days) > 1:
                 check_move(db, uid, rec, first, next(iter(days - {first})))
             undo = _before(store, db, uid, rec, first, days, request_hash, method == "DELETE")
+        manual = None
+        if "completeMealPlan" in body:
+            if (method!="POST" or photo or not version or "dayRevision" not in body
+                    or "budgetRevision" not in body or "date" not in body or "dishes" not in body):
+                raise StaleMeal("请重新核对要完成的用餐计划。")
+            manual = body.pop("completeMealPlan")
+            if not isinstance(manual,str) or not manual:
+                raise StaleMeal("请重新核对要完成的用餐计划。")
+        if "budgetRevision" in body:
+            from . import meal_budget
+            target = day(body.get("date"))
+            if (method not in ("POST", "PUT") or "dayRevision" not in body or
+                    body.pop("budgetRevision") != meal_budget.preview_revision(db, uid, target, previous=first)):
+                raise StaleMeal("饮食记录或目标已变化，请重新核对余量。")
         if "dayRevision" in body and method != "DELETE":
             target = day(body.get("date"))
             if body.pop("dayRevision") != day_revision(db, uid, target):
                 raise StaleMeal(CHANGED)
         _check_payload(body, method)
-        result = store.write(db, uid, "meals", method, rec, body)
+        if method == "PUT" and body.get("labelSource") == "照片估算":
+            from . import meal_photo_review
+            parts = meal_photo_review.unchanged_parts(db, uid, rec, body)
+        if manual:
+            from . import meal_preview
+            # Recalculate against the same locked snapshot as the write. A
+            # checkbox for one draft cannot complete another plan or portion.
+            view = meal_preview.for_day(store, db, uid, dict(body, completeMealPlan=manual))["dayPreview"]
+            slot = view["released"]["key"]
+            result = meal_plans.save_serving(store,db,uid,body["date"],slot,body,"manual:"+request_hash,
+                                             with_undo=True)
+            result["completedPlan"] = slot
+        elif photo and data["syncPhotoMeal"]:
+            from . import diary_photo_dispatch
+            result = diary_photo_dispatch.enqueue(store, db, uid, body, body["date"], plan=plan)
+        elif plan:
+            result = meal_plans.save_serving(store,db,uid,body["date"],plan["key"],body,"photo",with_undo=True)
+        else:
+            result = store.write(db, uid, "meals", method, rec, body)
+        if plan:
+            result["completedPlan"] = plan["key"]
+        if price_hint is not None:
+            from . import shortcuts
+            shortcuts.remember_price(db, uid, result["id"], price_hint)
+        if parts:
+            db.execute("INSERT INTO meal_photo_parts VALUES(?,?)", (result["id"], parts))
         if undo:
             undo["days"] = {d: day_revision(db, uid, d) for d in sorted(days)}
             result["undo"] = undo
         elif rec is not None:
             result["undoUnavailable"] = True
-    rev = None if method == "DELETE" else _meal(db, uid, result["id"])["revision"]
+    rev = None if method == "DELETE" or result.get("removed") else _meal(db, uid, result["id"])["revision"]
     db.execute("INSERT INTO meal_requests VALUES(?,?,?,?,?,?)",
                (uid, request_hash, signature, result["id"], rev, digest(undo) if undo else None))
     return {**result, "revision":rev}

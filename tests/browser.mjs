@@ -14,7 +14,7 @@ const localJSON = url=>new Promise((ok,no)=>{const req=get(url,{agent:false,time
   let chunks='';r.setEncoding('utf8');r.on('data',s=>chunks+=s);
   r.on('end',()=>{try{if(r.statusCode!==200)throw Error(String(r.statusCode));ok(JSON.parse(chunks))}catch(e){no(e)}})});
   req.on('error',no);req.on('timeout',()=>req.destroy(Error('本机请求超时')))});
-export async function runBrowser(suite,{onboarding=false}={}){
+export async function runBrowser(suite,{onboarding=false,agentDemo=false}={}){
 const testDir = join(root, 'test-results');
 const browserPath = [process.env.BYTIME_BROWSER,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -48,7 +48,9 @@ const wait = async (fn,reason,ms=15000) => {
 let app, chrome, ws;
 try {
   const port=await freePort(), url='http://127.0.0.1:'+port;
-  app=run(process.env.BYTIME_PYTHON||'python',['server.py','--port',String(port),'--db',join(tmp,'test.sqlite3')]);
+  app=run(process.env.BYTIME_PYTHON||'python',agentDemo
+    ? ['scripts/agent_demo.py','--port',String(port),'--temporary-root',tmp]
+    : ['server.py','--port',String(port),'--db',join(tmp,'test.sqlite3')]);
   await wait(async()=>app.exitCode===null && (await localJSON(url+'/api/state?mode=demo')).mode==='demo','应用启动失败');
   const userDir=join(tmp,'browser');
   chrome=run(browserPath,['--headless=new','--disable-gpu','--disable-extensions','--disable-background-networking',
@@ -59,8 +61,18 @@ try {
   const targets=await localJSON('http://127.0.0.1:'+devPort+'/json/list');
   ws=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
   await new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=no});
-  let id=0; const pending=new Map(), errors=[], outside=[];
+  let id=0,nextConfirm; const pending=new Map(), errors=[], outside=[];
+  const confirmOnce=pattern=>{
+    assert.ok(agentDemo&&!nextConfirm&&pattern instanceof RegExp,'只允许临时演示按文案确认一次');
+    nextConfirm=pattern;
+  };
   ws.onmessage=({data})=>{const msg=JSON.parse(data);
+    if(msg.method==='Page.javascriptDialogOpening'&&nextConfirm){
+      const accept=msg.params.type==='confirm'&&nextConfirm.test(msg.params.message);
+      nextConfirm=undefined;
+      if(!accept)errors.push('出现意外的确认弹窗，已取消');
+      send('Page.handleJavaScriptDialog',{accept}).catch(()=>errors.push('浏览器未能处理确认'));
+    }
     if(msg.id&&pending.has(msg.id)){const {ok,no,timer}=pending.get(msg.id);pending.delete(msg.id);clearTimeout(timer);
       msg.error?no(Error(msg.error.message)):ok(msg.result);}
     if(msg.method==='Network.requestWillBeSent'){const dest=msg.params.request?.url||'';if(/^https?:/.test(dest)&&new URL(dest).origin!==url)outside.push(new URL(dest).origin)}
@@ -71,6 +83,9 @@ try {
     pending.set(n,{ok,no,timer});ws.send(JSON.stringify({id:n,method,params}));});
   const js=async(expression)=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
     if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value};
+  // A reload clears page-level download mocks. Never leave a synthetic diary,
+  // photo or export in the user's default downloads directory.
+  await send('Browser.setDownloadBehavior',{behavior:'deny'});
   await send('Network.enable');await send('Runtime.enable');await send('Page.enable');await send('Emulation.setLocaleOverride',{locale:'zh-CN'});
   if (!onboarding) {
     await send('Page.addScriptToEvaluateOnNewDocument',{source:`
@@ -100,7 +115,8 @@ try {
   const shot=async(name)=>{await wait(()=>js('!document.querySelector("#shell-toast")?.textContent'),'等待保存提示收起',4500);await sleep(200);await mkdir(testDir,{recursive:true});const r=await send('Page.captureScreenshot',{format:'png'});await writeFile(join(testDir,name+'.png'),Buffer.from(r.data,'base64'))};
   const fill=async(q,v)=>{const quoted=JSON.stringify(q);await wait(()=>js('!!document.querySelector('+quoted+')'),'缺少字段 '+q);await js('(()=>{const el=document.querySelector('+quoted+');el.value='+JSON.stringify(v)+';el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}))})()')};
   const submit=async()=>{await click('dialog button[type=submit]');await wait(()=>js('!document.querySelector("dialog[open]")'),'保存后弹窗未关闭')};
-  await suite({js,send,view,click,wait,fill,submit,shot,language,url,sleep});
+  await suite({js,send,view,click,wait,fill,submit,shot,language,url,sleep,confirmOnce,fixture:tmp});
+  assert.equal(nextConfirm,undefined,'缺少预期的确认弹窗');
   assert.deepEqual(outside,[],'浏览器不应访问外部服务');
   assert.deepEqual(errors,[],'浏览器脚本异常');
   console.log('通过 桌面与手机首页、窄屏溢出、可见文案及辅助标签中文检查。截图位于 test-results。');

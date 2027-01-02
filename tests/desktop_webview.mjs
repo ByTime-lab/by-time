@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
 const source = process.argv[2] === '--source';
+const demoChat = process.argv[3] === '--training-demo';
+const previewChat = process.argv[3] === '--training-preview';
 const artifacts = join(project, '.cache', 'desktop-tests');
 const app = resolve(process.argv[2] ?? join(project, '.cache', 'desktop-release', 'ByTime', 'ByTime.exe'));
 const helper = fileURLToPath(new URL('./desktop_win32.py', import.meta.url));
@@ -21,6 +23,7 @@ await mkdir(artifacts, { recursive: true });
 assert.equal(await realpath(artifacts), artifacts, '桌面测试缓存必须位于项目目录内。');
 const fixture = await mkdtemp(join(artifacts, 'webview '));
 const database = join(fixture, 'database', 'demo.sqlite3');
+const portable = join(fixture,'ByTime','ByTime.exe');
 const cache = join(fixture, 'cache');
 const temporary = join(cache, 'desktop-tmp');
 await mkdir(temporary, { recursive: true });
@@ -56,6 +59,7 @@ const port = await freePort();
 const url = `http://127.0.0.1:${port}/`;
 let child;
 let websocket;
+let debugPort;
 
 function command(method, params = {}) {
   const id = ++sequence;
@@ -85,9 +89,10 @@ async function evaluate(expression, awaitPromise = true) {
 }
 
 async function openWindow() {
-  const debugPort = await freePort();
+  debugPort = await freePort();
   const launcher=source?['-B',join(project,'desktop.py')]:[];
-  child = spawn(source?'python':app, [...launcher,'--port', String(port), '--db', database, '--cache-dir', cache], {
+  const paths = demoChat ? ['--training-demo'] : previewChat?[]:['--db', database, '--cache-dir', cache];
+  child = spawn(source?'python':previewChat?portable:app, [...launcher,'--port', String(port), ...paths], {
     cwd: fixture, windowsHide: true, stdio: 'ignore',
     env: { ...environment, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}` },
   });
@@ -97,7 +102,12 @@ async function openWindow() {
     if (launchError) throw launchError;
     const response = await fetchLocal(`http://127.0.0.1:${debugPort}/json/list`);
     return (await response.json()).find(target => target.type === 'page' && target.url.startsWith(url));
-  }, '未找到步时桌面窗口。');
+  }, '未找到步时桌面窗口。').catch(async error=>{
+    console.error('启动检查', {exit:child.exitCode,
+      service:await fetchLocal(url).then(r=>r.status,()=>false),
+      window:child.pid && await native('status',child.pid).catch(()=>null)});
+    throw error;
+  });
   websocket = new WebSocket(endpoint.webSocketDebuggerUrl);
   await once(websocket, 'open');
   await waitFor(() => evaluate('document.body?.innerText.includes("能量摄入")'), '窗口没有加载首页。');
@@ -149,10 +159,37 @@ async function quitWindow() {
   assert.equal(child.exitCode, 0);
   websocket.close();
   await assert.rejects(fetchLocal(url));
+  // The Edge runtime can outlive the host briefly and retain the previous
+  // WebView profile. Wait for its own endpoint to release before relaunch.
+  await waitFor(()=>fetchLocal(`http://127.0.0.1:${debugPort}/json/list`).then(()=>false,()=>true),
+      '上次窗口的 WebView2 仍在运行',8000);
 }
 
 try {
   if(!source)assert.equal(await native('icon', app, join(project, 'frontend', 'brand.ico')), true);
+  if (previewChat) {
+    const { trainingPreview } = await import('./desktop_training_chat.mjs');
+    await mkdir(dirname(portable));
+    await cp(app,portable,{force:false,errorOnExist:true});
+    await cp(join(dirname(app),'_internal'),join(dirname(portable),'_internal'),
+        {recursive:true,force:false,errorOnExist:true});
+    environment.BYTIME_DB=database;
+    await trainingPreview({project, openWindow, quitWindow, command, evaluate, waitFor});
+    await assert.rejects(realpath(database),{code:'ENOENT'});
+    await realpath(join(dirname(portable),'TestProfile','database','training.sqlite3'));
+  } else if (process.argv[3] === '--lift-report') {
+    const { liftReport } = await import('./desktop_lift_report.mjs');
+    await liftReport({project, fixture, openWindow, quitWindow, command, evaluate, waitFor,
+      cancelConsent:()=>native('cancel-lift-consent', child.pid),
+      cancelSetConsent:()=>native('cancel-set-consent', child.pid)});
+  } else if (demoChat) {
+    const { trainingDemo } = await import('./desktop_training_chat.mjs');
+    await trainingDemo({project, openWindow, quitWindow, command, evaluate, waitFor});
+  } else if (process.argv[3] === '--training-chat') {
+    const { trainingChat } = await import('./desktop_training_chat.mjs');
+    await trainingChat({ project, fixture, day, url, run, environment, openWindow, quitWindow,
+      waitFor, command, evaluate, sleep, live: process.argv[4] === '--live-once' });
+  } else {
   await openWindow();
   const nativeWindow = await waitFor(() => native('status', child.pid), '未找到步时原生窗口。');
   assert.equal(nativeWindow.icon, true, '原生窗口缺少图标。');
@@ -423,6 +460,17 @@ try {
   await evaluate(`localStorage.setItem('bytime-mode','personal');location.replace('/?check=browser#profile')`);
   await waitFor(()=>evaluate(`!!document.querySelector('[data-auto-row]:not([hidden]) button')`),'桌面版未显示自动同步。');
   await waitFor(()=>evaluate(`document.querySelector('[data-diary-status]')?.textContent==='开启自动同步'`),'缺少顶部同步入口。');
+  // Confirm that a webview cannot start inference by itself. Blank synthetic
+  // pixels never leave this disposable desktop or reach the account client.
+  assert.equal(await evaluate(`typeof window.pywebview.api.estimate_meal_photo`),'function');
+  assert.equal(await evaluate(`typeof window.pywebview.api.cancel_meal_photo`),'function');
+  assert.equal(await evaluate(`typeof window.ByTimePlateAssistant?.attach`),'function');
+  await evaluate(`(()=>{
+    const offer={confirm:true,width:320,height:220,rgb:btoa(' '.repeat(320*220*3)),netGrams:320};
+    window.pendingPlate=window.pywebview.api.estimate_meal_photo(offer,crypto.randomUUID());
+  })()`);
+  await waitFor(()=>native('cancel-meal-consent',child.pid),'没有弹出这次餐图的原生确认。');
+  assert.match(await evaluate('window.pendingPlate.then(r=>r.error)'),/已取消/);
   await evaluate(`document.querySelector('[data-diary-status]').click()`);
   await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未找到复制登录链接。');
   await evaluate(`(()=>{
@@ -437,6 +485,7 @@ try {
   await waitFor(()=>evaluate(`!!document.querySelector('#ad-form [value=copy]')`),'未能取消待确认的浏览器授权。');
   await quitWindow();
   console.log('桌面图标、独立透明桌宠、托盘及后台提醒、本机健身相册、逐组训练、饮食资料库、姿态模型及重开后的数据均验证成功。');
+  }
 } finally {
   websocket?.close();
   if (child?.exitCode === null) {

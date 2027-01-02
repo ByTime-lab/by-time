@@ -110,11 +110,13 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await wait(async()=>(await event('breakfast'))?.status==='accepted','前台未确认渠道受理');
   const first=await event('breakfast');
   assert.equal(first.channel,'web');assert.equal(first.attempts,1);
+  await see('.ag-banner [data-agenda-op=reschedule]');
   await language('前台提醒');await shot('agenda-banner-390');
   await js(`document.querySelector('.ag-banner [data-agenda-op=view]').focus()`);
   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   await text('页面已显示');
+  await see('dialog [data-agenda-op=reschedule]');
   await text(today);await see('[data-agenda-op=skip]');
   await language('提醒详情');await shot('agenda-detail-390');
   await op('later');await wait(async()=>(await event('breakfast'))?.status==='later','延后提醒未保存');
@@ -137,6 +139,33 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await wait(async()=>(await state()).agenda.items.find(x=>x.key==='dinner').status==='skipped','未跳过对应餐次');
   assert.equal((await state()).meals.length,0,'提醒操作不得制造饮食记录');
   assert.equal(await event('dinner'),undefined,'已跳过的餐次不应继续提醒');
+  // Changing the clock is different from snoozing a notification. This also
+  // exercises an old banner action after a separate editor changed the slot.
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:other}),200);
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:stamp}),200);
+  await poll();await see('.ag-banner [data-agenda-op=reschedule]');
+  await wait(async()=>(await event('lunch'))?.status==='accepted','改时间前未收到回执');
+  await op('reschedule');
+  await see('.daily-edit [name=clock]');
+  assert.equal(await js('document.querySelector(".daily-edit [name=clock]").value'),stamp);
+  await fill('.daily-edit [name=clock]',other);
+  await submit();
+  await wait(async()=>(await state()).agenda.items.find(x=>x.key==='lunch').time===other,'改时间未生效');
+  await click('[data-daily-item=lunch] .task-time');
+  await click('[data-task-do=reset]');
+  await wait(async()=>!(await state()).agenda.items.find(x=>x.key==='lunch').customTime,'未恢复原时段');
+  await poll();await see('.ag-banner');
+  await wait(async()=>(await event('lunch'))?.status==='accepted','页面提醒未收到回执');
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:other}),200);
+  await op('reschedule');
+  await wait(()=>js('!document.querySelector(".ag-banner")'),'旧提醒未移除');
+  assert.equal(await js('!!document.querySelector(".daily-edit")'),false);
+  assert.equal((await state()).agenda.items.find(x=>x.key==='lunch').time,other);
+  assert.equal(await change('schedule',{revision:(await get()).revision,lunch:stamp}),200);
+  await poll();await see('.ag-banner');
+  await wait(async()=>(await event('lunch'))?.status==='accepted','未取到最新午餐提醒');
+  await op('dismiss');
+  await wait(async()=>(await event('lunch'))?.status==='dismissed','关闭午餐提醒失败');
   await open();await tab('reminders');await click('[data-alert-history] summary');
   assert.match(await js(`document.querySelector('[data-alert-history]').innerText`),/已关闭/);
   await click('dialog [data-close]');
@@ -146,6 +175,10 @@ await runBrowser(async ({js,send,url,view,click,wait,fill,submit,language,shot,s
   await review('demo');
   assert.equal(await js(`!!document.querySelector('dialog[open]')`),false);
   await review('personal');await see('[data-delivery-row]');
+  await see('[data-delivery-row] [data-ag-receipt]');
+  await text('页面显示');
+  assert.equal(await js(`Array.from(document.querySelectorAll('[data-ag-receipt]')).every(n=>
+    n.innerText.includes('安排')&&n.innerText.includes('提醒')&&n.scrollWidth<=n.clientWidth+1)`),true);
   await text('近期提醒');await language('托盘多条提醒');await shot('agenda-tray-history-390');
   assert.ok(await js(`document.querySelectorAll('[data-delivery-row]').length>=2`));
   await review('personal');

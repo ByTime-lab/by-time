@@ -1,0 +1,34 @@
+.shortcut-wrap>summary,.shortcut-row,.shortcut-option,.shortcut-actions,.shortcut-message,.shortcut-toggle{
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0
+}
+.shortcut-wrap>summary{cursor:pointer;list-style:none;gap:10px}
+.shortcut-wrap>summary b{font-size:17px}
+.shortcut-wrap>summary span{margin-left:auto;color:var(--fx-muted);font-size:12px}
+.shortcut-wrap>summary::after{content:'＋';color:var(--fx-accent)}
+.shortcut-wrap[open]>summary::after{content:'−'}
+.shortcut-wrap>p{margin-top:10px}
+.shortcut-wrap [hidden],.shortcut-offers:empty,.shortcut-message:empty,.shortcut-wrap .shortcut-message:empty,.shortcut-quote:empty{display:none}
+.shortcut-row,.shortcut-option{padding:11px 0;border-top:1px solid var(--fx-border);font-size:13px}
+.shortcut-row:first-child{margin-top:9px}
+.shortcut-row:last-child{padding-bottom:0}
+.shortcut-row>div:first-child,.shortcut-option>span{flex:1 1 155px;min-width:0}
+.shortcut-row small,.shortcut-option small,.shortcut-basis small{display:block;color:var(--fx-muted);line-height:1.6;font-size:12px;margin-top:3px}
+.shortcut-option{font-size:12px;padding:8px 0}
+.shortcut-offers{border-bottom:1px solid var(--fx-border)}
+.shortcut-actions{gap:5px;justify-content:flex-end}
+.shortcut-actions .fx-btn,.shortcut-message .fx-btn{min-height:36px;padding:6px 10px;font-size:12px}
+.shortcut-editor{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;flex:1 1 330px}
+.shortcut-editor .fx-field{flex:1 1 100px}
+.shortcut-basis{padding:10px 12px;border-radius:8px;color:var(--fx-text);background:var(--fx-input);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.shortcut-import{margin:10px 0}
+.shortcut-toggle{margin:5px 0 10px;font-size:13px}
+.shortcut-toggle input{width:17px;height:17px;accent-color:var(--fx-accent)}
+.shortcut-import p{margin-top:9px}
+.shortcut-message{margin:5px 0}
+.shortcut-quote{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--fx-accent)}
+@media(max-width:540px){
+  .shortcut-wrap>summary{gap:5px}
+  .shortcut-wrap>summary b{font-size:15px}
+  .shortcut-row .shortcut-actions{justify-content:flex-start;width:100%}
+  .shortcut-actions .fx-btn{min-height:40px}
+}

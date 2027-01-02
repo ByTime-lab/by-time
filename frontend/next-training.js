@@ -11,12 +11,204 @@
   const line = values => values.filter(Boolean).join(' · ');
   const button = (text, selector, variant='secondary') =>
     '<button type="button" class="fx-btn fx-' + variant + '" ' + selector + '>' + text + '</button>';
+  const sideLabel = row => row.perSide ? '每侧' : row.side==='left' ? '左侧' : row.side==='right' ? '右侧' : '';
+  const roleLabel = row => row.setRole==='top' ? '顶组' : row.setRole==='backoff' ? '回退' : '';
 
   function prescription(row) {
-    return line([unit(row.sets, '组'), unit(row.distanceMeters, '米／组'),
+    return line([sideLabel(row), unit(row.sets, '组'), unit(row.distanceMeters, '米／组'),
       row.durationSeconds!=null?unit(row.durationSeconds, '秒／组'):row.measure==='activity'?'':unit(row.reps, '次／组'),
       row.weightUnknown ? '负重待填' : row.weight>0 ? unit(row.weight, '公斤') : null,
       row.sets>1 && row.rest!=null ? (row.rest ? '休 '+unit(row.rest,'秒') : '不休息') : null]);
+  }
+
+  function blockText(row) {
+    const load = row.weightUnknown ? '重量未填' : row.measure==='reps' ? unit(row.weight,'公斤') : null;
+    const dose = row.measure==='reps' ? unit(row.reps,'次') : unit(row.durationSeconds,'秒');
+    const status = row.failed ? row.failureLabel||'该组尝试未完成' : !row.sets ? '尚未完成' :
+      format(row.sets)+(row.sets===row.plannedSets?'':' / '+format(row.plannedSets))+' 组'+(dose?' × '+dose:'');
+    return line([roleLabel(row),sideLabel(row),load,status,
+      !row.failed&&row.failureLabel?'另有 '+row.failureLabel:null,unit(row.distanceMeters,'米／组')]);
+  }
+
+  function feedbackText(row) {
+    const effort = row.effort==null ? null : '强度 '+format(row.effort)+
+      (row.effortMax!=null && row.effort!==row.effortMax?' 至 '+format(row.effortMax):'')+' 级';
+    return line([effort,row.reserve==null?null:'剩余 '+unit(row.reserve,'次'),
+      row.fatigue==null?null:'疲劳 '+unit(row.fatigue,'级'),
+      row.rest!=null?'休息 '+unit(row.rest,'秒'):row.planRestSeconds!=null?'计划休息 '+unit(row.planRestSeconds,'秒'):null]);
+  }
+
+  function performance(actual, sources=false) {
+    if(!actual) return '';
+    const supporting = new Set((actual.comparison || actual.reference)?.recordIds || []);
+    const volume = actual.volume!=null ? '训练量 '+unit(actual.volume,'公斤') :
+      actual.unknownSets ? line([actual.knownVolume!=null?'已知 '+unit(actual.knownVolume,'公斤'):null,
+        unit(actual.unknownSets,'组重量未填')]) : null;
+    const rows = actual.blocks.map(block=>{
+      const hit = block.recordIds.some(id=>supporting.has(id));
+      const feedback=feedbackText(block);
+      const items = !sources ? '' : block.sources.map((source,i)=>{
+        const linked=supporting.has(source.id);
+        const label = block.sources.length>1?(source.setIndex?'第 '+format(source.setIndex)+' 组':'原记录 '+format(i+1)):
+          linked&&actual.comparison?.complete?'查看达标组':'原记录';
+        const id = escape(source.id);
+        return '<button class="nt-link" type="button" data-nt-source="'+id+'" aria-label="'+
+          escape(label+' · '+blockText(block))+'">'+label+'</button>';
+      }).join('');
+      return '<li class="nt-source-row"'+(hit?' data-nt-match':'')+'><div>'+escape(blockText(block))+
+        (feedback?'<small>'+escape(feedback)+'</small>':'')+'</div>'+items+'</li>';
+    }).join('');
+    return '<div class="nt-performance" data-nt-performance><div class="nt-source-head"><time data-nt-session-date datetime="'+
+      escape(actual.date)+'">'+escape(dayLabel(actual.date))+'</time><span>'+escape(volume)+'</span></div>'+
+      (actual.pendingSync?'<small>含本机新记录 · 等待同步核对</small>':'')+'<ol>'+rows+'</ol></div>';
+  }
+
+  function decisionMarkup(row) {
+    const d=row.decision;
+    const readout = d ? line([d.maxEffort!=null?'主观强度 '+unit(d.maxEffort,'级'):null,
+      d.minReserve!=null?'最少剩余 '+unit(d.minReserve,'次'):null]) : '';
+    const explanation = d ? '<div class="nt-decision" data-nt-decision><strong>'+
+      (['hold','reduce'].includes(d.action)?'为什么没加重量':'重量依据')+'</strong>'+
+      '<p>'+escape(d.reason.replace(/\d{4}-\d{2}-\d{2}/g,dayLabel))+'</p>'+
+      (row.actual?'<p>'+escape(readout||'没有可比的主观强度或剩余次数。')+'</p>':'')+
+      '<p class="fx-note">'+escape(d.recheck)+'</p></div>' : '';
+    return (row.actual?'<p class="fx-note">'+(row.actual.comparable?'最近可比训练':'上次尝试 · 仅供参考')+'</p>'+
+      performance(row.actual):'')+(row.actual?.newerAttempt?'<p class="fx-note">最近尝试 · 仅供参考</p>'+
+        performance(row.actual.newerAttempt):'')+explanation+
+      (d?'<button type="button" class="nt-link" data-nt-history="'+escape(row.key)+'">查询动作历史</button>':'');
+  }
+
+  function weekMarkup(draft) {
+    const {week,goal,mainExercise:main}=draft.context;
+    const label = (week.current?'本周':dayShort(week.start)+'当周')+'已练 '+format(week.done)+
+      (week.goal?' / '+format(week.goal):'')+' 天';
+    return '<div class="nt-week" data-nt-week><span>'+escape(line([goal?.name, label, main?'主项 '+main.name:null]))+
+      '</span><button type="button" class="nt-link" data-nt-history="'+escape(main?.key)+'">动作历史</button></div>';
+  }
+
+  function historyAnswer(data) {
+    const actual=data.session||data.nearest, match=actual?.comparison;
+    const range = dayLabel(data.from)+' 至 '+dayLabel(data.to);
+    const scope = line([data.name, sideLabel(data), roleLabel(data)||'正式组',range]);
+    const delta = (value,label)=>value===0 ? '' : (value<0?'少 ':'多 ')+unit(Math.abs(value),label);
+    const differences = match && line([delta(match.weightDelta,'公斤'),delta(match.setsDelta,'组'),
+      delta(match.repsDelta,'次／组')]);
+    const detail = data.kind==='complete'&&!data.session ? (actual?'没有完整匹配，以下是最接近的一次。':'没有完整匹配。') :
+      !actual ? '所选时段没有可比的训练记录。' : data.kind==='last' ? '上一次' :
+        match?.complete ? '上一次完整做到' : '最接近';
+    const gap = match ? (match.complete?'达到目标':'未达到目标')+(differences?' · '+differences:'') :
+      data.target&&actual?'缺少已知负重的成功组，无法比较。':'';
+    const rule = '只比同动作、侧别和正式组型。同场重量和每组次数相同，成功组数足够才算完整。'+
+      (data.kind!=='last'?'接近程度按重量差、每组次数差、缺少组数各自占目标的比例相加，差距相同取最近一次。':'');
+    const legacy = !actual?.pendingSync && !actual?.verifiedSession && actual?.setGroup==null && actual?.recordIds.length>1 ?
+      '<p class="fx-note">同日相邻记录没有场次编号，逐条比较，不跨记录累计达标。</p>':'';
+    return '<section data-nt-query-done="'+escape(data.kind)+'"><h3>'+escape(detail)+'</h3>'+
+      '<p class="fx-note">'+escape(scope)+'</p>'+
+      (gap?'<p class="nt-gap" data-nt-gap>'+escape(gap)+'</p>':'')+
+      performance(actual,true)+legacy+
+      '<details class="nt-history-detail"><summary>比较条件</summary><p class="fx-note">'+escape(rule)+'</p></details></section>';
+  }
+
+  async function openRecord(ctx, revision, actual, id, current) {
+    const state=await ctx.refresh();
+    if(!current() || ctx.isCurrent?.()===false) return;
+    const target=state?.workouts.find(row=>row.id===id);
+    if(!revision || !state || state.mode!==ctx.mode || state.workoutRevision!==revision || !target ||
+       !actual?.recordIds.includes(id) || target.date!==actual.date || target.exerciseId!==actual.exerciseId)
+      throw Error('记录或档案已变更，请重新查询后再打开。');
+    const fresh={...ctx,state,workoutGuard:{journalVersion:state.journalVersion,workoutRevision:revision}};
+    window.ByTimeTraining.selectDate(fresh,actual.date);
+    window.ByTimeTraining.open('edit-workout',fresh,id);
+  }
+
+  function openHistory(ctx, initial, parent=null) {
+    const choices = ctx.state.exercises.filter(e=>e.kind==='力量'||e.custom||e.id===initial?.exerciseId);
+    const options=choices.map(e=>'<option value="'+escape(e.id)+'"'+(e.id===initial?.exerciseId?' selected':'')+'>'+
+      escape(e.name)+'</option>').join('');
+    const fields = '<div class="nt-history-fields">'+
+      '<label class="fx-field"><span>重量（公斤）</span><input name="weight" type="number" min="0" max="1200" step=".01" inputmode="decimal"></label>'+
+      '<label class="fx-field"><span>组数</span><input name="sets" type="number" min="1" max="100" step="1" inputmode="numeric"></label>'+
+      '<label class="fx-field"><span>每组次数</span><input name="reps" type="number" min="1" max="500" step="1" inputmode="numeric"></label></div>';
+    const dates=['from','to'].map((key,i)=>'<label class="fx-field"><span>'+(i?'结束日期':'开始日期')+
+      '</span><input name="'+key+'" type="date" min="1900-01-01" max="'+escape(ctx.state.today)+'"></label>').join('');
+    const queryButtons=[['last','上一次'],['closest','最接近'],['complete','上一次完整做到']].map(([type,title])=>
+      '<button type="button" data-nt-query="'+type+'" aria-pressed="false">'+title+'</button>').join('');
+    const filters='<details data-nt-conditions class="nt-history-detail"><summary>日期、组别和侧别</summary>'+
+      '<div class="fx-fieldgrid">'+dates+
+      '<label class="fx-field"><span>组别</span><select name="setRole"><option value="">全部正式组</option>'+
+      '<option value="top">顶组</option><option value="backoff">回退组</option></select></label>'+
+      '<label class="fx-field"><span>侧别</span><select name="side"><option value="">常规</option>'+
+      '<option value="perSide">两侧各做</option><option value="left">仅左侧</option>'+
+      '<option value="right">仅右侧</option></select></label></div></details>';
+    const modal=window.ByTimeFeatures.layer('动作历史','训练 · 本机记录',
+      '<form data-nt-history-form novalidate><label class="fx-field"><span>动作</span><select name="exerciseId">'+
+      options+'</select></label>'+fields+filters+'<div class="fx-tabs" aria-label="查询方式" role="group">'+
+      queryButtons+'</div></form><div data-nt-history-result aria-live="polite"></div>',parent);
+    modal.dialog.classList.add('nt-history-dialog');
+    const form=modal.body.querySelector('form'), out=modal.body.querySelector('[data-nt-history-result]');
+    const {exerciseId,weight,sets,reps,setRole,side,from,to}=form.elements;
+    const proposal=initial?.proposal;
+    if(proposal && (proposal.measure||'reps')==='reps'){
+      if(!proposal.weightUnknown){
+        weight.value=proposal.weight;
+        sets.value=proposal.sets;
+        reps.value=proposal.reps;
+      }
+      setRole.value=initial.setRole||'';
+      side.value=proposal.perSide?'perSide':proposal.side||'';
+    }
+    to.value=ctx.state.today;
+    let version=0;
+    const actions=[...form.querySelectorAll('[data-nt-query]')];
+    function select(kind){
+      for(const el of actions){
+        const hit=el.dataset.ntQuery===kind;
+        el.setAttribute('aria-pressed',String(hit));
+        el.classList.toggle('is-selected',hit);
+      }
+    }
+    form.oninput=()=>{++version;out.replaceChildren();modal.error('');select(null);};
+    const search=async kind=>{
+      const call=++version;
+      const current=()=>version===call && out.isConnected && ctx.isCurrent?.()!==false;
+      out.replaceChildren();modal.error('');select(kind);
+      const data={kind,exerciseId:Number(exerciseId.value)};
+      const target=[weight,sets,reps];
+      const supplied=target.some(input=>input.value!=='' || input.validity.badInput);
+      if(kind!=='last'||supplied){
+        const invalid=target.find(el=>el.value===''||!el.validity.valid);
+        if(invalid){
+          modal.error('请核对重量、组数和每组次数。只查上一次可以把这三项都留空。');
+          invalid.focus();return;
+        }
+        for(const input of target)data[input.name]=input.valueAsNumber;
+      }
+      for(const input of [from,to]){
+        if(!input.validity.valid){
+          form.querySelector('details').open=true;modal.error('日期请选到今天或更早。');input.focus();return;
+        }
+        if(input.value)data[input.name]=input.value;
+      }
+      if(side.value==='perSide')data.perSide=true;
+      else if(side.value)data.side=side.value;
+      if(setRole.value)data.setRole=setRole.value;
+      out.textContent='正在查找…';
+      try{
+        const result=await ctx.api('next-training/history',{method:'POST',body:JSON.stringify(data)});
+        if(!current())return;
+        out.innerHTML=historyAnswer(result);
+        for(const link of out.querySelectorAll('[data-nt-source]'))link.onclick=async()=>{
+          if(!current())return;
+          out.inert=true;
+          try{await openRecord(ctx,result.workoutRevision,result.session||result.nearest,Number(link.dataset.ntSource),current);}
+          catch(error){if(current())modal.error(error.message);}
+          finally{out.inert=false;}
+        };
+      }catch(error){if(current()){out.replaceChildren();modal.error(error.message);}}
+    };
+    form.onsubmit=event=>{event.preventDefault();search('last');};
+    for(const action of actions) action.onclick=()=>search(action.dataset.ntQuery);
+    search('last');
   }
 
   function metrics(items) {
@@ -94,8 +286,6 @@
     const stage = row.planned && (row.setRole||row.planned.phase!=='work') ?
       window.ByTimeTrainingImport.phaseLabel({...row.planned,setRole:row.setRole}):'';
     const facts=[];
-    if(row.actual)facts.push([row.actual.comparable?'上次':'上次（仅参考）',
-      dayShort(row.actual.date)+' · '+prescription(row.actual)]);
     const target = window.ByTimeTrainingImport.targetLabel(row);
     if(target)facts.push(['目标',target]);
     if(row.equipment)facts.push(['器械',row.equipment+(row.equipmentAvailable===false?' · 待核对':'')]);
@@ -105,7 +295,7 @@
       value="${escape(row.key)}" ${extra}><span>${title}</span></label>`;
     return `<li data-next-training-item data-nt-key="${escape(row.key)}">
       <div class="nt-item-head">${window.ByTimeExerciseMotion.icon(row)}
-        <div class="nt-option-main"><h4>${escape(line([row.name,stage]))}</h4>
+        <div class="nt-option-main"><h4>${escape(line([window.ByTimeTrainingImport.displayName(row),stage]))}</h4>
           ${row.completedSets?`<small>已完成 ${row.completedSets} 组</small>`:''}
           ${baseline && row.canApply ? `<p class="nt-was">原定剩余 · ${escape(prescription(baseline))}</p>`:''}
           <p class="nt-prescription">${baseline&&row.canApply?'建议 · ':''}${escape(proposal)}</p></div>
@@ -115,11 +305,12 @@
       <div class="nt-decide" role="group" aria-label="${escape(row.name)}的安排">
         ${pick('keep',baseline?'按原计划':'暂不加入','checked')}
         ${row.canApply?pick('take',baseline?'采用调整':'加入计划','data-next-training-choose'):''}
-        ${pick('edit','修改')}
+        ${row.editableFields.length?pick('edit','修改'):''}
       </div>
       <div class="nt-edit" hidden>${editFields(row)}</div>
       <details class="nt-option-detail"><summary>执行提示与依据</summary><p class="fx-note">${escape(row.cue)}</p>
         ${facts.length?'<dl class="nt-comparison">'+facts.map(([title,value])=>'<div><dt>'+title+'</dt><dd>'+escape(value)+'</dd></div>').join('')+'</dl>':''}
+        ${decisionMarkup(row)}
         ${row.reasons.length?'<p class="fx-note">'+escape(row.reasons.join(' '))+'</p>':''}</details></li>`;
   }
 
@@ -128,7 +319,7 @@
   function calendarGroup(group) {
     const first=group[0], entries=[];
     for(const row of group){
-      const item={...row.proposal,setRole:row.setRole,targets:row.targets};
+      const item={...row.proposal,exerciseId:row.exerciseId,setRole:row.setRole,targets:row.targets,technique:row.technique};
       const key=JSON.stringify(item);
       if(entries.at(-1)?.key===key)entries.at(-1).item.sets+=item.sets;
       else entries.push({key,item});
@@ -139,11 +330,11 @@
     });
     const details=entries.map(({item})=>'<p class="nt-prescription">'+escape(line([
       window.ByTimeTrainingImport.phaseLabel(item),window.ByTimeTrainingImport.rowDescription(item,'plan')]))+'</p>').join('');
-    const past=first.actual||group.find(row=>row.actual)?.actual;
+    const past=group.find(row=>row.actual)?.actual;
     return '<li data-next-training-item><div class="nt-item-head">'+window.ByTimeExerciseMotion.icon(first)
-      +'<div class="nt-option-main"><h4>'+escape(first.name)+'</h4><p class="nt-prescription">'+escape(line(phases))+'</p></div>'
+      +'<div class="nt-option-main"><h4>'+escape(window.ByTimeTrainingImport.displayName(first))+'</h4><p class="nt-prescription">'+escape(line(phases))+'</p></div>'
       +'<span class="nt-unchanged">沿用已安排</span></div><details class="nt-option-detail"><summary>查看组次和目标</summary>'
-      +details+(past?'<p class="fx-note">上次 · '+escape(dayShort(past.date)+' · '+prescription(past))+'</p>':'')
+      +details+(past?'<p class="fx-note">首个有记录组别的上次表现</p>'+performance(past):'')
       +'</details>'+window.ByTimeBenchFeedback.hint(group.find(row=>row.benchCue)?.benchCue)+'<details class="nt-option-detail"><summary>逐组修改</summary><ul class="nt-options nt-set-list">'
       +group.map(row=>option(row).replace('data-next-training-item','data-nt-group-entry').replace('<h4>','<strong>').replace('</h4>','</strong>')).join('')+'</ul></details></li>';
   }
@@ -201,7 +392,7 @@
     const reasons = [draft.scheduleNote,...draft.sessionReasons].filter(Boolean).join(' ').replace(/\d{4}-\d{2}-\d{2}/g,dayShort);
     const {schedule, todayWorkingSets:actual} = draft.context;
     const main = reported?.main ? draft.context.todayProgress : null;
-    const groupName = row=>row.name+(row.perSide?'（每侧）':'');
+    const groupName = row=>row.name+(sideLabel(row)?'（'+sideLabel(row)+'）':'');
     const single = main?.length===1 ? main[0] : null;
     const counted=main?(single?.completedSets??null):actual;
     const caption=single?groupName(single)+'已记 '+single.completedSets+' 组':'今日正式组已记 '+format(actual)+' 组';
@@ -210,7 +401,8 @@
       ${escape(caption)}${conflict?'，文字提到'+(main?'主项':'共')+' '+format(reported.sets)+' 组。请核对，口述组数不计入记录。':''}
       ${conflict && main?.length>1?`<p>${escape(main.map(r=>groupName(r)+' '+unit(r.completedSets,'组')).join(' · '))}</p>`:''}
       ${conflict?button('按现有记录安排','data-nt-trust'):''}</div>` : '';
-    const flags = [schedule?.timeHeld?'训练时段待核对，训练准备提醒已暂停。':'',schedule?.conflict?'时间与日程冲突，请先核对时段。':'',
+    const flags = [schedule?.locked?'已锁定安排。如需调整，请先在未来七天中解锁。':'',
+      schedule?.timeHeld?'训练时段待核对，训练准备提醒已暂停。':'',schedule?.conflict?'时间与日程冲突，请先核对时段。':'',
       ['skipped','done'].includes(schedule?.status)?'当日日程已结束或跳过，请核对训练状态。':'',
       draft.items.some(item=>item.equipmentAvailable===false)?'部分器械未在档案中，练前请确认。':''];
     const deferred = draft.deferred.length ? `<details class="nt-deferred"><summary>暂缓 ${draft.deferred.length} 项 · 日历原计划保留</summary>
@@ -219,7 +411,7 @@
     const start = draft.canStart ? button((draft.inProgress?'继续训练':'开始训练')+(custom||available?' · 已保存计划':''),'data-nt-start','primary') : '';
     return `<section class="nt-result"><header class="nt-session"><div><h3 class="nt-session-title">${escape(parts||'训练安排')}</h3>
       <p class="fx-note nt-session-meta">${escape(line([dayShort(draft.date),schedule?.explicitTime?schedule.clock:null,estimate,available?'待选草案':'日历计划']))}</p></div>
-      ${button(window.btIcon('adjust',16)+'调整','data-nt-adjust')}</header>${risk}${progress}
+      ${button(window.btIcon('adjust',16)+'调整','data-nt-adjust')}</header>${weekMarkup(draft)}${risk}${progress}
       ${flags.some(Boolean)?`<p class="nt-warning">${escape(flags.join(''))}</p>`:''}
       ${draft.items.length?'<ul class="nt-options">'+optionList(draft.items)+'</ul>':'<p class="fx-note">当前条件下没有可安排的动作。</p>'+button('检查训练设置','data-action="training-planner"')}
       ${deferred}
@@ -331,7 +523,11 @@
       }
 
       function showDraft(draft) {
-        result.innerHTML = resultMarkup(draft, draft.items.some(row => row.canApply),reported);
+        result.innerHTML = '<button type="button" class="tc-entry" data-nt-chat>'+window.btIcon('spark',16)+'和小步聊训练</button>'+
+          resultMarkup(draft, draft.items.some(row => row.canApply),reported);
+        result.querySelector('[data-nt-chat]').onclick=()=>window.ByTimeTrainingChat.open(ctx,{
+          parent:modal,date:draft.items.some(r=>r.recordId)?draft.date:ctx.state.today,afterChange:load
+        });
         const start=result.querySelector('[data-nt-start]');
 
         for(const el of result.querySelectorAll('[data-bench-source]'))
@@ -347,6 +543,8 @@
         const active=()=>preview.isConnected && ctx.isCurrent?.()!==false;
         const rows=[...result.querySelectorAll('[data-nt-key]')];
         const byKey=new Map(draft.items.map(row=>[row.key,row]));
+        for(const control of result.querySelectorAll('[data-nt-history]'))
+          control.onclick=()=>openHistory(ctx,byKey.get(control.dataset.ntHistory),modal);
         const meta=result.querySelector('.nt-session-meta');
         const original=meta.textContent;
         const latest=async()=>{
@@ -564,5 +762,5 @@
     await load();
   }
 
-  window.ByTimeNextTraining = Object.freeze({open,dismissReceipt});
+  window.ByTimeNextTraining = Object.freeze({open,openHistory,dismissReceipt});
 })();

@@ -6,7 +6,9 @@
   const symbols = {training:'barbell',recovery:'heart',measure:'scale',bed:'moon'};
   const meal = task => !symbols[task.key];
   const button = (key, label, text, cls='') => `<button class="${cls}" type="button" data-task-do="${key}" aria-label="${label}" title="${label}">${text}</button>`;
-  let pinned, owner;
+  let pinned, owner, selectedWhilePending;
+  const pending=t=>t?.status==='planned'||t?.status==='active';
+  function followTime(){pinned=null;selectedWhilePending=false}
   function panel(ctx, task) {
     const {agenda:a,workouts,profile,energyDay,metrics,today} = ctx.state;
     const w = workouts.find(x=>x.id===a.exercise);
@@ -27,9 +29,16 @@
         extra=`<div class="task-progress" aria-hidden="true"><i style="width:${a.completed*100/a.total}%"></i></div>`;
       }else{action=a.total?'训练复盘':'选择训练';detail=a.total?`完成 ${a.completed} 组`:'暂无已保存计划'}
     }else if(meal(task)){
-      const intake=energyDay?.kcal;
-      detail=intake==null?'今日摄入待记录':`今日已估算 ${Math.round(intake)} 千卡`;
-      action=task.mealStatus==='planned'?'核对用餐计划':'选择餐食'; extra=button('manual','手动记录'+task.label,'手动记录','task-secondary');
+      const budget=energyDay?.budget;
+      const intake=budget?.actual?budget.actual.kcal:energyDay?.kcal;
+      const kcal=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:2})+' 千卡';
+      const partial=budget?.completeByNutrient?.kcal===false;
+      detail=budget?.status==='empty'?'今日摄入待记录':
+        intake==null?(budget?.mealCount?'已记餐食，热量待补':'今日摄入待记录'):
+        (partial?'已知摄入 ':budget?.estimated?'估算摄入 ':'已摄入 ')+kcal(intake)+(partial?'，其余待补':'');
+      if(budget?.reserved?.kcal>0)detail+=' · 已预留 '+kcal(budget.reserved.kcal);
+      action=task.actual?'查看记录':task.mealStatus==='planned'?'核对用餐计划':'选择餐食';
+      extra=button('manual','手动记录'+task.label,task.actual?'再记一份':'手动记录','task-secondary');
     }else if(task.key==='bed'){
       detail=`待处理 ${a.items.filter(x=>x!==task&&x.status==='planned').length} 项`;
       action='完成就寝安排';
@@ -38,17 +47,27 @@
     }else detail='体重 · 腰围 · 体脂率';
     const conflict=training&&ctx.state.schedule?.conflict;
     if(conflict){detail=`${task.time} 与忙碌时段或训练窗口冲突`;action='调整时段'}
-    const meta=task?.timeHeld?'时段待核对 · 提醒暂停':task?`${task.time}　${training&&w?'今日训练':labels[task.status]}`:'今日回顾';
+    const canAdjust=training&&w&&!task.timeHeld&&['planned','active'].includes(task.status);
+    const meta=task?.timeHeld?'时段待核对 · 提醒暂停':task?`${task.time}　${canAdjust?ctx.state.schedule.minutes+' 分钟':labels[task.status]}`:'今日回顾';
+    const changes=canAdjust?button('shorten','缩短训练','缩短','task-secondary')+
+      (task.status==='planned'?button('move-time','调整训练和晚餐时间','改时间','task-secondary'):''):'';
     return `<section class="task-stage" data-current-task="${task?.key||'review'}" aria-label="当前任务">
       <div class="task-line"><span>${icon('clock',16)}${meta}</span>${button('goal','管理目标',esc(goals||'设置目标')+icon('chevron',14),'task-goal')}</div>
       <div class="task-center"><div><h2>${heading}</h2><p>${detail}</p>${training?extra:''}</div>
       ${art||`<span class="task-symbol">${icon(symbols[task?.key]||(task?'nutrition':'check'),58)}</span>`}</div>
       <div class="task-actions">${button(conflict?'schedule':'execute',action,(training&&w&&!conflict?icon('play',16):'')+action,'task-primary')}${conflict?button('execute',w?'按原计划开始':'选择训练',w?'仍然开始':'选择训练','task-secondary'):''}${training||!task?'':extra}
-      ${pinned?button('auto','恢复按时间显示','自动','task-secondary'):''}</div></section>`;
+      ${changes}${pinned?button('auto','恢复按时间显示','自动','task-secondary'):''}</div></section>`;
   }
   function render(ctx){
     const {mode,state:s}=ctx, a=s.agenda;
-    if(owner!==mode+s.today){owner=mode+s.today;pinned=null}
+    if(owner!==mode+s.today){owner=mode+s.today;followTime()}
+    // A selected pending task yields to the agenda when completed, even on another screen.
+    // Deliberately selecting an already finished task is a request to review it.
+    if(pinned){
+      const selected=a.items.find(t=>t.key===pinned);
+      if(!selected||selectedWhilePending&&!pending(selected))followTime();
+      else selectedWhilePending=pending(selected);
+    }
     const task=a.items.find(t=>t.key===(pinned||a.current));
     const items=a.items.map(t=>{
       const title=esc(t.label),active=t===task;
@@ -64,8 +83,12 @@
     const {agenda:a}=ctx.state;
     if(!t)return ctx.navigate('insights');
     if(meal(t)){
+      if(!manual&&t.actual){
+        window.ByTimeNutrition.selectDate(ctx,ctx.state.today,'details',null,t.mealId);
+        return ctx.navigate('nutrition');
+      }
       if(!manual&&t.mealStatus==='planned'){
-        window.ByTimeNutrition.selectDate(ctx,ctx.state.today);
+        window.ByTimeNutrition.selectDate(ctx,ctx.state.today,t.key);
         return ctx.navigate('nutrition');
       }
       const next={...ctx,mealSlot:t.label};
@@ -83,7 +106,7 @@
   async function save(ctx,t,patch,modal){
     try{
       await ctx.api('daily-task?date='+ctx.state.today,{method:'PUT',body:JSON.stringify({task:t.key,revision:t.revision,...patch})});
-      modal?.finish();pinned=null;await ctx.refresh();
+      modal?.finish();followTime();await ctx.refresh();
     }catch(e){if(modal?.dialog.open)modal.error(e.message);else ctx.toast(e.message)}
   }
   function options(ctx,t,editTime){
@@ -132,7 +155,8 @@
       const key=el.closest('[data-daily-item]')?.dataset.dailyItem||layout.querySelector('[data-current-task]').dataset.currentTask;
       const t=ctx.state.agenda.items.find(x=>x.key===key),op=el.dataset.taskDo;
       if(op==='select'||op==='auto'){
-        pinned=op==='auto'?null:key;
+        if(op==='auto')followTime();
+        else{pinned=key;selectedWhilePending=pending(t)}
         const chosen=pinned||ctx.state.agenda.current;
         layout.querySelector('.task-stage').outerHTML=panel(ctx,ctx.state.agenda.items.find(x=>x.key===chosen));
         layout.querySelectorAll('[data-daily-item]').forEach(row=>{
@@ -142,10 +166,11 @@
         layout.querySelector('.task-primary').focus({preventScroll:true});
         if(innerWidth<880)layout.scrollIntoView({block:'start'});
       }else if(op==='goal')window.ByTimeFeatures.open('goal-settings',ctx);
+      else if(op==='shorten'||op==='move-time')window.ByTimeDayAgent.open(ctx,{shorten:op==='shorten'});
       else if(op==='schedule')window.ByTimeSchedule.open(ctx);
       else if(op==='execute'||op==='manual')execute(ctx,t,op==='manual');
       else options(ctx,t,op==='time');
     };
   }
-  window.ByTimeDaily=Object.freeze({render,bind,execute,options});
+  window.ByTimeDaily=Object.freeze({render,bind,execute,options,followTime});
 })();

@@ -1,14 +1,15 @@
 """Opt-in Windows journal sync. All WebView calls stay on the main STA."""
 from concurrent.futures import Future, TimeoutError
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from contextlib import closing
 import json
-from threading import Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from backend import diary_auto as auto, diary_sync as sync
+from backend.lift_decode import Clip
 from desktop_browser import BrowserTab
 
 PAGE = "/sync/desktop"
@@ -251,9 +252,17 @@ class DesktopDiary:
         self.host=self.timer=self.link=self.proposal=None
         self.pending_changes=False
         self.closed=self.personal=self.busy=False
+        self._meal_lock = Lock()
+        self._meal_requests = {}
+        self._clip = Clip()
+        self._lift_lock = Lock()
+        self._lift_active = {}
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
+        # A cached green indicator is not evidence for a new chat request.
+        self.passes_started=self.passes_checked=0
         self.last_visible=0
         self.checked_epoch=None
+        self.checked_since=None
         self.report={}
         self.error=""
         self.choices={}
@@ -301,6 +310,7 @@ class DesktopDiary:
 
     def terminate(self):
         self.epoch+=1
+        self._clip.close()
         self.deadline=0
         self.busy=self.rerun=False
         self.proposal=None
@@ -347,7 +357,7 @@ class DesktopDiary:
         return str(self.host.webview.Source.GetLeftPart(UriPartial.Path))==self.url
 
     def auto_diary(self, action, data):
-        """The only exposed method. No arbitrary requests, destinations or script."""
+        """Diary commands. No arbitrary requests, destinations or script."""
         if self.closed or not self.host or not isinstance(data,dict):
             return None
         from System import Action
@@ -364,11 +374,171 @@ class DesktopDiary:
             self.host.Invoke(Action(invoke))
         return result[0] if result else None
 
+    def lift_video(self, action, key, data=None):
+        """Decode selected local phone video. This method cannot contact a model."""
+        if self.closed or not self.host or self.host.IsDisposed:
+            return None
+        from System import Action
+        epoch = self.epoch
+        approved = []
+        def check():
+            if self.local():
+                approved.append(True)
+        try:
+            self.host.Invoke(Action(check))
+            if approved:
+                return self._clip.command(action, key, data, lambda: not self.closed and self.epoch == epoch)
+        except Exception:
+            self._clip.close()
+        return None
+
+    def cancel_lift_review(self, request_id):
+        with self._lift_lock:
+            event = self._lift_active.get(request_id) if isinstance(request_id, str) else None
+            if event:
+                event.set()
+        return event is not None
+
+    def review_lift(self, data, request_id):
+        """One native decision per request, for one repetition or the whole set."""
+        from backend import desktop_lift_model as model
+        from backend.lift_decode import KEY
+        if not isinstance(request_id,str) or not KEY.fullmatch(request_id):
+            return {"error":model.REJECTED}
+        epoch = self.epoch
+        stop = Event()
+        whole = isinstance(data,dict) and data.get('scope')=='set'
+        prompt = model.confirm_window
+        if whole:
+            from backend.desktop_lift_set import confirm_window as prompt
+
+        def active():
+            return self.personal and not self.closed and self.epoch==epoch and not stop.is_set()
+
+        def confirm(images, caption):
+            from System import Action
+            accepted = []
+            def show():
+                try:
+                    if active() and self.local() and self.host.Visible:
+                        accepted.append(prompt(self.host,images,caption)
+                                        and self.local() and self.host.Visible)
+                except Exception:
+                    accepted.clear()
+            if self.host and not self.host.IsDisposed:
+                self.host.Invoke(Action(show))
+            return accepted == [True]
+
+        with self._lift_lock:
+            if self._lift_active or not active():
+                return {"error":model.REJECTED}
+            self._lift_active[request_id]=stop
+        try:
+            return model.review(data,confirm,active)
+        finally:
+            with self._lift_lock:
+                self._lift_active.pop(request_id,None)
+
+    def cancel_meal_photo(self, request_id):
+        # A local window may abort only its own, still-running request.
+        with self._meal_lock:
+            event = self._meal_requests.get(request_id) if isinstance(request_id, str) else None
+            if event is not None:
+                event.set()
+        return event is not None
+
+    def send_training_text(self, selected, data):
+        """The desktop UI passes a bound, one-shot text request, never a media grant."""
+        from backend import training_chat_model as model
+        from backend.store import day
+        from backend.workout_sets import StaleWorkout
+        from System import Action
+        epoch = self.epoch
+
+        def active():
+            return self.personal and not self.closed and self.epoch == epoch
+
+        local = []
+        def check_window():
+            if active() and self.local() and self.host.Visible:
+                local.append(True)
+
+        try:
+            if (not isinstance(data, dict) or data.get("engine") != "codex"
+                    or not self.host or self.host.IsDisposed or not active()):
+                return {"error": model.CONSENT}
+            self.host.Invoke(Action(check_window))
+            if not local:
+                return {"error": model.CONSENT}
+            with closing(self.store.connect()) as db:
+                return model.send(self.store, db, 2, day(selected), data, desktop=True, active=active)
+        except StaleWorkout:
+            return {"error": "训练或档案已更新，请重新核对。", "status": 409}
+        except ValueError as exc:
+            public = {model.OFFLINE, model.INVALID, model.CONSENT, model.NOT_SENT}
+            return {"error": str(exc) if str(exc) in public else model.INVALID}
+        except Exception:
+            return {"error": model.OFFLINE}
+
+    def estimate_meal_photo(self, data, request_id=None):
+        """Never accept a path or URL. The native owner verifies the exact pixels on every call."""
+        from backend import desktop_meal_model as model
+        import tempfile
+        import re
+        epoch = self.epoch
+        if request_id is None:
+            request_id = str(uuid4())
+        if not isinstance(request_id,str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", request_id):
+            return {"error": "请重新选择餐图。"}
+        stop = Event()
+
+        def active():
+            return self.personal and not self.closed and self.epoch == epoch and not stop.is_set()
+
+        def confirm(png, grams):
+            from System import Action
+            accepted = []
+
+            def show():
+                try:
+                    if active() and self.local() and self.host.Visible:
+                        accepted.append(model.confirm_window(self.host, png, grams)
+                                        and self.local() and self.host.Visible)
+                except Exception:
+                    accepted.clear()
+
+            if self.host and not self.host.IsDisposed:
+                self.host.Invoke(Action(show))
+            return accepted == [True]
+
+        with self._meal_lock:
+            if self._meal_requests:
+                return {"error": "已有一张餐图正在分析，请稍候。"}
+            self._meal_requests[request_id] = stop
+        try:
+            return model.recognize(data, tempfile.gettempdir(), confirm, active)
+        finally:
+            with self._meal_lock:
+                self._meal_requests.pop(request_id, None)
+
+    def browser_gap(self, tab):
+        """Keep the authorized tab, never its old receipt or in-flight work."""
+        if self.link is not tab or not self.personal or not self.grant:
+            return
+        self.epoch+=1
+        self.checked_epoch=None
+        self.busy=self.rerun=False
+        self.choices={}
+        self.report={}
+        if not self.error:
+            self.error="offline"
+        self.next=0
+
     def connection_check(self, code):
         """Evidence for this window only. Never test a remote connection on open."""
         link=self.link
         live=bool(link and link.ready and (not isinstance(link,BrowserTab) or
-                  monotonic()-link.last_seen<=50))
+                  not link.missed_heartbeat(monotonic())))
         try:
             age=(datetime.now(timezone.utc)-datetime.fromisoformat(self.checked)).total_seconds()
             recent=0<=age<=POLL*2
@@ -380,7 +550,9 @@ class DesktopDiary:
                       not any(self.report.get(k) for k in ("invalid","conflicts","holds","legacy","checkMeals")))
         return dict(connected=live and code=="on",verified=verified,
                     steps=bool(self.grant and "training" in self.grant["scopes"] and self.flags.get("trainingSteps")),
-                    clock=bool(self.grant and "schedule" in self.grant["scopes"] and self.flags.get("trainingClock")))
+                    clock=bool(self.grant and "schedule" in self.grant["scopes"] and self.flags.get("trainingClock")),
+                    **({"minutes":True} if self.grant and "schedule" in self.grant["scopes"]
+                       and self.flags.get("trainingMinutes") else {}))
 
     def snapshot(self,detail=False):
         if not self.personal:
@@ -398,6 +570,8 @@ class DesktopDiary:
             code="off"
         elif self.browser_binding and (not self.link or tab and not tab.ready):
             code="browser"
+        elif tab and tab.missed_heartbeat(monotonic()):
+            code="offline"
         elif self.busy or self.link and not self.link.ready:
             code="syncing"
         elif self.policy or self.pending_changes or self.choices:
@@ -406,6 +580,9 @@ class DesktopDiary:
             code="on"
         conflicts=self.report.get("conflicts",[])
         changes={k:self.report.get(k,[]) for k in ("invalid","holds","legacy","checkMeals")}
+        for key in ("waitAttempts","waitMinutes","waitRetries","waitPairs"):
+            if self.report.get(key):
+                changes[key]=self.report[key]
         if not detail:
             changes={k:len(v) for k,v in changes.items()}
         info=dict(enabled=enabled,code=code,status=ERRORS.get(code,""),checked=self.checked,
@@ -414,6 +591,8 @@ class DesktopDiary:
                   outgoing=self.report.get("outgoing",0),**changes)
         state=self.connection_check(code)
         info["verified"]=state["verified"]
+        if state["verified"] and self.checked_since:
+            info["checkedSince"]=self.checked_since
         if detail:
             info["connectionCheck"]=state
             fields=self.proposal or self.grant or {}
@@ -446,6 +625,32 @@ class DesktopDiary:
             return self.snapshot()
         if not self.personal:
             return None
+        if action in ("training-sync","training-status"):
+            start=action=="training-sync"
+            if start:
+                day=data.get("date")
+                if (data.get("confirm") is not True or not isinstance(day,str) or len(day)!=10 or
+                        not day[0:4].isdigit() or day[4]!="-" or day[7]!="-" or
+                        not day[5:7].isdigit() or not day[8:].isdigit()):
+                    raise ValueError("请先确认要同步的训练日期。")
+                try:
+                    date.fromisoformat(day)
+                except ValueError:
+                    raise ValueError("请核对训练日期。") from None
+                if self.editing:
+                    raise ValueError("另一个编辑窗口还开着，请先保存或关闭，再同步训练。")
+                if (not self.grant or "training" not in self.grant["scopes"] or
+                        day<self.grant["first"] or self.policy or self.proposal):
+                    raise ValueError("请先在自动同步里核对「训练与计划」授权和起始日期。")
+                if self.error not in ("account","login","scope","renew","cancel"):
+                    self.error=""
+                    self.next=0
+                    self.rerun=self.busy
+            info=self.snapshot()
+            return dict(epoch=self.epoch, target=self.passes_started+int(start), checkedPass=self.passes_checked,
+                        code=info["code"], status=info["status"], verified=info["verified"],
+                        blocked=bool(info["count"] or info["holds"] or info["invalid"] or self.policy),
+                        again=self.rerun or bool(self.report.get("again")), editing=self.editing)
         if action=="editing":
             leaving=self.editing and data.get("open") is False
             self.editing=data.get("open") is True
@@ -674,7 +879,7 @@ class DesktopDiary:
                     if now>=self.link.until:
                         self.fail("expired")
                     return
-                if self.link.ready and now-self.link.last_seen>50 and self.grant:
+                if self.link.missed_heartbeat(now) and self.grant:
                     self.fail("browser")
                     self.next=0
             if self.deadline and now>=self.deadline:
@@ -718,11 +923,16 @@ class DesktopDiary:
             self.fail("unavailable")
 
     def run(self):
+        # A remote edit may land between the opening index and the last
+        # receipt. The start of this read is the conservative freshness bound.
+        since=datetime.now(timezone.utc).isoformat(timespec="seconds")
         epoch=self.epoch
         link=self.link
         config=self.grant
         policy=self.policy
         choices,self.choices=self.choices,{}
+        self.passes_started+=1
+        serial=self.passes_started
         self.busy=True
         self.rerun=False
         def active():
@@ -739,6 +949,7 @@ class DesktopDiary:
                     with closing(self.store.connect()) as db:
                         db.execute("PRAGMA busy_timeout=75")
                         auto.require_current(db,config)
+                        sync.before_handoff(self.store,db,config,payload)
                     link.post("request",payload,pending)
                 except Exception as e:
                     if not pending.done():
@@ -770,7 +981,10 @@ class DesktopDiary:
                 return
             self.busy=False
             self.report=report
+            if not policy:
+                self.passes_checked=serial
             self.checked_epoch=epoch
+            self.checked_since=since
             self.error=""
             self.attempt=0
             self.next=monotonic()+(SETTLE if self.rerun or report["again"] else POLL)

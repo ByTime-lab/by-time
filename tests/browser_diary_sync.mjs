@@ -33,11 +33,13 @@ await runBrowser(async({view,send,url,js,wait,click,shot,language,fill,submit})=
   assert.equal(await js("document.documentElement.scrollWidth<=innerWidth+1"),true);
   await shot("diary-manual-preview");
   // Intercept only the download link in this throwaway page. No user download folder is involved.
-  await js(`(()=>{
+  const capturePacket=()=>js(`(()=>{
+    window.packet=null;
     const create=URL.createObjectURL.bind(URL);
     URL.createObjectURL=blob=>{blob.text().then(raw=>window.packet=JSON.parse(raw));return create(blob)};
     HTMLAnchorElement.prototype.click=function(){};
   })()`);
+  await capturePacket();
   await click("#confirm");
   await has("等待回执");
   await wait(()=>js("Boolean(window.packet)"),"没有生成变更包");
@@ -56,7 +58,21 @@ await runBrowser(async({view,send,url,js,wait,click,shot,language,fill,submit})=
   assert.equal((await state()).metrics[0].sleep,7.25);
   await load(receipt);
   await has("没有重复写入");
-  await load({...bundle,days:[{date,version:2,records:[]}]});
+  // An accepted recovery change must not imply that an excluded meal was imported.
+  await capturePacket();
+  await load({...bundle,scopes:['recovery','meals'],days:[{date,version:2,records:[{...row,value:7.75}],
+    warnings:['legacy-meals'],hidden:[{kind:'meal',id:'old'},{kind:'complete',id:'all'}]}]});
+  await has('私有日记已有旧版合计');
+  await click('#confirm');
+  await wait(()=>js("Boolean(window.packet)"),'没有生成包含旧餐提示的核对包');
+  const mixed=await js('window.packet.batch');
+  await load({...info,batch:mixed,receipts:[{date,batch:mixed,status:'ok',version:2}]});
+  await has('旧版当天合计待核对，餐食已跳过');
+  assert.equal((await state()).metrics[0].sleep,7.75);
+  assert.equal(await js('document.body.innerText.includes("两端同步完成")'),false);
+  await language('含旧合计的手动回执');
+  await shot('diary-manual-legacy-320');
+  await load({...bundle,days:[{date,version:3,records:[]}]});
   await has("一端已删");
   await click("#confirm");
   await has("每一处冲突或删除");
@@ -122,6 +138,7 @@ await runBrowser(async({view,send,url,js,wait,click,shot,language,fill,submit})=
   const batch=change.batch;
   const applied=await call('receipt',{...info,batch,receipts:[{date,version:2,status:'ok',batch}]});
   assert.deepEqual(applied.done,[date]);
+  assert.deepEqual(applied.review,{trainingTime:[date]});
   assert.equal(await js("fetch('/api/state?mode=personal').then(r=>r.json()).then(s=>s.agenda.items.some(t=>t.timeHeld))"),true);
   await js("location.hash='#home'");
   await send("Page.reload");

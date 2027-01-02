@@ -14,10 +14,10 @@ from .formulas import (NUTRIENTS, divided_recipe, ingredient_ratio_total, ingred
 from .planning import GOALS
 from . import exercise_catalog, daily_tasks, fitnessmedia, device_data, schedule, reminders
 from . import journal, metric_changes, diary_guard, bench_feedback
-from . import mealmedia, meal_changes, nutrition_totals
+from . import mealmedia, meal_changes, nutrition_totals, diary_photo_dispatch
 from . import next_meal, meal_plans, diet_patterns
 from . import performance
-from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews
+from . import workout_sets, diary_records, diary_sync, diary_targets, diary_auto, diary_reviews, focus_clock
 
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_FOODS = [dict(zip(("id","name",*NUTRIENTS,"aliases"), row))
@@ -248,6 +248,11 @@ def prepare_workout(data, old=None, *, catalog=None):
         result["notes"] = label(w["notes"],500)
     # Replacing a movement must not transfer its prescription to the new one.
     prescription = w if old.get("exerciseId", eid) == eid else data
+    if "technique" in prescription:
+        from .training_sheet import validate_technique
+        details = validate_technique(prescription["technique"], eid)
+        if details:
+            result["technique"] = details
     role = prescription.get("setRole")
     if role is not None:
         if role not in ("top", "backoff"):
@@ -267,6 +272,18 @@ def prepare_workout(data, old=None, *, catalog=None):
         completed=min(total,old["completedSets"])
     if result.get("failed") and completed:
         raise ValueError("失败尝试的已完成组数应为零。")
+    attempt = w if not old or same_lift else data
+    if attempt.get("side") is not None:
+        if (attempt["side"] not in ("left","right") or result.get("perSide")
+                or result.get("measure","reps")!="reps"):
+            raise ValueError("单侧记录请指定左侧或右侧，不能同时选择每侧。")
+        result["side"]=attempt["side"]
+    if attempt.get("failedReps") is not None:
+        misses=attempt["failedReps"]
+        if (type(misses) is not int or not 1<=misses<=500 or total!=1 or not (completed or result.get("failed"))
+                or result.get("measure","reps")!="reps" or not attempt.get("reps")):
+            raise ValueError("请在单组实绩中分别填写成功次数和未完成次数。")
+        result["failedReps"]=misses
     result.update(completedSets=completed,done=completed==total)
     explicit_timing = "videoTiming" in data
     timing = data.get("videoTiming")
@@ -443,15 +460,20 @@ class Store:
     def __init__(self,path):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True,exist_ok=True)
-        from . import next_training
+        from . import next_training, week_agent, day_agent, shortcuts, training_chat, training_sheet
         with closing(self.connect()) as con,con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
+            # executescript commits a pending transaction before it starts.
+            # Begin inside the script so schema, legacy data and setup either
+            # commit together on context exit or all roll back on failure.
+            con.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+journal.TABLES+mealmedia.SCHEMA+fitnessmedia.SCHEMA+performance.SCHEMA
                               +next_meal.SCHEMA+meal_plans.SCHEMA+workout_sets.SCHEMA+bench_feedback.SCHEMA+next_training.SCHEMA+daily_tasks.SCHEMA+device_data.SCHEMA
                               +schedule.SCHEMA+reminders.SCHEMA+exercise_catalog.SCHEMA
                               +diary_records.SCHEMA+diary_sync.SCHEMA+diary_targets.SCHEMA+diary_auto.SCHEMA
-                              +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA)
-            con.execute("BEGIN IMMEDIATE")
+                              +meal_changes.SCHEMA+metric_changes.SCHEMA+diary_guard.SCHEMA+diary_photo_dispatch.SCHEMA
+                              +week_agent.SCHEMA+day_agent.SCHEMA+focus_clock.SCHEMA
+                              +training_sheet.SCHEMA+training_chat.SCHEMA)
+            shortcuts.initialize(con)
             if "dish_id" not in {r["name"] for r in con.execute("PRAGMA table_info(meal_items)")}:
                 con.execute("ALTER TABLE meal_items ADD COLUMN dish_id INTEGER REFERENCES meal_dishes(id)")
             dish_columns = {r["name"] for r in con.execute("PRAGMA table_info(meal_dishes)")}
@@ -538,8 +560,11 @@ class Store:
         if kind == "workouts":
             catalog = Store.exercise_map(db, uid)
             rows = db.execute(
-                "SELECT w.*, m.session_id, m.position, m.phase_override FROM (SELECT * FROM workouts"
-                + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id ORDER BY w.date,w.id", params,
+                "SELECT w.*, m.session_id, m.position, m.phase_override, json_extract(r.prescription,'$.rest') plan_rest "
+                "FROM (SELECT * FROM workouts" + where + ") w LEFT JOIN workout_set_members m ON m.workout_id=w.id "
+                "LEFT JOIN workout_stamps s ON w.id=s.workout_id "
+                "LEFT JOIN workout_step_restore r ON r.workout_id=w.id AND r.stamp=s.version AND r.user_id=w.user_id "
+                "ORDER BY w.date,w.id", params,
             ).fetchall()
         elif kind=="meals":
             rows = db.execute("SELECT m.*, v.revision FROM meals m JOIN meal_revisions v ON v.meal_id=m.id"
@@ -623,14 +648,18 @@ class Store:
                     if r["session_id"] is not None:
                         v.update(setGroup=r["session_id"],setIndex=r["position"],phaseOverride=r["phase_override"])
                     v.setdefault("completedSets",v["sets"] if v["done"] else 0)
+                    if r["plan_rest"] is not None and (v["completedSets"] or v.get("failed")):
+                        v["planRestSeconds"]=r["plan_rest"]
                     working = (v["completedSets"] > 0 and not v.get("failed")
                                and v.get("phase", "work") == "work" and v.get("measure", "reps") == "reps")
                     v["volume"],v["e1rm"] = training_stats(v["weight"],v["completedSets"],v["reps"],working)
                     if v.get("perSide"):
                         v["volume"] *= 2
-                    if v.get("weightUnknown") or catalog[v["exerciseId"]]["kind"] != "力量":
+                    if v.get("weightUnknown") or v.get("side") or v.get("failedReps") or catalog[v["exerciseId"]]["kind"] != "力量":
                         v["e1rm"] = None
                 out.append(v)
+        if kind=="workouts":
+            workout_sets.annotate_steps(db,uid,out)
         return out
 
     @staticmethod
@@ -677,8 +706,8 @@ class Store:
     def single_workout(self,db,uid,method,rec,data,*,versioned):
         """HTTP single-row editor. Internal set and sync writers have their own guards."""
         fields = {"date","exerciseId","pain","done","completedSets","phase","measure","weightUnknown",
-                  "durationSeconds","distanceMeters","failed","perSide","notes","setRole","targets",
-                  "videoTiming",*TRAIN_NUMS}
+                  "durationSeconds","distanceMeters","failed","failedReps","side","perSide","notes","setRole","targets",
+                  "videoTiming","technique",*TRAIN_NUMS}
         if data.keys()-fields or (method=="DELETE" and data) or (method!="DELETE" and not data):
             raise ValueError("请核对单条训练的内容。")
         if "videoTiming" in data:
@@ -699,6 +728,12 @@ class Store:
             if workout_sets.pending_step(db, uid, rec) and (
                     method=="DELETE" or {"date","sets","completedSets","done","failed","exerciseId"} & data.keys()):
                 raise workout_sets.StaleWorkout("有关联余组尚未同步，请先同步或从最后一组开始撤销。")
+            if uid==2 and (method=="DELETE" or "sets" in data) and not old.get("completedSets"):
+                open_count=0 if method=="DELETE" else number(data["sets"],"组数",1,100,True)
+                if open_count<old["sets"]:
+                    items=self.records(db,uid,"workouts",old["date"],old["date"])
+                    if any(w["id"]==rec and w.get("minimumOpenSets",0)>open_count for w in items):
+                        raise workout_sets.StaleWorkout("中间有缺组，请先核对原组号，保留后面已练的组。")
             progress=not (data.keys()-{"done","completedSets"})
             if not versioned and (not progress or grouped or linked or old.get("videoTiming")
                     or db.execute("SELECT 1 FROM diary_identity WHERE user_id=? AND kind='work' AND local_id=?",
@@ -737,14 +772,32 @@ class Store:
         if kind=="profile":
             data=dict(data)
             previous=self.read_profile(db,uid)
+            today=date.today().isoformat()
+            # An older client posts the whole template. A dated editor displays
+            # only known goals, which can differ from the old profile after midnight.
             confirm_fixed=data.get("nutritionMode")=="固定" and previous.get("nutritionMode")!="固定"
+            dated="fixedTargetDate" in data
+            if dated:
+                fields = {"energyTarget":"kcal", **{k+"Target":k for k in next_meal.MACROS}}
+                supplied = fields.keys() & data.keys()
+                if (data.pop("fixedTargetDate")!=today or not supplied
+                        or (data.get("nutritionMode") or previous.get("nutritionMode"))=="自动"
+                        or any(type(data[k]) not in (int,float) for k in supplied)):
+                    raise ValueError("请重新核对今天的固定营养目标。")
+                current,evidence=next_meal.dated_targets(db,uid,today,with_evidence=True)
+                # Switching back from automatic mode should not move existing
+                # goal dates. Only a deliberate adoption can confirm references.
+                for field in supplied:
+                    key=fields[field]
+                    source=(evidence[key] or {}).get("source")
+                    if data[field]==current[key] and not (confirm_fixed and source in {"初始参考","升级时的目标"}):
+                        data.pop(field)
             # Saving an unrelated field must not turn suggested macros into explicit goals.
-            if not confirm_fixed:
+            elif not confirm_fixed:
                 for field in next_meal.TARGET_FIELDS:
                     if field in data and type(data[field]) in (int,float) and data[field]==previous[field]:
                         data.pop(field)
             p = profile_update(previous,data)
-            today=date.today().isoformat()
             diary_targets.track_edit(db,uid,today,previous,p)
             if data.get("nutritionMode")=="自动" and previous.get("nutritionMode")!="自动":
                 # A legacy undated profile is usable from the explicit opt-in date only.
@@ -754,10 +807,10 @@ class Store:
                         diary_targets.remember(db,uid,today,field,p[key])
             if "nutritionMode" in data and data["nutritionMode"]!=previous.get("nutritionMode"):
                 diary_targets.set_mode(db,uid,today,data["nutritionMode"] or None)
-            if "energyTarget" in data and (confirm_fixed or p["energyTarget"]!=previous["energyTarget"]):
+            if "energyTarget" in data and (dated or confirm_fixed or p["energyTarget"]!=previous["energyTarget"]):
                 journal.write_target(db,uid,today,p["energyTarget"],"手动设置")
             changed_macros = {k.removesuffix("Target"):p[k] for k in next_meal.TARGET_FIELDS
-                              if k in data and (confirm_fixed or p[k] != previous[k])}
+                              if k in data and (dated or confirm_fixed or p[k] != previous[k])}
             if changed_macros:
                 since = diary_targets.first_exchange(db,uid)
                 if since and since <= today and len(changed_macros) < len(next_meal.MACROS):

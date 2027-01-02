@@ -39,7 +39,9 @@ def _daily_loads(workouts, end):
         if (w["date"] > end or _performed(w) <= 0
                 or w.get("phase", "work") != "work" or w.get("measure", "reps") != "reps"):
             continue
-        key = (w["exerciseId"], bool(w.get("perSide")))
+        # A single limb, both sides and an unlabelled set have distinct
+        # baselines. A stronger right arm cannot set a left-arm record.
+        key = (w["exerciseId"], bool(w.get("perSide")), w.get("side"))
         d = w["date"]
         # A missing load makes the day's maximum unverified. Preserve the
         # date so it cannot be silently replaced by a different endpoint.
@@ -48,11 +50,15 @@ def _daily_loads(workouts, end):
         elif w["weight"] > 0:
             best = daily[key].setdefault(d, {"weight": None})
             if best["weight"] is None or w["weight"] > best["weight"]:
-                best.update(exerciseId=w["exerciseId"], name=w["name"], weight=w["weight"], perSide=key[1])
+                best.update(exerciseId=w["exerciseId"], name=w["name"], weight=w["weight"],
+                            perSide=key[1], side=key[2])
     return daily.values()
 
 
 def _lift_label(row):
+    if row.get("side") in ("left", "right"):
+        label = "左侧" if row["side"] == "left" else "右侧"
+        return {"name": row["name"] + f"（{label}）", "side": row["side"]}
     if row.get("perSide"):
         return {"name": row["name"] + "（每侧）", "perSide": True}
     return {"name": row["name"]}
@@ -224,6 +230,8 @@ def card_report(state, start, end, bucket="day"):
             public = {k: w[k] for k in ("date", "exerciseId", "sets", "completedSets", "done", "reps",
                 "phase", "measure", "perSide", "minutes", "distanceMeters", "durationSeconds",
                 "setRole", "weightUnknown", "weight", "volume") if k in w}
+            if w.get("side") in ("left", "right"):
+                public["side"] = w["side"]
             public["name"] = EX_MAP.get(w["exerciseId"], {}).get("name", "自定义动作")
             workouts.append(public)
     report = build_report({**state, "workouts": workouts}, start, end, bucket)

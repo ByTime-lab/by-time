@@ -34,7 +34,11 @@
     if(p.kind==='complete')return '饮食已记完';
     if(p.kind==='busy')return v.start+' 至 '+v.end;
     const key=labels[p.id]||p.label;
-    if(p.kind==='slot')return [key,v.clock,({planned:'待办',done:'完成',active:'进行中',skipped:'跳过'})[v.status]].filter(Boolean).join(' · ');
+    if(p.kind==='slot'){
+      const training=p.id==='training';
+      return [key,v.clock||(training?'未设开始时间':''),training?(v.minutes?v.minutes+' 分钟':'未单独设置时长'):'',
+        ({planned:'待办',done:'完成',active:'进行中',skipped:'跳过'})[v.status]].filter(Boolean).join(' · ');
+    }
     if(p.kind==='test')return (state.labels?.[v.metric]||v.metric)+' · '+v.value+(v.loadKg?' · '+v.loadKg+' 公斤':'');
     if(p.kind==="setting"&&p.id==="canteen")return "食堂计价 · "+v.yuanPerUnit+" 元／"+v.unitGrams+" 克"+(v.riceGramsPerBowl?" · 每碗米饭 "+v.riceGramsPerBowl+" 克":"");
     if(p.kind==="setting"&&["minutes","bedtime","wakeTime","sleepHours","targetWaistCm","diet"].includes(p.id))

@@ -91,6 +91,24 @@ class BrowserTest(TestCase):
         self.assertEqual(self.send("approve",result=self.result)["code"],"connected")
         return r
 
+    def test_meal_cancellation_is_scoped_to_one_active_window_request(self):
+        from uuid import uuid4
+        key, other = str(uuid4()), str(uuid4())
+        def analysis(data, folder, confirm, active):
+            self.assertTrue(active())
+            self.assertFalse(self.pc.cancel_meal_photo(other))
+            self.assertTrue(active())
+            self.assertIn("error", self.pc.estimate_meal_photo({}, other))
+            self.assertTrue(self.pc.cancel_meal_photo(key))
+            self.assertFalse(active())
+            return {"error":"已取消"}
+        with patch("backend.desktop_meal_model.recognize", side_effect=analysis) as request:
+            self.assertIn("error",self.pc.estimate_meal_photo({}, "invalid"))
+            request.assert_not_called()
+            self.assertEqual(self.pc.estimate_meal_photo({},key), {"error":"已取消"})
+            self.assertEqual(request.call_count,1)
+        self.assertFalse(self.pc.cancel_meal_photo(key))
+
     def test_only_one_route_one_origin_and_no_cookies(self):
         self.assertEqual(self.call()[0],403)
         self.start()
@@ -218,6 +236,25 @@ class BrowserTest(TestCase):
         self.assertEqual(self.send("resume",identity={**ACCESS,"account":"f"*64})["code"],"account")
         self.assertTrue(auto.grant(self.db))
         self.assertIsNone(self.relay.current)
+
+    def test_browser_never_releases_unconfirmed_photo_packet_and_keeps_tab_connected(self):
+        self.enroll()
+        refused = Future()
+        self.pc.link.post("request", dict(action="upload", args=dict(operation="confirmedPhotoMeal",
+                          confirm=True, date=TODAY)), refused)
+        self.assertEqual(self.send("poll"), {"code":"idle"})
+        with self.assertRaises(ValueError):
+            refused.result(timeout=1)
+        self.assertIsNone(self.pc.link.pending)
+        self.assertIsNone(self.pc.link.packet)
+        self.assertFalse(self.pc.link.wake.is_set())
+        self.assertTrue(self.pc.link.ready)
+        followup = Future()
+        self.pc.link.post("request", dict(action="index"), followup)
+        msg = self.send("poll")
+        self.assertEqual(msg["request"], {"action":"index"})
+        self.assertEqual(self.send("reply", id=msg["id"], value=ACCESS), {"code":"ok"})
+        self.assertEqual(followup.result(timeout=1), ACCESS)
 
     def test_browser_launch_failure_retains_copy_and_draft(self):
         with patch("webbrowser.open_new_tab",return_value=False):

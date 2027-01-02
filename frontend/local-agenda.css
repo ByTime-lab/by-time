@@ -20,6 +20,9 @@
 .ag-banner [data-agenda-op=view]{display:grid;align-content:center;flex:1 1 136px}
 .ag-banner small{color:var(--muted);font-size:12px}
 .ag-banner .fx-primary{background:var(--lime);color:var(--lime-ink)}
+.ag-banner [data-agenda-op=dismiss]{color:var(--muted);background:transparent}
+@media(max-width:520px){.ag-banner [data-agenda-op=view]{grid-column:1/-1;grid-template-columns:auto 1fr;gap:8px;align-items:center}
+  .ag-banner [data-agenda-op=view] small{text-align:right}}
 .ag-banner .fx-secondary{background:var(--inset);border-color:var(--line);color:var(--text)}
 .ag-alert-types,.ag-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px}
 .ag-actions>:last-child:nth-child(odd){grid-column:1/-1}
