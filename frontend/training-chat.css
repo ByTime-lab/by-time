@@ -26,6 +26,32 @@
   border:1px solid var(--line);border-radius:7px;padding:5px 8px
 }
 .tc-context span {color:var(--muted)}
+.tc-links {display:flex;align-items:center;gap:6px;margin-left:auto}
+.tc-links .tc-btn,.tc-receipt .tc-btn {padding:5px 8px;font-size:12px;color:var(--lime);background:var(--olive)}
+.tc-receipt {display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:var(--lime);border-left:2px solid currentColor;padding:3px 10px;font-size:12px;line-height:1.7}
+.tc-receipt[data-pending=true] {color:var(--muted)}
+.tc-outline-list>div {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.tc-outline-list button {color:var(--lime);text-align:left}
+.tc-outline-list .tc-btn {font-size:12px;color:var(--muted);flex-shrink:0}
+.tc-outline-list strong {color:var(--lime)}
+.tc-outline-dialog.fx-dialog {width:min(920px,calc(100vw - 26px))}
+.tc-outline-dialog .fx-dialog-body {grid-template-columns:1fr 1.1fr;gap:24px}
+.tc-outline-dialog section:not(.fx-sheet) {min-width:0;display:flex;flex-direction:column;gap:12px}
+.tc-outline-dialog .fx-dialog-body>section+section {padding-left:24px;border-left:1px solid var(--line)}
+.tc-outline-dialog .fx-dialog-body h3 {margin:0}
+.tc-outline-dialog .tc-chips+h3 {margin-top:8px}
+.tc-outline-dialog .tc-chips h3 {margin-right:auto}
+.tc-outline-dialog .tc-outline-list {max-height:150px;overflow:auto;scrollbar-width:thin}
+.tc-outline-dialog .tc-upcoming {height:100px;background:var(--inset);padding:5px 12px;border-radius:9px}
+.tc-outline-dialog .tc-upcoming>div:last-child {border-bottom:0}
+.tc-outline-dialog [data-outline-preview]:empty {display:none}
+.tc-outline-dialog [data-tc=outline-review] {min-height:40px}
+@media(max-width:760px){
+  .tc-outline-dialog .fx-dialog-body {grid-template-columns:minmax(0,1fr);gap:16px}
+  .tc-outline-dialog .fx-dialog-body>section+section {padding:16px 0 0;border-left:none;border-top:1px solid var(--line)}
+  .tc-outline-dialog .fx-sheet {padding:16px}
+}
+.tc-outline-list button[data-planned] {overflow-wrap:anywhere}
 .tc-context [data-tc-rest] {color:var(--lime);font-variant-numeric:tabular-nums}
 .tc-sub:not(:empty) {margin-top:6px;font-size:12px;line-height:1.55;color:var(--muted)}
 .tc-chat {background:var(--bg)}

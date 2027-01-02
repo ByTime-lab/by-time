@@ -115,7 +115,7 @@ try {
   const shot=async(name)=>{await wait(()=>js('!document.querySelector("#shell-toast")?.textContent'),'等待保存提示收起',4500);await sleep(200);await mkdir(testDir,{recursive:true});const r=await send('Page.captureScreenshot',{format:'png'});await writeFile(join(testDir,name+'.png'),Buffer.from(r.data,'base64'))};
   const fill=async(q,v)=>{const quoted=JSON.stringify(q);await wait(()=>js('!!document.querySelector('+quoted+')'),'缺少字段 '+q);await js('(()=>{const el=document.querySelector('+quoted+');el.value='+JSON.stringify(v)+';el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}))})()')};
   const submit=async()=>{await click('dialog button[type=submit]');await wait(()=>js('!document.querySelector("dialog[open]")'),'保存后弹窗未关闭')};
-  await suite({js,send,view,click,wait,fill,submit,shot,language,url,sleep,confirmOnce});
+  await suite({js,send,view,click,wait,fill,submit,shot,language,url,sleep,confirmOnce,fixture:tmp});
   assert.equal(nextConfirm,undefined,'缺少预期的确认弹窗');
   assert.deepEqual(outside,[],'浏览器不应访问外部服务');
   assert.deepEqual(errors,[],'浏览器脚本异常');

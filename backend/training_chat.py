@@ -5,7 +5,8 @@ import re
 from time import time
 from uuid import uuid4
 
-from . import next_training, training_dialogue as language, training_sheet as sheet
+from . import (next_training, training_chat_sync as bridge, training_dialogue as language,
+               training_outline as outline, training_sheet as sheet)
 from .diary_sync import digest
 from .training_chat_store import SCHEMA, Session, STALE
 from .workout_sets import StaleWorkout
@@ -41,6 +42,8 @@ def _view(ctx):
                 btText=sheet.plain(ctx.subject, rows, bt=True, day=day),
                 restUntil=(ctx.clock or {}).get("restUntil"), feedback=ctx.feedback, rating=ctx.rating,
                 askFirst=ctx.ask_first, asked=bool(state.get("asked")), sync=ctx.sync_message(),
+                trainingSync=bridge.can_sync(ctx), dayStats=bridge.stats(ctx.daily),
+                outline=outline.visible(ctx), agenda=ctx.outline, retryCheck=bridge.legacy(ctx),
                 messages=state.get("messages", []), reply=state.get("reply", ""), recent=state.get("recent", ""),
                 versions=[dict(index=v["index"], text=sheet.plain(v["title"], sheet.fold(v["items"], ctx.catalog)),
                                adopted=v.get("adopted", False)) for v in state.get("versions", [])],
@@ -70,6 +73,8 @@ def _diff(ctx, items, before=None):
             prior = sheet.describe(dict(old,sets=row["sets"]))
             if prior["load"] != row["load"]:
                 detail.append(prior["load"] + " → " + row["load"])
+            if old.get("durationSeconds") and old.get("durationSeconds")!=row.get("durationSeconds"):
+                detail.append(prior["dose"] + " →")
             if prior["breakText"] != row["breakText"]:
                 detail.append(row["breakText"] or "休息待填")
             if prior["intensity"] != row["intensity"]:
@@ -256,6 +261,14 @@ def _say(ctx, raw, request, model=None):
         return _draft(ctx, proposed, title=title, note=note)
     if model and not items and model["intent"] == "answer":
         return model["answer"]
+    if model and any(op["field"]=="durationSeconds" for op in model["edits"]):
+        from .training_chat_model import respond
+        updated = respond(ctx,text,model)
+        return _draft(ctx,updated,note=model["answer"]) if updated else "时长未改变，保留当前训练单。"
+    if not model and language.can_modify(text) and any(w["measure"]=="seconds" for w in items):
+        timed = bridge.timed_edit(ctx,text)
+        if timed:
+            return _draft(ctx,timed,note="仅调整未做动作的时长。")
     if (not items or re.search(r"分钟|小时|换成|改用|用大剪刀|按上次安排|缩短|换为", text)
             and not re.search(r"休息|间歇|组间|歇一|歇久",text)):
         from .training_chat_planner import plan
@@ -349,8 +362,18 @@ def _change(ctx, data, model=None):
     if data.get("version") != ctx.version:
         raise StaleWorkout(STALE)
     action, raw = data.get("action"), data.get("text", "")
-    if not isinstance(raw, str) or len(raw) > 1200:
+    if action=="outline-agenda":
+        return dict(planned=bridge.upcoming(ctx))
+    if action=="outline-preview":
+        return outline.manage(ctx,data)
+    if not isinstance(raw, str) or len(raw) > (3200 if action=="outline-save" else 1200):
         raise ValueError("每次最多输入一千二百字。")
+    check = bridge.route(ctx,raw) if action=="say" and model is None else None
+    if check and check["kind"] in ("sync","plan","week","read","outline") and (
+            data.get("prepare") is True or check["date"]!=ctx.day):
+        # The desktop can refresh only outside the SQLite transaction. The
+        # second request must carry the resulting day's new version and session.
+        return dict(checkTraining=bridge.preflight(ctx,check))
     state = ctx.state
     if action != "say":
         state.pop("pendingEdit", None)
@@ -365,14 +388,21 @@ def _change(ctx, data, model=None):
         elif action == "preference":
             ctx.preference(data.get("askFirst"))
             reply = "已在当前档案保存训练偏好。"
+        elif action in ("outline-save","outline-remove"):
+            count = outline.manage(ctx,data)
+            raw = ""
+            reply = (f"已在本机保存 {count} 天周安排。按日期提问即可接着排训练。" if action=="outline-save"
+                     else "已移除这天的周安排。训练单和实绩保留。")
         elif action == "undo":
             reply = _undo(ctx)
         elif action == "discard":
             state.pop("draft", None)
             state.update(edition=0, focus=[], changed=[], recent="已放弃草稿")
             reply = "已放弃草稿，日历和实绩保留。"
-        elif action == "apply":
+        elif action == "apply" or check and check["kind"]=="adopt":
             reply = _adopt(ctx)
+        elif check:
+            reply = bridge.answer(ctx,check,raw,_draft)
         elif action in ("edit", "remove", "add"):
             edited = language.manual(ctx, data)
             state["focus"] = _diff(ctx, edited, ctx.items)[0]
@@ -386,12 +416,15 @@ def _change(ctx, data, model=None):
         clarified = True
     state.pop("options", None)
     latest = ctx
-    if state.pop("justSaved", False):
+    saved = state.pop("justSaved", False)
+    if saved:
         latest = Session(ctx.store, db, uid, ctx.day, ctx.session)
         state["changeBase"] = latest.base
     if reply:
         state["reply"] = reply
         message = dict(user=raw.strip(), reply=reply, engine="模型" if model else "本机")
+        if check:
+            message["check"] = check["kind"]
         if clarified and ctx.draft:
             message["preservedDraft"] = ctx.draft["index"]
         if raw and action=="say":
@@ -426,7 +459,13 @@ def _change(ctx, data, model=None):
             old["showText"] = False
     ctx.save(uuid4().hex)
     db.execute("INSERT OR REPLACE INTO training_chat_receipts VALUES(?,?,?,'done')", (uid, key, signature))
-    return read(ctx.store, db, uid, ctx.day, ctx.session)
+    result = read(ctx.store, db, uid, ctx.day, ctx.session)
+    if saved and (action=="apply" or check and check["kind"]=="adopt"
+                  or action=="say" and language.CONFIRM.fullmatch(language.clean(raw))):
+        result["checkSaved"] = True
+        if check and check["kind"]=="adopt":
+            result["syncRequested"] = True
+    return result
 
 
 def change(store, db, uid, selected, data, *, model=None):

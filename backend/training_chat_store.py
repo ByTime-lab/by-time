@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS training_chat_feedback(
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL,
     feeling TEXT NOT NULL, PRIMARY KEY(user_id,day)
 );
+CREATE TABLE IF NOT EXISTS training_chat_outline(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL,
+    goal TEXT NOT NULL, minutes INTEGER, PRIMARY KEY(user_id,day)
+);
 CREATE TABLE IF NOT EXISTS training_chat_receipts(
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, request_key TEXT NOT NULL,
     signature TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(user_id,request_key)
@@ -99,6 +103,11 @@ class Session:
         rev = workout_sets._versions(db, uid, [w["id"] for w in self.daily])
         self.base = digest([self.params, stamp, self.grant, rev, self.original,
                             diary_guard.profile_revision(db, uid, planning=True)])
+        from . import training_outline
+        outline = training_outline.entries(db, uid, day, day)
+        self.outline = outline[0] if outline else None
+        if self.outline:
+            self.base = digest([self.base, self.outline])
         data = db.execute("""SELECT revision,content FROM training_conversations
                              WHERE user_id=? AND day=? AND session=?""", self.params).fetchone()
         self.state = json.loads(data[1]) if data else {}
@@ -147,8 +156,10 @@ class Session:
         if self.pending or self.calendar.get("timeHeld"):
             return "本机已保存 · 等待同步核对"
         dirty = self.db.execute("SELECT 1 FROM diary_dirty WHERE user_id=? AND day=?", (self.uid, self.day))
-        if dirty.fetchone() or not self.records:
+        if dirty.fetchone():
             return "本机已保存 · 等待同步"
+        if not self.daily:
+            return "当天暂无已保存的训练组"
         matched = dict(self.db.execute("""SELECT w.id,b.fingerprint FROM workouts w JOIN diary_identity i ON
               i.user_id=w.user_id AND i.kind='work' AND i.local_id=CAST(w.id AS TEXT)
               JOIN diary_base b ON b.user_id=i.user_id AND b.local_id=i.stable_id AND b.kind='work'
@@ -270,8 +281,6 @@ class Session:
 
     def _insert_in_place(self, items, blocks, aliases, undo):
         """Attach new slots to the existing movement, in the order shown in the draft."""
-        if not blocks:
-            return []
         db, uid = self.db, self.uid
         rows = {w["id"]:w for w in self.store.records(db, uid, "workouts", self.day, self.day)}
         created = set(undo["created"])
@@ -318,6 +327,32 @@ class Session:
             raise StaleWorkout("保存顺序与草稿不一致，整批已撤回。请重新核对场次和组次。")
         return moved
 
+    def _compact_changes(self, items, aliases):
+        """Resize a whole uniform, unperformed line without splitting its shared diary key."""
+        blocks = defaultdict(list)
+        for item in items:
+            blocks[item["block"]].append(item)
+        compact = {}
+        for old in self.records:
+            ident = old["id"]
+            rows = blocks.get(f"w{ident}")
+            if (not rows or len(rows) == old["sets"] or old["sets"] <= 1 or
+                    old["completedSets"] or old.get("minimumOpenSets") or old.get("flowAnchor") or
+                    old.get("flowStart") or old.get("setGroup") or old.get("videoTiming") or
+                    not day_agent._can_reduce(self.db, self.uid, old)):
+                continue
+            # A weight ladder or an unrelated replacement still needs the exact
+            # position checks in the normal insert/split path.
+            if (not any(r.get("id") == ident for r in rows) or
+                    any(r.get("id") not in (None, ident) or r.get("done") or
+                        r["exerciseId"] != old["exerciseId"] or
+                        sheet.fields(r) != sheet.fields(rows[0]) for r in rows)):
+                continue
+            compact[ident] = dict(rows[0], sets=len(rows))
+            for index, row in enumerate(rows, 1):
+                aliases[row["key"]] = f"w{ident}.{index}"
+        return compact
+
     def apply(self, items, title):
         """Patch only changed pending slots. Never delete and recreate the entire day."""
         self.guard()
@@ -328,9 +363,12 @@ class Session:
             raise StaleWorkout(UNSAFE)
         existing = {r["key"] for r in self.original}
         new = [r for r in items if r["key"] not in existing]
-        extending = {r["block"] for r in new} & {r["block"] for r in self.original}
         if any(r.get("id") or r.get("done") for r in new):
             raise StaleWorkout(UNSAFE)
+        aliases = {}
+        compact = self._compact_changes(items, aliases)
+        new = [r for r in new if r["key"] not in aliases]
+        extending = {r["block"] for r in new} & {r["block"] for r in self.original}
         if self.session.startswith("s"):
             # A local edit can invalidate a remote position certificate. Retain
             # its last verified grouping for this local plan, never as wire data.
@@ -341,7 +379,6 @@ class Session:
         for atom in self.original:
             groups[atom["id"]].append(atom)
         # Allocate first so a removed row ID cannot be mistaken for a new set.
-        aliases = {}
         if new:
             prepared = [dict(sheet.fields(r), date=self.day, sets=1, completedSets=0) for r in new]
             undo["created"] = workout_import._store_prescriptions(db, uid, self.store, prepared, True)
@@ -351,6 +388,9 @@ class Session:
         clock = dict(self.clock) if self.clock else None
         split_actual = False
         for record in self.records:
+            if record["id"] in compact:
+                self._replace(record, compact[record["id"]], undo)
+                continue
             before = groups[record["id"]]
             if not before or all(r["done"] for r in before):
                 continue
@@ -397,7 +437,8 @@ class Session:
             if field in self.state:
                 self.state[field] = [aliases.get(k,k) for k in self.state[field]]
         ids = undo["created"] + [i for i, _ in undo["changed"]] + self._separate_movements(undo)
-        ids += self._insert_in_place(items, extending, aliases, undo)
+        if extending or compact:
+            ids += self._insert_in_place(items, extending, aliases, undo)
         undo["stamps"] = dict(workout_sets._versions(db, uid, ids))
         if ids or undo["deleted"]:
             self.state["undo"] = undo

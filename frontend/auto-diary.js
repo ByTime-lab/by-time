@@ -128,16 +128,60 @@
     current=ctx;updateButton(state);
     void syncMode();
   }
-  let editing=null;
+  let editing=null, editorQueue=Promise.resolve(), checkingChat=null;
   function hasEditor(){
-    return !!$('dialog[open]:not(.ad-dialog,.rv-reading) :is(form,input,textarea,select,[contenteditable="true"])');
+    return [...document.querySelectorAll('dialog[open]:not(.ad-dialog,.rv-reading)')].some(el=>
+      !(el===checkingChat&&el.matches('.tc-dialog')&&el.querySelector('[data-tc-input]')?.readOnly)&&
+      !!el.querySelector('form,input,textarea,select,[contenteditable="true"]'));
   }
   function setEditor(){
     if(!personal()||!bridge()||!state?.enabled){editing=null;return}
     const open=hasEditor();
-    if(open===editing)return;
+    if(open===editing)return editorQueue;
     editing=open;
-    void ask('editing',{open}).catch(()=>{editing=null});
+    const turn=request;
+    editorQueue=editorQueue.then(()=>{
+      if(turn===request&&personal())return ask('editing',{open});
+    }).catch(()=>{if(turn===request)editing=null});
+    return editorQueue;
+  }
+  // Only this read-only chat may let the existing desktop sync worker run.
+  // Never treat an earlier heartbeat, an upload, or a login screen as a receipt.
+  async function syncTraining(owner,date,active){
+    if(!personal()||!bridge())throw Error('请在步时桌面版的个人空间同步。');
+    if(!state?.enabled)throw Error('请先开启自动同步并勾选「训练与计划」。');
+    if(checkingChat||!owner?.open||!owner.querySelector('[data-tc-input]')?.readOnly)
+      throw Error('请等当前编辑完成再同步。');
+    const turn=request;
+    const valid=()=>active()&&owner.open&&personal()&&turn===request&&!hasEditor();
+    checkingChat=owner;
+    try{
+      await setEditor();
+      if(!valid()||editing!==false)throw Error('请先保存或关闭其他编辑窗口，再同步训练。');
+      const ticket=await ask('training-sync',{date,confirm:true});
+      if(!Number.isInteger(ticket.target)||ticket.target<1)throw Error('请重启更新后的步时桌面版再同步。');
+      const start=Date.now();
+      let check=ticket;
+      while(valid()){
+        if(check.epoch!==ticket.epoch||check.editing||!['on','queued','syncing','browser'].includes(check.code))
+          throw Error(check.status||'连接已变化，请在自动同步里重新核对。');
+        if(check.checkedPass>=ticket.target){
+          if(check.blocked)throw Error('日记有待核对的改动，请打开自动同步查看。');
+          if(check.verified&&!check.again&&check.code==='on')return;
+          if(!check.again&&check.code!=='syncing')throw Error('日记还未核对完成，请检查自动同步。');
+        }
+        if(check.code==='browser'&&Date.now()-start>3500)throw Error('请连接浏览器，并保留已登录的步时日记页。');
+        if(Date.now()-start>48000)throw Error('日记尚未返回本轮核对结果，请稍后重试。');
+        await new Promise(resolve=>setTimeout(resolve,350));
+        if(!valid())break;
+        check=await ask('training-status');
+      }
+      throw Error('本轮核对已中断，请重新读取训练记录。');
+    }finally{
+      checkingChat=null;
+      await setEditor();
+      void poll();
+    }
   }
   new MutationObserver(setEditor).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
   const btn=(key,title,primary=false)=>'<button type="button" class="fx-btn '+(primary?'fx-primary':'fx-secondary')+'" data-ad="'+key+'">'+title+'</button>';
@@ -436,11 +480,11 @@
     }catch(e){if(active())owner.error(e.message)}
     finally{if(busy===owner)busy=null}
   }
-  async function open(){
+  async function open(parent=null){
     if(!personal()||!bridge()||dialog?.dialog.open)return;
     const turn=++request,ctx=current;
     signature='';choices={};
-    dialog=window.ByTimeFeatures.layer('自动同步','私有日记',contents());
+    dialog=window.ByTimeFeatures.layer('自动同步','私有日记',contents(),parent);
     const owner=dialog;
     owner.dialog.addEventListener('close',()=>{
       owner.body.querySelector('.ad-link')?.remove();
@@ -527,5 +571,5 @@
     if(!value.enabled)throw Error('请先开启自动同步。');
     return value.status||'已请求同步，请保留登录页。';
   }
-  window.ByTimeAutoDiary=Object.freeze({bind,open,sync});
+  window.ByTimeAutoDiary=Object.freeze({bind,open,sync,syncTraining});
 })();

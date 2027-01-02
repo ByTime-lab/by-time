@@ -118,6 +118,10 @@ def constraints(ctx, text):
         requested.append(eid)
         if re.search(r"加回|还是做|改为|想做|要做", clause):
             excluded.discard(eid)
+    if (pref.get("minutes") and any(r["measure"]=="seconds" and r["exerciseId"] in requested for r in ctx.items)
+            and not re.search(r"全程|总共|一共|整场|总时长|可用|只有|最多能练",text)):
+        # A timed movement's duration is not the session's time budget.
+        pref.pop("minutes",None)
     return pref, excluded, list(dict.fromkeys(requested))
 
 
@@ -194,7 +198,7 @@ def _build(ctx, text, exercises, candidates, history_rows, minutes):
 
 
 def available_minutes(ctx, pref, profile):
-    minutes = pref.get("minutes") or ctx.state.get("minutes") or profile["minutes"]
+    minutes = pref.get("minutes") or ctx.state.get("minutes") or (ctx.outline or {}).get("minutes") or profile["minutes"]
     if profile["minutes"] and ctx.calendar["explicitDuration"] and minutes:
         minutes = min(minutes, profile["minutes"])
     return minutes

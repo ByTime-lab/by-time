@@ -1,6 +1,6 @@
 """Opt-in Windows journal sync. All WebView calls stay on the main STA."""
 from concurrent.futures import Future, TimeoutError
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from contextlib import closing
 import json
 from threading import Event, Lock, Thread
@@ -258,6 +258,8 @@ class DesktopDiary:
         self._lift_lock = Lock()
         self._lift_active = {}
         self.attempt=self.epoch=self.next=self.deadline=self.last_check=0
+        # A cached green indicator is not evidence for a new chat request.
+        self.passes_started=self.passes_checked=0
         self.last_visible=0
         self.checked_epoch=None
         self.checked_since=None
@@ -623,6 +625,32 @@ class DesktopDiary:
             return self.snapshot()
         if not self.personal:
             return None
+        if action in ("training-sync","training-status"):
+            start=action=="training-sync"
+            if start:
+                day=data.get("date")
+                if (data.get("confirm") is not True or not isinstance(day,str) or len(day)!=10 or
+                        not day[0:4].isdigit() or day[4]!="-" or day[7]!="-" or
+                        not day[5:7].isdigit() or not day[8:].isdigit()):
+                    raise ValueError("请先确认要同步的训练日期。")
+                try:
+                    date.fromisoformat(day)
+                except ValueError:
+                    raise ValueError("请核对训练日期。") from None
+                if self.editing:
+                    raise ValueError("另一个编辑窗口还开着，请先保存或关闭，再同步训练。")
+                if (not self.grant or "training" not in self.grant["scopes"] or
+                        day<self.grant["first"] or self.policy or self.proposal):
+                    raise ValueError("请先在自动同步里核对「训练与计划」授权和起始日期。")
+                if self.error not in ("account","login","scope","renew","cancel"):
+                    self.error=""
+                    self.next=0
+                    self.rerun=self.busy
+            info=self.snapshot()
+            return dict(epoch=self.epoch, target=self.passes_started+int(start), checkedPass=self.passes_checked,
+                        code=info["code"], status=info["status"], verified=info["verified"],
+                        blocked=bool(info["count"] or info["holds"] or info["invalid"] or self.policy),
+                        again=self.rerun or bool(self.report.get("again")), editing=self.editing)
         if action=="editing":
             leaving=self.editing and data.get("open") is False
             self.editing=data.get("open") is True
@@ -903,6 +931,8 @@ class DesktopDiary:
         config=self.grant
         policy=self.policy
         choices,self.choices=self.choices,{}
+        self.passes_started+=1
+        serial=self.passes_started
         self.busy=True
         self.rerun=False
         def active():
@@ -951,6 +981,8 @@ class DesktopDiary:
                 return
             self.busy=False
             self.report=report
+            if not policy:
+                self.passes_checked=serial
             self.checked_epoch=epoch
             self.checked_since=since
             self.error=""

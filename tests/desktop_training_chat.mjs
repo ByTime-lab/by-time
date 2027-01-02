@@ -116,6 +116,61 @@ export async function trainingChat({project, fixture, day, url, run, environment
     await open();
     assert.equal((await read()).savedText,sample.plan);
     assert.equal(await count('[data-tc-row]'),10);
+    if(!live&&process.argv[4]==='--days'){
+      const plus=n=>{
+        const t=new Date(day+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+n);return t.toISOString().slice(0,10);
+      };
+      const next=plus(1),[,m,d]=next.split('-');
+      const readNext=()=>js(`fetch('/api/training-chat?mode=personal&date=${next}',
+        {headers:{'X-ByTime':'training-chat'}}).then(r=>r.json())`);
+      const query=+m+'.'+(+d)+'号的计划是什么';
+      await click('[data-tc=outline]');
+      await click('[data-outline-text]');
+      await command('Input.insertText',{text:next+' 恢复日 25分钟\n'+plus(2)+' 休息日'});
+      await click('[data-tc=outline-review]');
+      await waitFor(async()=>/确认保存 2 天/.test(await label('[data-tc=outline-review]')),'未识别两天的周安排');
+      assert.equal((await readNext()).agenda,null);
+      await shot('week-preview');
+      await click('[data-tc=outline-review]');await submitted(1);
+      const hasCodex=await js("!!document.querySelector('[data-tc-engine] option[value=codex]')");
+      if(hasCodex)await engine('codex');
+      await fill(query);
+      if(hasCodex)await waitFor(async()=>await label(send)==='本机处理','跨日查询不应直接发给模型');
+      await enter();
+      await waitFor(async()=>await js(`${find('[data-tc-date]')}.value===${val(next)}`)&&
+        await count('[data-tc-row]')===3,'没有自动切换到恢复日');
+      await submitted(1);
+      const draft=await readNext();
+      assert.equal(draft.title,'恢复日');
+      assert.equal(draft.draft,true);
+      assert.match(draft.reply,/15 分钟/);
+      assert.equal(draft.savedText,'');
+      assert.equal((await read()).savedText,sample.plan);
+      await shot('recovery');
+      if(hasCodex){
+        await click('[data-tc=refine]');
+        await waitFor(async()=>/恢复日/.test(await label('[data-tc-outbound] pre')),'本轮摘要缺少恢复日');
+        const summary=JSON.parse(await label('[data-tc-outbound] pre'));
+        assert.equal(summary.周安排[1].方向,'休息日');
+        assert.ok(!summary.候选动作);
+        await engine('local'); // Never send this preview.
+      }
+      await say(2,'步行改成12分钟');
+      await click('.tc-log [data-tc=apply]');await submitted(3);
+      const result=await readNext();
+      assert.deepEqual(result.rows.map(r=>r.durationSeconds),[720,60,60]);
+      assert.equal(result.completed,0);
+      assert.equal(result.draft,false);
+      await shot('adopted');
+      await quitWindow();
+      await open();
+      await fill(query);await enter();await submitted(4);
+      assert.equal((await readNext()).savedText,result.savedText);
+      assert.equal((await read()).savedText,sample.plan);
+      await quitWindow();
+      console.log('Windows 周安排、跨日、恢复日、采用、重启回读通过。未发送模型请求。',output);
+      return;
+    }
     if(!live&&process.argv[4]==='--batch'){
       await say(1,sample.turns[2]);
       await say(2,sample.turns[3]);
